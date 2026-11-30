@@ -1,38 +1,45 @@
 /**
- * A bar drawn as a row of cells (design exploration; the rules are in
- * lib/barGrid.ts). Each item sits at its start cell and takes as many cells
- * as it is wide, so it stays where it was dropped, gaps included.
+ * A bar drawn as three groups, Left, Center and Right (checkpoint 62; the
+ * rules are in lib/barGroups.ts). Left packs from the left edge, Center is
+ * centred, Right packs from the right edge, on the same three tracks as
+ * production Crew's top bar (two equal sides, the middle sized to its items).
  *
- * While an item is dragged in "Edit layout", the cells show as a faint grid,
- * the ones the item would take light up under the pointer, and the items
- * there slide aside to show where they will end up. The drop itself is caught
- * by the bar's outline (layoutZones.tsx) or the sidebar's drag (railGroups).
+ * In "Edit layout" each group shows as a faint draft-grey area (an empty one
+ * keeps a small drop area). While an item is dragged, the groups show their
+ * names, the one under the pointer lights up, and a line shows the spot in
+ * its order. The drop itself is caught by the bar's outline (layoutZones.tsx)
+ * or the sidebar's drag (railGroups).
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { GripVertical } from 'lucide-react'
+import { GripVertical, MoreHorizontal } from 'lucide-react'
+
+import { OverlayPortal } from '../../components/overlayRoot'
 
 import { NavHistoryArrows } from '../../components/NavHistoryArrows'
 import { i18nT } from '../../i18n/t'
-import { CELL, placeOnBar, pushAside, resolveBar, setBarColumns, setItemSpan, spanOf, useBarCells } from '../../lib/barGrid'
+import { ADD_GROUP, BAR_GROUPS, guessItemWidth, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
+import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, useChromeDrag, useLayoutEditing, useLogoPlace, useShellPlacement, useWidgetsIn,
+  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
 import type { AppShell } from '../appShell'
-import { BarItemButton, startItemDrag, useBarItemActions } from './barItems'
+import { BarItemButton, startItemDrag, useBarItemActions, zoneLabel } from './barItems'
 import { NotificationsBellButton } from '../topbar/shellHeader'
 import { RemoteCrewSwitcher } from './remoteCrews'
 import { SearchTrigger } from './searchTrigger'
 import { SidebarStatus } from './sidebarStatus'
 import { DragOwnedByParent } from './dragOwner'
-import { useGridStyle, useTilesPanel } from '../../lib/editOption'
+import { useGridStyle } from '../../lib/editOption'
 import { BarStyleChooser, offersStyle } from './barStyleChooser'
 import { ItemMoreButton, useCanvasEditing, useLayoutItemProps } from './keyboardMove'
 import { layoutItemLabel, useDragOnlyEditing } from './dragOnlyEdit'
 import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
 import { useBarContextMenu } from './barContextMenu'
+
+const WIDGETS = new Set<string>(WIDGET_ITEMS)
 
 /** Items that draw their own outline (search field, Crews chip): no second one. */
 export const CHIPLESS = new Set<string>([SEARCH_ITEM, REMOTE_ITEM])
@@ -53,38 +60,6 @@ export function useGridVarsClass(): string {
     : '[--grid-line:color-mix(in_srgb,var(--text)_14%,transparent)] [--grid-fill:color-mix(in_srgb,var(--text)_10%,transparent)] [--grid-edge:color-mix(in_srgb,var(--text)_45%,transparent)]'
 }
 
-/** The bar's width, kept current. */
-function useWidth(ref: React.RefObject<HTMLElement | null>): number {
-  const [w, setW] = useState(0)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    setW(el.getBoundingClientRect().width)
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => setW(el.getBoundingClientRect().width))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref])
-  return w
-}
-
-/** Reports an element's natural width whenever it changes. */
-function Measured({ onWidth, children }: { onWidth: (w: number) => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const cb = useRef(onWidth)
-  cb.current = onWidth
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    cb.current(el.getBoundingClientRect().width)
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => cb.current(el.getBoundingClientRect().width))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  return <div ref={ref} className="w-max flex items-center">{children}</div>
-}
-
 /** Option 1's room for an item's own controls inside its cell, in px: the
  *  drag handle on its left (14) and ‹ › ⋯ on its right (3 × 18 + gaps). Kept
  *  for the whole edit session, so nothing shifts when they show on hover. */
@@ -96,7 +71,7 @@ export const BAR_CONTROLS_PX = 14 + 3 * 18 + 12
  *  cell, not inside it, so each is its own Tab stop. Option 1 (`inline`): the
  *  handle, the item and its ‹ › ⋯ sit side by side inside the bar, never
  *  over the item and never hanging below the bar. */
-function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, left, width, cell, onPointerEnter, onPointerLeave, onPick, controls, children }: {
+function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, onPointerEnter, onPointerLeave, onPick, controls, children }: {
   /** Option 1: drawn as a small outlined chip, like option 3's drawing. */
   chip: boolean
   /** Option 1: the controls take their own space inside the cell. */
@@ -104,7 +79,7 @@ function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, left,
   /** Show the item's arrows and "⋯" (off while its style switch is open there). */
   controls: boolean
   id: string; zone: BarZone; label: string; cellRef: (el: HTMLDivElement | null) => void
-  editing: boolean; faded: boolean; left: number; width: number; cell: number
+  editing: boolean; faded: boolean
   onPointerEnter: () => void; onPointerLeave: () => void; onPick: () => void; children: ReactNode
 }) {
   const kbd = useLayoutItemProps(id, zone, label)
@@ -115,9 +90,7 @@ function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, left,
       onPointerEnter={editing ? onPointerEnter : undefined}
       onPointerLeave={editing ? onPointerLeave : undefined}
       data-bar-item={id}
-      data-bar-cell={cell}
-      className={`absolute transition-[left] duration-150 motion-reduce:transition-none ${chip ? 'inset-y-1' : 'inset-y-0'} ${editing ? 'group/edit' : ''} ${inline && editing ? 'flex items-center gap-1' : ''}`}
-      style={{ left, width }}
+      className={`relative flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''} ${inline && editing ? 'gap-1' : ''}`}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
           path (Space, arrows, Delete, Shift+F10); lint cannot see the spread role. */}
@@ -129,7 +102,7 @@ function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, left,
         onDragStart={editing ? e => startItemDrag(e, id) : undefined}
         className={inline && editing
           ? `relative flex h-full min-w-0 flex-1 items-center gap-1 rounded-md outline-none cursor-grab active:cursor-grabbing [&_*]:cursor-grab focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent ${faded ? 'opacity-40' : ''}`
-          : `absolute inset-0 flex items-center justify-center outline-none ${
+          : `relative flex h-full items-center justify-center outline-none ${
           chip ? 'rounded-md border border-border bg-bg' : ''} ${
           faded ? 'opacity-40' : ''
         } ${editing ? 'rounded-md cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent data-[held]:bg-accent-subtle' : ''}`}
@@ -144,6 +117,111 @@ function BarCell({ id, zone, label, cellRef, editing, chip, inline, faded, left,
   )
 }
 
+/** Each item's drawn width in a bar, by bar, mode and id (px). */
+const MEASURED: Record<string, number> = {}
+
+/**
+ * A group's More button (⋯) and its list of the items that did not fit.
+ * Outside edit mode the list opens or runs each item like the item itself
+ * (a page or app row; a widget drawn in place). In edit mode each one is the
+ * same movable item as in the bar: draggable, with its keyboard path and
+ * item menu (arrows, Move to, Remove). While an item is dragged the list
+ * lets the pointer through, so a drop reaches the bar under it.
+ */
+function BarMore({ zone, ids, editing, meta, act, renderCell, renderWidget }: {
+  zone: BarZone
+  ids: readonly string[]
+  editing: boolean
+  meta: (id: string, size?: number) => { label: string; icon: ReactNode } | null
+  act: (id: string) => void
+  renderCell: (id: string) => ReactNode
+  renderWidget: (id: string) => ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const btn = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const drag = useChromeDrag()
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null
+      if (btn.current?.contains(t) || list.current?.contains(t) || t?.closest('[data-testid="layout-item-menu"]')) return
+      setOpen(false)
+    }
+    window.addEventListener('pointerdown', away, true)
+    return () => window.removeEventListener('pointerdown', away, true)
+  }, [open])
+  // Nothing left behind More (an item was dragged out): it closes.
+  useEffect(() => { if (ids.length === 0) setOpen(false) }, [ids.length])
+  const r = open ? btn.current?.getBoundingClientRect() : undefined
+  const label = i18nT('nav.layout_bar_more')
+  const widget = (id: string) => WIDGETS.has(id) || id === LOGO_ITEM
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        data-testid={`bar-more-${zone}`}
+        aria-label={label}
+        title={label}
+        aria-haspopup={editing ? 'true' : 'menu'}
+        aria-expanded={open}
+        onClick={() => setOpen(o => !o)}
+        onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none bg-transparent text-muted hover:bg-bg-hover hover:text-text cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <MoreHorizontal size={16} aria-hidden="true" />
+      </button>
+      {open && r && (
+        <OverlayPortal>
+          <div
+            ref={list}
+            role={editing ? 'group' : 'menu'}
+            aria-label={i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })}
+            data-testid={`bar-more-list-${zone}`}
+            onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); btn.current?.focus() } }}
+            className={`fixed z-[83] flex min-w-[200px] max-w-[320px] flex-col gap-0.5 rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-xl ${drag.id !== null ? 'pointer-events-none opacity-60' : ''}`}
+            style={{ left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
+          >
+            {ids.map(id => {
+              if (editing) return <div key={id} className="flex h-9 items-center px-1">{renderCell(id)}</div>
+              const m = widget(id) ? null : meta(id, 16)
+              if (!m) return <div key={id} role="none" className="flex min-h-8 items-center px-1.5">{renderWidget(id)}</div>
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { act(id); setOpen(false) }}
+                  className="flex w-full items-center gap-2 rounded-md border-none bg-transparent px-2 py-1.5 text-left text-[13px] text-text cursor-pointer hover:bg-bg-hover focus-visible:bg-bg-hover outline-none"
+                >
+                  <span aria-hidden="true" className="flex h-4 w-4 shrink-0 items-center justify-center text-muted">{m.icon}</span>
+                  <span className="min-w-0 truncate">{m.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </OverlayPortal>
+      )}
+    </>
+  )
+}
+
+/** The name of a bar group, as shown while dragging and in menus. */
+export function groupLabel(g: BarGroup): string {
+  return i18nT(g === 'left' ? 'nav.layout_group_left' : g === 'center' ? 'nav.layout_group_center' : 'nav.layout_group_right')
+}
+
+/** The drop line inside a bar group: neutral, never the accent colour. */
+export function GroupDropLine() {
+  return <span aria-hidden="true" data-testid="bar-group-line" className="h-5 w-0.5 shrink-0 rounded-full bg-text/70" />
+}
+
+/** The three tracks of production Crew's top bar: equal sides, the middle
+ *  sized to what it holds, so the Center group stays centred. */
+export const GROUP_TRACKS = 'minmax(0,1fr) auto minmax(0,1fr)'
+export const GROUP_JUSTIFY: Record<BarGroup, string> = { left: 'justify-start', center: 'justify-center', right: 'justify-end' }
+
 export function BarGrid({ zone, shell, renderStatus }: {
   zone: BarZone
   shell: AppShell
@@ -151,33 +229,15 @@ export function BarGrid({ zone, shell, renderStatus }: {
    *  uses the sidebar's compact status row. */
   renderStatus?: () => ReactNode
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const width = useWidth(ref)
   const dragOnly = useDragOnlyEditing()
-  // No layout yet (first paint, tests): assume a laptop-wide bar.
-  const all = width > 0 ? Math.max(1, Math.floor(width / CELL)) : 30
-  const cellW = width > 0 ? width / all : CELL
-  // Option 1 keeps the bar's last cell for its "+", so items never cover it.
-  const n = dragOnly ? Math.max(1, all - 1) : all
-  useEffect(() => { setBarColumns(zone, n) }, [zone, n])
-
-  const placement = useShellPlacement()
-  const widgets: string[] = useWidgetsIn(zone)
-  const { drawable, meta } = useBarItemActions(shell)
+  const groups = useBarGroups(zone)
+  const { drawable, meta, act } = useBarItemActions(shell)
   // The area "+" lists apps not shown; it has no shell of its own.
   registerShellApps(shell.allAppGroup, shell.terminalEnabled)
-  const logoPlace = useLogoPlace()
-  const ids = useMemo(
-    () => [...(logoPlace === zone ? [LOGO_ITEM] : []), ...widgets, ...placement[zone].filter(id => drawable(id))],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [logoPlace, widgets.join(), placement, zone, shell.terminalEnabled, shell.hasRenderableMobileConnect, shell.allAppGroup],
-  )
-  const cells = useBarCells(zone)
-  const [px, setPx] = useState<Record<string, number>>({})
-  // Option 1: each item's cells also hold its handle and ‹ › ⋯.
-  const extra = dragOnly ? BAR_CONTROLS_PX : 0
-  const span = (id: string) => (px[id] ? Math.max(1, Math.ceil((px[id] + 2 + extra) / cellW)) : spanOf(zone, id) + (dragOnly ? 2 : 0))
-  useEffect(() => { for (const id of ids) if (px[id]) setItemSpan(zone, id, Math.max(1, Math.ceil((px[id] + 2 + extra) / cellW))) })
+  const shown = (id: string) => id === LOGO_ITEM || WIDGETS.has(id) || drawable(id)
+  const key = BAR_GROUPS.map(g => groups[g].join()).join('|')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const ids = useMemo(() => BAR_GROUPS.flatMap(g => groups[g]).filter(shown), [key, shell.terminalEnabled, shell.hasRenderableMobileConnect, shell.allAppGroup])
 
   // Edit mode is on (`live`), and the items here can be edited (`editing`):
   // not in option 2, whose window is locked behind its list. Locked, the
@@ -188,20 +248,47 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // Option 1 while editing: a right-click on empty bar space offers Remove all.
   const barMenu = useBarContextMenu(zone, live && !dragOnly)
   const drag = useChromeDrag()
-  const gridVars = useGridVarsClass()
-  // Drafting shows every bar's cells for the whole drag. Minimal shows a
-  // bar's cells only while the dragged item is over that bar.
-  const gridStyle = useGridStyle()
-  const tilesLine = useTilesPanel()
-  const showGrid = editing && drag.id !== null && (gridStyle !== 'minimal' || drag.over === zone)
-  const hovering = showGrid && drag.over === zone && drag.cell != null
-  const cols = hovering
-    ? pushAside(zone, ids.includes(drag.id!) ? ids : [...ids, drag.id!], cells, span, n, drag.id!, drag.cell!)
-    : resolveBar(zone, ids, cells, span, n)
-  const drawn = [...ids].sort((a, b) => cols[a] - cols[b])
-  // Option 1: an added item goes right after the bar's last item; the "+"
-  // itself always sits in the bar's last cell, kept free for it.
-  const end = ids.reduce((m, id) => Math.max(m, (cols[id] ?? 0) + span(id)), 0)
+  // Drafting: every group shows a dashed draft-grey outline while editing.
+  // Minimal: no outlines; only an empty group keeps a faint tint, and the
+  // group under the pointer lights up. Neutral in both, never the accent.
+  const minimal = useGridStyle() === 'minimal'
+  const dragging = editing && drag.id !== null
+  const target = dragging && drag.over === zone && drag.group ? drag.group : null
+
+  // More (overflow): the bar's width and each item's drawn width, measured
+  // after every render; a window resize re-flows items in and out of More.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [barWidth, setBarWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const read = () => setBarWidth(el.getBoundingClientRect().width)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const styleOf = useItemStyle()
+  const mode = dragOnly ? 'edit1' : editing ? 'edit' : 'view'
+  const [, setMeasured] = useState(0)
+  const widthOf = (id: string) => MEASURED[`${zone}:${mode}:${id}`] ?? (guessItemWidth(id, styleOf(id) === 'icon') + (dragOnly ? BAR_CONTROLS_PX : 0))
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    let changed = false
+    for (const c of el.querySelectorAll<HTMLElement>('[data-bar-group] > [data-bar-item]')) {
+      const k = `${zone}:${mode}:${c.dataset.barItem}`
+      const w = c.getBoundingClientRect().width
+      if (w > 0 && Math.abs((MEASURED[k] ?? 0) - w) > 1) { MEASURED[k] = w; changed = true }
+    }
+    if (changed) setMeasured(t => t + 1)
+  })
+  const visibleGroups = { left: groups.left.filter(shown), center: groups.center.filter(shown), right: groups.right.filter(shown) }
+  const split = splitOverflow(visibleGroups, widthOf, barWidth)
+  const moreKey = BAR_GROUPS.map(g => split[g].more.join()).join('|')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setBarMore(zone, { left: split.left.more, center: split.center.more, right: split.right.more }) }, [zone, moreKey])
 
   // "Icon only" or "Icon and label" (barStyleChooser.tsx): offered under an
   // item right after it lands in this bar, and while the pointer rests on it.
@@ -261,76 +348,99 @@ export function BarGrid({ zone, shell, renderStatus }: {
     }
   }
 
+  const cell = (id: string) => (
+    <BarCell
+      key={id}
+      id={id}
+      zone={zone}
+      label={id === SEARCH_ITEM || id === LOGO_ITEM ? layoutItemLabel(id) : meta(id)?.label ?? layoutItemLabel(id)}
+      cellRef={el => { cellEls.current[id] = el }}
+      editing={editing}
+      chip={dragOnly && !CHIPLESS.has(id)}
+      inline={dragOnly}
+      faded={dragging && id === drag.id}
+      onPointerEnter={() => hoverOn(id)}
+      onPointerLeave={hoverOff}
+      onPick={() => setFresh(id)}
+      controls={chooserFor !== id}
+    >
+      <div className={`w-max flex items-center ${dragOnly ? 'px-1' : ''}`}>
+        {/* The cell drags the item, so the widget's own drag is off, and
+            while editing presses pass through to the cell: a menu
+            trigger would otherwise take the press and block the drag. */}
+        <div className={live ? '[&_*]:pointer-events-none' : 'contents'} {...(live ? { inert: '' } : {})}>
+          <DragOwnedByParent.Provider value>{render(id)}</DragOwnedByParent.Provider>
+        </div>
+      </div>
+    </BarCell>
+  )
+
+  const group = (g: BarGroup) => {
+    const all = groups[g].filter(shown)
+    const { shown: list, more } = split[g]
+    const lit = target === g
+    // Right's hidden items sit before its shown ones (More at its left end).
+    const before = g === 'right' ? more : []
+    // The drop line's spot counts the group's other items (the dragged one
+    // stays drawn, faded, where it was); its index is in the whole group.
+    const others = list.filter(id => id !== drag.id)
+    const hiddenBefore = before.filter(id => id !== drag.id).length
+    const lineAt = lit ? Math.max(0, Math.min((drag.index ?? all.length) - hiddenBefore, others.length)) : -1
+    const out: ReactNode[] = []
+    const moreBtn = more.length > 0 ? <BarMore key="more" zone={zone} ids={more} editing={editing} meta={meta} act={act} renderCell={cell} renderWidget={render} /> : null
+    if (g === 'right' && moreBtn) out.push(moreBtn)
+    let n = 0
+    for (const id of list) {
+      if (id !== drag.id && n === lineAt) out.push(<GroupDropLine key="line" />)
+      out.push(cell(id))
+      if (id !== drag.id) n++
+    }
+    if (lineAt >= others.length) out.push(<GroupDropLine key="line" />)
+    if (g !== 'right' && moreBtn) out.push(moreBtn)
+    // "+" (option 1): where a click adds, the end of this bar's add group.
+    if (dragOnly && drag.id === null && g === ADD_GROUP[zone]) {
+      out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id, ADD_GROUP[zone])} className="shrink-0" />)
+    }
+    const empty = list.length === 0
+    return (
+      <div
+        key={g}
+        data-bar-group={g}
+        data-bar-hidden-before={before.join(',')}
+        data-testid={`bar-group-${zone}-${g}`}
+        className={`relative flex h-full min-w-0 items-center gap-1.5 ${GROUP_JUSTIFY[g]} ${g === 'center' ? '' : 'overflow-hidden'} ${
+          editing ? `rounded-md px-1 transition-colors ${empty ? 'min-w-[48px]' : ''} ${
+            lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1'
+              : minimal ? (empty ? 'bg-text/5' : '')
+                : 'outline-dashed outline-1 outline-text/25 -outline-offset-1'}` : ''}`}
+      >
+        {out}
+        {/* The group's name, only while something is being dragged. */}
+        {dragging && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-0 left-1 z-10 text-[9px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}
+          >
+            {groupLabel(g)}
+          </span>
+        )}
+      </div>
+    )
+  }
+
   return (
     // Right-click opens this bar's menu; the keyboard path is Shift+F10 on a
     // focused item, handled by the same props.
-    <div ref={ref} data-bar-grid={zone} data-layout-zone={zone} className={`relative h-full w-full min-w-0 ${gridVars}`} {...barMenu.props}>
+    <div
+      ref={rootRef}
+      data-bar-grid={zone}
+      data-layout-zone={zone}
+      className={`relative grid h-full w-full min-w-0 items-center ${editing ? 'gap-1.5 py-0.5' : 'gap-2'}`}
+      style={{ gridTemplateColumns: GROUP_TRACKS }}
+      {...barMenu.props}
+    >
       {barMenu.menu}
-      {/* The cells, only while something is being dragged: neutral
-          graph-paper lines, like a design tool's pixel grid. */}
-      {showGrid && (
-        <div
-          aria-hidden="true"
-          data-testid={`bar-grid-cells-${zone}`}
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            // Minimal: blank inside; only the drop line and the space the item takes show.
-            backgroundImage: gridStyle === 'minimal' ? undefined : `linear-gradient(to right, ${GRID_LINE} 1px, transparent 1px)`,
-            backgroundSize: `${cellW}px 100%`,
-            boxShadow: `inset 0 1px 0 ${GRID_LINE}, inset 0 -1px 0 ${GRID_LINE}, inset -1px 0 0 ${GRID_LINE}`,
-          }}
-        />
-      )}
-      {/* The cells the dragged item would take: a darker neutral fill. */}
-      {hovering && (
-        <span
-          aria-hidden="true"
-          data-testid={`bar-grid-target-${zone}`}
-          className="absolute inset-y-0 pointer-events-none transition-[left,width] duration-100 motion-reduce:transition-none"
-          style={{ left: cols[drag.id!] * cellW, width: span(drag.id!) * cellW, background: GRID_FILL, boxShadow: tilesLine ? `inset 0 0 0 1px ${GRID_EDGE}, inset 2px 0 0 var(--accent)` : gridStyle === 'minimal' ? `inset 2px 0 0 ${GRID_EDGE}` : `inset 0 0 0 1px ${GRID_EDGE}` }}
-        />
-      )}
-      {drawn.map(id => {
-        // The dragged item is shown by the highlight, not drawn twice.
-        if (hovering && id === drag.id && !ids.includes(id)) return null
-        return (
-          <BarCell
-            key={id}
-            id={id}
-            zone={zone}
-            label={id === SEARCH_ITEM || id === LOGO_ITEM ? layoutItemLabel(id) : meta(id)?.label ?? layoutItemLabel(id)}
-            cellRef={el => { cellEls.current[id] = el }}
-            editing={editing}
-            chip={dragOnly && !CHIPLESS.has(id)}
-            inline={dragOnly}
-            faded={hovering && id === drag.id}
-            left={cols[id] * cellW}
-            width={span(id) * cellW}
-            cell={cols[id]}
-            onPointerEnter={() => hoverOn(id)}
-            onPointerLeave={hoverOff}
-            onPick={() => setFresh(id)}
-            controls={chooserFor !== id}
-          >
-            <Measured onWidth={w => setPx(p => (Math.abs((p[id] ?? 0) - w) < 1 ? p : { ...p, [id]: w }))}>
-              {/* The cell drags the item, so the widget's own drag is off, and
-                  while editing presses pass through to the cell: a menu
-                  trigger would otherwise take the press and block the drag. */}
-              <div className={live ? '[&_*]:pointer-events-none' : 'contents'} {...(live ? { inert: '' } : {})}>
-                <DragOwnedByParent.Provider value>{render(id)}</DragOwnedByParent.Provider>
-              </div>
-            </Measured>
-          </BarCell>
-        )
-      })}
-      {dragOnly && drag.id === null && (
-        <AreaAddButton
-          zone={zone}
-          onAdd={id => placeOnBar(zone, id, end)}
-          className="absolute top-1/2 -translate-y-1/2"
-          style={{ left: n * cellW + Math.max(0, (cellW - 22) / 2) }}
-        />
-      )}
+      {BAR_GROUPS.map(group)}
       {chooserFor && chooserAnchor && (
         <BarStyleChooser
           id={chooserFor}
@@ -344,4 +454,3 @@ export function BarGrid({ zone, shell, renderStatus }: {
     </div>
   )
 }
-

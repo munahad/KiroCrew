@@ -29,7 +29,8 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { useEditOption } from '../../lib/editOption'
-import { canSwapOnBar, cellOf, freeCellNear, placeOnBar, setItemStyle, shiftOnBar, swapOnBar, useItemStyle } from '../../lib/barGrid'
+import { setItemStyle, useItemStyle } from '../../lib/barGrid'
+import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, type BarGroup } from '../../lib/barGroups'
 import { insertPin, isDemoApp, type RailGroup, updateRail } from '../../lib/railLayout'
 import {
   FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
@@ -83,12 +84,20 @@ function refocus(id: string): void {
 
 /* ── Moves ── */
 
-/** Move `id` into `zone`, at its start, its end, or a given cell or row. */
-export function moveInto(id: string, zone: ShellZone, at: 'start' | 'end' | number): void {
+/** A spot in a bar: a group and the index in its order. */
+export interface GroupSpot { group: BarGroup; index: number }
+
+/** Move `id` into `zone`: at its start, its end, a sidebar row, or a bar
+ *  group spot. A bar's end is the end of the group "+" adds to (note 2b);
+ *  its start, the start of Left. */
+export function moveInto(id: string, zone: ShellZone, at: 'start' | 'end' | number | GroupSpot): void {
   if (zone === 'top' || zone === 'bottom') {
-    placeOnBar(zone, id, at === 'start' ? 0 : at === 'end' ? Number.MAX_SAFE_INTEGER : at)
+    if (at === 'start') placeInGroup(zone, id, 'left', 0)
+    else if (typeof at === 'object') placeInGroup(zone, id, at.group, at.index)
+    else placeInGroup(zone, id, ADD_GROUP[zone])
     return
   }
+  if (typeof at === 'object') at = 'end'
   // The logo is drawn in the sidebar's header, not as a row.
   if (id === LOGO_ITEM) { moveItem(id, 'sidebar'); return }
   if (isWindowToggle(id) || isWidgetItem(id)) moveItem(id, 'sidebar')
@@ -104,13 +113,14 @@ export function moveInto(id: string, zone: ShellZone, at: 'start' | 'end' | numb
   commitColumn(sidebarGroups, all, placeInSidebar(all, id, row))
 }
 
-/** Where an item is now: its area, and its cell (bars) or row (sidebar). */
-export interface ItemSpot { zone: ShellZone; pos: number }
+/** Where an item is now: its area, and its row (sidebar) or its index in
+ *  its group (bars, `group`). */
+export interface ItemSpot { zone: ShellZone; pos: number; group?: BarGroup }
 export function spotOf(id: string): ItemSpot | null {
   const onSidebar = columnIdsOf(sidebarGroups).includes(id)
   const zone = zoneOf(id, readShellPlacement(), onSidebar)
   if (!zone) return null
-  if (zone === 'top' || zone === 'bottom') return { zone, pos: cellOf(zone, id)?.col ?? 0 }
+  if (zone === 'top' || zone === 'bottom') { const g = groupOf(zone, id); return { zone, pos: g?.index ?? 0, group: g?.group ?? ADD_GROUP[zone] } }
   const ids = columnIdsOf(sidebarGroups)
   return { zone, pos: ids.includes(id) ? resolveColumn(ids, readSidebarRows(), readSidebarRowCount())[id] ?? 0 : 0 }
 }
@@ -118,18 +128,19 @@ export function spotOf(id: string): ItemSpot | null {
 /** Put one item back where it was, leaving every other change as it is.
  *  When that spot is taken now, the nearest free spot in the same area. */
 export function putBack(id: string, spot: ItemSpot): void {
-  const pos = spot.zone === 'sidebar' ? freeRowNear(sidebarGroups, id, spot.pos) : freeCellNear(spot.zone, id, spot.pos)
-  moveInto(id, spot.zone, pos)
+  if (spot.zone !== 'sidebar') { moveInto(id, spot.zone, { group: spot.group ?? ADD_GROUP[spot.zone], index: spot.pos }); return }
+  moveInto(id, spot.zone, freeRowNear(sidebarGroups, id, spot.pos))
 }
 
 /** One step in a direction from `zone`; returns the zone it ended in, or null.
- *  In a bar a step is one cell, swapping past a neighbour in the way. `byOrder`
+ *  In a bar a step goes past the next item in its group, or at the group's
+ *  edge into the next group (note 7), in every option. `byOrder`
  *  (a list of the items, options 2 and 3): past the next item in the list,
  *  gaps and group titles skipped, so every press shows a move, and never out
  *  of the area (checkpoint 57). `groups`: the sidebar groups that list draws. */
 export function stepItem(id: string, zone: ShellZone, key: string, byOrder = false, groups: readonly RailGroup[] = sidebarGroups): ShellZone | null {
   if (zone === 'top' || zone === 'bottom') {
-    if (key === 'ArrowLeft' || key === 'ArrowRight') return (byOrder ? swapOnBar : shiftOnBar)(zone, id, key === 'ArrowLeft' ? -1 : 1) ? zone : null
+    if (key === 'ArrowLeft' || key === 'ArrowRight') return stepInBar(zone, id, key === 'ArrowLeft' ? -1 : 1) ? zone : null
     if ((zone === 'top' && key === 'ArrowDown') || (zone === 'bottom' && key === 'ArrowUp')) {
       moveInto(id, 'sidebar', zone === 'top' ? 'start' : 'end')
       return 'sidebar'
@@ -159,10 +170,28 @@ export function stepItem(id: string, zone: ShellZone, key: string, byOrder = fal
 
 /** Whether `stepItem(…, byOrder = true)` can move `id` one step in its list. */
 export function canStepInList(id: string, zone: ShellZone, delta: -1 | 1, groups: readonly RailGroup[] = sidebarGroups): boolean {
-  if (zone === 'top' || zone === 'bottom') return canSwapOnBar(zone, id, delta)
+  if (zone === 'top' || zone === 'bottom') return canStepInBar(zone, id, delta)
   const side = readShellPlacement().side
   if (side.includes(id)) { const i = side.indexOf(id); return i + delta >= 0 && i + delta < side.length }
   return canSwapInSidebar(groups, id, delta)
+}
+
+const MOVE_TO_GROUP: Record<BarGroup, string> = { left: 'nav.layout_move_to_left', center: 'nav.layout_move_to_center', right: 'nav.layout_move_to_right' }
+const GROUP_NAME: Record<BarGroup, string> = { left: 'nav.layout_group_left', center: 'nav.layout_group_center', right: 'nav.layout_group_right' }
+
+/** Note 7b: "Move to left / center / right" for the other groups of the bar
+ *  an item is in (each joins that group's end). Every menu lists these. */
+export function groupMoves(zone: 'top' | 'bottom', id: string, label: string): { key: string; label: string; run: () => void }[] {
+  const now = groupOf(zone, id)
+  if (!now) return []
+  return BAR_GROUPS.filter(g => g !== now.group).map(g => ({
+    key: `group-${g}`,
+    label: i18nT(MOVE_TO_GROUP[g]),
+    run: () => {
+      placeInGroup(zone, id, g)
+      announceLayout(i18nT('nav.layout_moved_group', { item: label, place: zoneLabel(zone), group: i18nT(GROUP_NAME[g]) }))
+    },
+  }))
 }
 
 export const announceStep = (label: string, from: ShellZone, to: ShellZone, key: string) => {
@@ -191,10 +220,7 @@ function openItemMenu(id: string, label: string, zone: ShellZone, el: HTMLElemen
 
 /** Whether a placed item can move one step in its area (never past an edge). */
 function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
-  if (zone === 'top' || zone === 'bottom') {
-    const at = cellOf(zone, id)
-    return !!at && (d < 0 ? at.col > 0 : at.col < at.max)
-  }
+  if (zone === 'top' || zone === 'bottom') return canStepInBar(zone, id, d)
   const side = readShellPlacement().side
   if (side.includes(id)) { const i = side.indexOf(id); return i + d >= 0 && i + d < side.length }
   return !appStepBlocked(sidebarGroups, id, d) && canShiftInSidebar(sidebarGroups, id, d)
@@ -435,6 +461,8 @@ function LayoutItemMenu() {
       announceLayout(i18nT('nav.layout_moved', { item: m.label, place: zoneLabel(z) }))
     } })
   }
+  // Note 7b: inside a bar, its other groups by name.
+  if (m.zone === 'top' || m.zone === 'bottom') for (const x of groupMoves(m.zone, m.id, m.label)) items.push({ key: x.key, label: x.label, run: x.run })
   if (inBar && offersStyle(m.id)) {
     const iconOnly = m.id === SEARCH_ITEM ? searchStyle === 'icon' : styleOf(m.id) === 'icon'
     items.push({ key: 'style', label: i18nT(iconOnly ? (m.id === SEARCH_ITEM ? 'nav.layout_search_field' : 'nav.layout_style_label') : 'nav.layout_search_icon'), run: () => {

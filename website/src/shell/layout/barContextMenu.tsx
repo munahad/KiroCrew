@@ -11,15 +11,15 @@
  * through it; Escape or a press outside closes it and focus returns.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { ArrowLeft, ArrowRight, EyeOff, ListX, PanelBottom, PanelLeft, PanelTop, Settings2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, EyeOff, ListX, PanelBottom, PanelLeft, PanelTop, Settings2 } from 'lucide-react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
-import { barOrder, cellOf, shiftOnBar } from '../../lib/barGrid'
+import { barOrder, canStepInBar, stepInBar } from '../../lib/barGroups'
 import { announceLayout, canRemove, isLayoutEditing, placesOf, setLayoutEditing, type BarZone } from '../../lib/shellLayout'
 import { zoneLabel } from './barItems'
 import { hideFromCanvas, layoutItemLabel } from './dragOnlyEdit'
-import { moveInto } from './keyboardMove'
+import { groupMoves, moveInto } from './keyboardMove'
 
 interface At { zone: BarZone; id: string | null; label: string; x: number; y: number; from: HTMLElement | null }
 
@@ -83,14 +83,16 @@ function BarMenu({ at, close }: { at: At; close: () => void }) {
   const items: { key: string; text: string; icon: JSX.Element; run: () => void; divider?: boolean }[] = []
   if (at.id) {
     const id = at.id
-    const cell = cellOf(at.zone, id)
-    if (cell && cell.col > 0) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_move_left', { item: at.label }), run: () => { if (shiftOnBar(at.zone, id, -1)) announceLayout(i18nT('nav.layout_moved_left', { item: at.label })) } })
-    if (cell && cell.col < cell.max) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_move_right', { item: at.label }), run: () => { if (shiftOnBar(at.zone, id, 1)) announceLayout(i18nT('nav.layout_moved_right', { item: at.label })) } })
+    if (canStepInBar(at.zone, id, -1)) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_move_left', { item: at.label }), run: () => { if (stepInBar(at.zone, id, -1)) announceLayout(i18nT('nav.layout_moved_left', { item: at.label })) } })
+    if (canStepInBar(at.zone, id, 1)) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_move_right', { item: at.label }), run: () => { if (stepInBar(at.zone, id, 1)) announceLayout(i18nT('nav.layout_moved_right', { item: at.label })) } })
     for (const z of ['top', 'sidebar', 'bottom'] as const) {
       if (z === at.zone || !placesOf(id).includes(z)) continue
       const Icon = z === 'top' ? PanelTop : z === 'bottom' ? PanelBottom : PanelLeft
       items.push({ key: `to-${z}`, icon: <Icon size={13} />, text: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => { moveInto(id, z, 'end'); announceLayout(i18nT('nav.layout_moved', { item: at.label, place: zoneLabel(z) })) } })
     }
+    // Note 7b: the bar's other groups by name.
+    const GROUP_ICON = { 'group-left': AlignLeft, 'group-center': AlignCenter, 'group-right': AlignRight } as Record<string, typeof AlignLeft>
+    for (const x of groupMoves(at.zone, id, at.label)) { const Icon = GROUP_ICON[x.key]; items.push({ key: x.key, icon: <Icon size={13} />, text: x.label, run: x.run }) }
     if (canRemove(id)) items.push({ key: 'remove', icon: <EyeOff size={13} />, text: i18nT('nav.layout_kbd_remove'), run: () => hideFromCanvas(id, at.label) })
   }
   // Empty bar space: Remove all, when it saves clicks: two or more items that

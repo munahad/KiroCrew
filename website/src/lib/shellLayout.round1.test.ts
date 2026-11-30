@@ -4,7 +4,8 @@ import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, WIDGET_ITEMS, canRemove, isWidgetItem, moveItem, placesOf, readLogoShown,
   readPlace, readShellPlacement, resetShellLayout, zoneOf,
 } from './shellLayout'
-import { barIds, barOrder } from './barGrid'
+import { barIds } from './barGrid'
+import { barOrder } from './barGroups'
 
 afterEach(() => { resetShellLayout(); localStorage.clear() })
 

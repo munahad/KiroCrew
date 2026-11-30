@@ -19,7 +19,8 @@ import {
   HISTORY_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, announceLayout, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
   setChromeDrag, setLayoutEditing, useChromeDrag, useLayoutEditing, type SidebarMembership,
 } from '../../lib/shellLayout'
-import { cellAt, placeOnBar, styleInBar } from '../../lib/barGrid'
+import { styleInBar } from '../../lib/barGrid'
+import { barSpotAt, placeInGroup } from '../../lib/barGroups'
 
 /** Where widgets start in the sidebar: the top of its rows, and the bottom. */
 const SIDEBAR_HEAD_WIDGETS = [HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM]
@@ -264,14 +265,15 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     const p = editing ? pointerAt(e) : null
     const bar = p ? barZoneAt(p.x, p.y) : null
     if (!bar || !p) return null
+    const spot = barSpotAt(bar, p.x, id)
     const allowed = zonesFor(id).includes(bar)
-    return { bar, allowed, cell: cellAt(bar, p.x, id) }
+    return { bar, allowed, spot }
   }
   const onDragStart = useCallback((e: DragStartEvent) => {
     haptic('medium')
     setActiveId(String(e.active.id))
     // Apps are sidebar-only here even when a page of the same id could sit in a bar.
-    if (editing) setChromeDrag({ id: String(e.active.id), over: null, lineX: null, cell: null })
+    if (editing) setChromeDrag({ id: String(e.active.id), over: null, lineX: null, group: null, index: null })
   }, [editing])
   // Option 1 (drag only): a row dropped on the faded page is hidden.
   const overPage = (e: DragMoveEvent | DragEndEvent) => {
@@ -282,7 +284,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
   const onDragMove = (e: DragMoveEvent) => {
     if (!editing) return
     const t = barTarget(e)
-    setChromeDrag({ over: t?.bar ?? null, lineX: null, cell: t?.allowed ? t.cell : null })
+    setChromeDrag({ over: t?.bar ?? null, lineX: null, group: t?.allowed ? t.spot?.group ?? null : null, index: t?.allowed ? t.spot?.index ?? null : null })
     setPageHideOver(!t && overPage(e))
   }
   const onDragCancel = useCallback(() => { setActiveId(null); setChromeDrag(null); setPageHideOver(false) }, [])
@@ -302,7 +304,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       if (!t.allowed) return
       const id = String(e.active.id)
       haptic('light')
-      placeOnBar(t.bar, id, t.cell ?? 0)
+      placeInGroup(t.bar, id, t.spot?.group, t.spot?.index)
       announceLayout(i18nT('nav.layout_moved', { item: shellItemMeta(id)?.label ?? id, place: zoneLabel(t.bar) }))
       return
     }

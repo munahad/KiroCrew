@@ -427,12 +427,17 @@ export function setSidebarMembership(id: string, inSidebar: boolean): void {
 /* ── Default layout version ──
    Checkpoint 54 changed the shipped layout to production Crew's. A layout
    stored by an earlier build is dropped once, so a fresh load shows the new
-   default. Bump DEFAULT_LAYOUT_VERSION when the default changes again. */
-const DEFAULT_LAYOUT_VERSION = '54'
+   default. Bump DEFAULT_LAYOUT_VERSION when the default changes again.
+   Checkpoint 62 replaced the bars' cell grid with Left / Center / Right
+   groups, so every saved layout resets once more. */
+const DEFAULT_LAYOUT_VERSION = '62'
 const DEFAULT_LAYOUT_VERSION_KEY = 'mc-layout-default-version'
-// Keys owned by railLayout.ts, barGrid.ts and sidebarGrid.ts (named here, not
-// imported, since those modules import this one).
-const OTHER_LAYOUT_KEYS = ['mc-rail-layout', 'mc-bar-cells-top', 'mc-bar-cells-bottom', 'mc-bar-item-style', 'mc-bar-style', 'mc-sidebar-rows']
+// Keys owned by railLayout.ts, barGrid.ts, barGroups.ts and sidebarGrid.ts
+// (named here, not imported, since those modules import this one). The old
+// cell keys are listed so the reset clears them too.
+const BAR_GROUPS_KEY = 'mc-bar-groups'
+const BAR_GROUPS_EVENT = 'mc:bar-groups-changed'
+const OTHER_LAYOUT_KEYS = ['mc-rail-layout', 'mc-bar-cells-top', 'mc-bar-cells-bottom', 'mc-bar-item-style', 'mc-bar-style', 'mc-sidebar-rows', BAR_GROUPS_KEY]
 export function adoptDefaultLayout(): void {
   if (safeGetItem(DEFAULT_LAYOUT_VERSION_KEY) === DEFAULT_LAYOUT_VERSION) return
   for (const k of [PLACEMENT_KEY, ...Object.values(PLACE_KEY), SEARCH_STYLE_KEY, LOGO_KEY, ...OTHER_LAYOUT_KEYS]) safeRemoveItem(k)
@@ -446,6 +451,8 @@ export function resetShellLayout(): void {
   for (const id of WIDGET_ITEMS) safeRemoveItem(PLACE_KEY[id])
   safeRemoveItem(SEARCH_STYLE_KEY)
   safeRemoveItem(LOGO_KEY)
+  safeRemoveItem(BAR_GROUPS_KEY)
+  window.dispatchEvent(new Event(BAR_GROUPS_EVENT))
   window.dispatchEvent(new Event(LOGO_EVENT))
   window.dispatchEvent(new Event(PLACE_EVENT))
   window.dispatchEvent(new Event(SEARCH_STYLE_EVENT))
@@ -482,11 +489,12 @@ export function useLayoutEditing(): boolean {
    instead: whether one is in flight, and which bar the pointer is over. */
 
 /** The item being dragged on the canvas (any drag system), the bar under the
- *  pointer, and where in that bar it would land: `cell`, the start cell in the
- *  bar's grid (lib/barGrid.ts), and `lineX`, kept for the sidebar's drop line.
- *  `id` is null while no layout item is being dragged. */
-export interface ChromeDrag { id: string | null; over: BarZone | null; lineX: number | null; cell?: number | null }
-const NO_DRAG: ChromeDrag = { id: null, over: null, lineX: null, cell: null }
+ *  pointer, and where in that bar it would land: `group` (Left, Center or
+ *  Right, lib/barGroups.ts) and `index` in that group's order. `lineX` is
+ *  kept for the sidebar's drop line. `id` is null while no layout item is
+ *  being dragged. */
+export interface ChromeDrag { id: string | null; over: BarZone | null; lineX: number | null; group?: 'left' | 'center' | 'right' | null; index?: number | null }
+const NO_DRAG: ChromeDrag = { id: null, over: null, lineX: null, group: null, index: null }
 let chromeDrag: ChromeDrag = NO_DRAG
 const CHROME_DRAG_EVENT = 'mc:chrome-drag-changed'
 
@@ -494,7 +502,7 @@ export function readChromeDrag(): ChromeDrag { return chromeDrag }
 
 export function setChromeDrag(next: Partial<ChromeDrag> | null): void {
   const v = next === null ? NO_DRAG : { ...chromeDrag, ...next }
-  if (v.id === chromeDrag.id && v.over === chromeDrag.over && v.lineX === chromeDrag.lineX && v.cell === chromeDrag.cell) return
+  if (v.id === chromeDrag.id && v.over === chromeDrag.over && v.lineX === chromeDrag.lineX && v.group === chromeDrag.group && v.index === chromeDrag.index) return
   chromeDrag = v
   window.dispatchEvent(new Event(CHROME_DRAG_EVENT))
 }

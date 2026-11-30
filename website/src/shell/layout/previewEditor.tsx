@@ -30,11 +30,12 @@ import { ArrowDown, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowUp, ChevronDown
 import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
-import { barOrder, cellOf, setItemStyle, useItemStyle } from '../../lib/barGrid'
+import { setItemStyle, useItemStyle } from '../../lib/barGrid'
+import { BAR_GROUPS, barOrder, groupSpotIn, readBarGroups, useBarMore, type BarGroup } from '../../lib/barGroups'
 import type { RailGroup } from '../../lib/railLayout'
 import {
-  LOGO_ITEM, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, placesOf, readChromeDrag, readLogoPlace, readPlace,
-  readShellPlacement, setLayoutEditing, setLogoPlace, setSearchStyle, useLogoShown, useSearchStyle,
+  LOGO_ITEM, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, isWindowToggle, moveItem, placesOf, readChromeDrag, readLogoPlace, readPlace,
+  readShellPlacement, setLayoutEditing, setLogoPlace, setSearchStyle, useChromeDrag, useLogoShown, useSearchStyle,
   type ShellZone,
 } from '../../lib/shellLayout'
 import { setEditOptionGuard, usePreviewSide } from '../../lib/editOption'
@@ -44,7 +45,8 @@ import { offersStyle } from './barStyleChooser'
 import { restoreLayout, snapshotLayout } from './dragOnlyEdit'
 import { FixedLock, FixedLockLabel } from './fixedLock'
 import { safeGetItem } from '../../utils/safeStorage'
-import { announceStep, canStepInList, moveInto, spotOf, stepItem } from './keyboardMove'
+import { announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
+import { GROUP_JUSTIFY, GROUP_TRACKS, GroupDropLine, groupLabel } from './barGridView'
 import type { Candidate } from './layoutEditPanel'
 
 type Place = ShellZone | 'none'
@@ -136,7 +138,9 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     const bump = () => setTick(t => t + 1)
     window.addEventListener('mc:two-place-changed', bump)
     window.addEventListener('mc:search-style-changed', bump)
+    window.addEventListener('mc:bar-groups-changed', bump)
     return () => {
+      window.removeEventListener('mc:bar-groups-changed', bump)
       window.removeEventListener('mc:two-place-changed', bump)
       window.removeEventListener('mc:search-style-changed', bump)
     }
@@ -158,17 +162,39 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
 
   /* ── Moves ── */
 
-  const dropAt = (id: string, zone: ShellZone, index: number) => {
+  /** Drop `id` on `zone`: in a bar at `index` of `group` (note 2), in the
+   *  sidebar before the item at `index` of the drawing's order. */
+  const dropAt = (id: string, zone: ShellZone, index: number, group?: BarGroup) => {
     // Refuse what the item may not do (the logo in a bar).
     if (!placesOf(id).includes(zone)) return
     // The logo at the sidebar's head is not a row: it goes back to the head.
     if (id === LOGO_ITEM && zone === 'sidebar') { place(id, zone, labelOf(id)); return }
-    const order = inZone(zone).filter(x => x !== id)
-    const before = order[index]
-    if (zone === 'top' || zone === 'bottom') moveInto(id, zone, before ? (cellOf(zone, before)?.col ?? 'end') : 'end')
-    else moveInto(id, 'sidebar', before ? (spotOf(before)?.pos ?? 'end') : 'end')
+    if (zone === 'top' || zone === 'bottom') moveInto(id, zone, group ? { group, index } : 'end')
+    else if (isWindowToggle(id)) dropToggleInSidebar(id, index)
+    else {
+      const before = inZone(zone).filter(x => x !== id)[index]
+      moveInto(id, 'sidebar', before ? (spotOf(before)?.pos ?? 'end') : 'end')
+    }
     announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: zoneLabel(zone) }))
     setSelected(id)
+  }
+  /** The sidebar draws window toggles (Terminal) in their own rows just
+   *  above "You", so one lands at the dropped spot among those rows. */
+  const toggleRange = (id: string | null) => {
+    const order = inZone('sidebar').filter(x => x !== id)
+    const tools = readShellPlacement().side.filter(x => x !== id)
+    const first = tools.length ? order.indexOf(tools[0]) : order.findIndex(isFootItem)
+    const start = first < 0 ? order.length : first
+    return { start, end: start + tools.length, tools }
+  }
+  const dropToggleInSidebar = (id: string, index: number) => {
+    const { start, end } = toggleRange(id)
+    const at = Math.max(start, Math.min(end, index)) - start
+    moveItem(id, 'sidebar')
+    // Then step it to its spot among the tool rows (moveWithinBar underneath).
+    let i = readShellPlacement().side.indexOf(id)
+    while (i > at && stepItem(id, 'sidebar', 'ArrowUp', true, groups)) i--
+    while (i < at && stepItem(id, 'sidebar', 'ArrowDown', true, groups)) i++
   }
   const hide = (id: string) => {
     if (!canRemove(id)) return
@@ -252,7 +278,14 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
 
   /* ── The drawing: drop targets ── */
 
-  const [over, setOver] = useState<{ zone: ShellZone; index: number } | null>(null)
+  const [over, setOver] = useState<{ zone: ShellZone; index: number; group?: BarGroup } | null>(null)
+  const drag = useChromeDrag()
+  // The real bars' More (overflow): the same groups show a More chip here.
+  const more = { top: useBarMore('top'), bottom: useBarMore('bottom') }
+  const [moreOpen, setMoreOpen] = useState<{ zone: 'top' | 'bottom'; group: BarGroup; x: number; y: number } | null>(null)
+  useEffect(() => { if (drag.id === null) return; const t = window.setTimeout(() => setMoreOpen(null), 0); return () => window.clearTimeout(t) }, [drag.id])
+  /** A bar's drop spot: the group under the pointer and the index in it. */
+  const barSpot = (e: DragEvent, id: string | null) => groupSpotIn(e.currentTarget as HTMLElement, e.clientX, id, 'data-preview-chip')
   const indexAt = (e: DragEvent, zone: ShellZone) => {
     // The sidebar's head (logo, Crews, collapse) is fixed: drops land below it.
     const chips = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[data-preview-chip]')].filter(c => !c.closest('[data-preview-head]'))
@@ -261,7 +294,17 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       const r = c.getBoundingClientRect()
       return vertical ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2
     })
-    return i < 0 ? chips.length : i
+    const index = i < 0 ? chips.length : i
+    // A window toggle lands among the tool rows (see dropToggleInSidebar),
+    // so its line shows there too: where it shows is where it lands.
+    const id = readChromeDrag().id
+    if (vertical && id && isWindowToggle(id)) {
+      const { start, end } = toggleRange(id)
+      const others = chips.map(c => c.dataset.previewChip).filter(x => x !== id)
+      const before = others.slice(0, index).length
+      return Math.max(start, Math.min(end, before))
+    }
+    return index
   }
   /** Note 28: an app dragged below the sidebar's Terminal and "You". */
   const blockedAt = (zone: ShellZone, index: number, id: string | null) => {
@@ -279,6 +322,12 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       if (blockedAt(zone, indexAt(e, zone), readChromeDrag().id)) { if (over) setOver(null); return }
       e.preventDefault()
       e.dataTransfer.dropEffect = 'move'
+      if (zone !== 'sidebar') {
+        const dragId = readChromeDrag().id
+        const spot = barSpot(e, dragId)
+        if (spot && (over?.zone !== zone || over.index !== spot.index || over.group !== spot.group)) setOver({ zone, ...spot })
+        return
+      }
       const index = indexAt(e, zone)
       if (over?.zone !== zone || over.index !== index) setOver({ zone, index })
     },
@@ -286,9 +335,15 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       e.preventDefault()
       e.stopPropagation()
       const id = e.dataTransfer.getData(SHELL_ITEM_MIME)
-      const index = indexAt(e, zone)
       setOver(null)
-      if (id && !blockedAt(zone, index, id)) dropAt(id, zone, index)
+      if (!id) return
+      if (zone !== 'sidebar') {
+        const spot = barSpot(e, id)
+        dropAt(id, zone, spot?.index ?? 0, spot?.group)
+        return
+      }
+      const index = indexAt(e, zone)
+      if (!blockedAt(zone, index, id)) dropAt(id, zone, index)
     },
   })
   useEffect(() => {
@@ -395,31 +450,102 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     const ids = inZone(zone)
     const vertical = zone === 'sidebar'
     const at = over?.zone === zone ? over.index : -1
-    const out: ReactNode[] = []
-    ids.forEach((id, i) => { if (i === at) out.push(<span key={`line-${i}`} className="contents">{line(vertical)}</span>); out.push(chip(id, zone)) })
-    if (at >= ids.length) out.push(<span key="line-end" className="contents">{line(vertical)}</span>)
     // Remove all only where it saves clicks: a bar with two or more items it can remove.
     const removable = ids.filter(canRemove)
+    const frame = `relative flex min-w-0 gap-1 rounded-lg border-2 border-dashed p-1.5 transition-colors ${
+      over?.zone === zone ? 'border-text/60 bg-text/5' : 'border-text/30'}`
+    if (vertical) {
+      const out: ReactNode[] = []
+      ids.forEach((id, i) => { if (i === at) out.push(<span key={`line-${i}`} className="contents">{line(true)}</span>); out.push(chip(id, zone)) })
+      if (at >= ids.length) out.push(<span key="line-end" className="contents">{line(true)}</span>)
+      return (
+        <div role="group" aria-label={zoneLabel(zone)} data-preview-zone={zone} {...zoneDrop(zone)} className={`${frame} min-h-full flex-col`}>
+          {sidebarHead()}
+          {out}
+          {ids.length === 0 && at < 0 && <span className="pointer-events-none m-auto text-[11px] text-muted">{i18nT('nav.layout_preview_empty_area')}</span>}
+        </div>
+      )
+    }
+    // A bar: the real bars' three groups and alignment (notes 3 and 5).
+    const g = readBarGroups(zone)
+    const dragging = drag.id !== null
+    const group = (name: BarGroup) => {
+      const hidden = more[zone][name].filter(id => ids.includes(id))
+      const list = g[name].filter(id => ids.includes(id) && !hidden.includes(id))
+      const lit = over?.zone === zone && over.group === name
+      const others = list.filter(id => id !== drag.id)
+      const before = name === 'right' ? hidden : []
+      const lineAt = lit ? Math.max(0, Math.min(over!.index - before.filter(id => id !== drag.id).length, others.length)) : -1
+      const out: ReactNode[] = []
+      const moreChip = hidden.length > 0 ? (
+        <button
+          key="more"
+          type="button"
+          data-testid={`preview-more-${zone}-${name}`}
+          aria-label={i18nT('nav.layout_bar_more')}
+          title={i18nT('nav.layout_bar_more')}
+          aria-expanded={moreOpen?.zone === zone && moreOpen.group === name}
+          onClick={e => {
+            const r = e.currentTarget.getBoundingClientRect()
+            setMoreOpen(o => (o?.zone === zone && o.group === name ? null : { zone, group: name, x: r.left, y: r.bottom + 4 }))
+          }}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border bg-bg text-muted hover:bg-bg-hover hover:text-text cursor-pointer"
+        >
+          <MoreHorizontal size={12} aria-hidden="true" />
+        </button>
+      ) : null
+      if (name === 'right' && moreChip) out.push(moreChip)
+      let n = 0
+      for (const id of list) {
+        if (id !== drag.id && n === lineAt) out.push(<GroupDropLine key="line" />)
+        out.push(chip(id, zone))
+        if (id !== drag.id) n++
+      }
+      if (lineAt >= others.length) out.push(<GroupDropLine key="line" />)
+      if (name !== 'right' && moreChip) out.push(moreChip)
+      return (
+        <div
+          key={name}
+          data-bar-group={name}
+          data-bar-hidden-before={before.join(',')}
+          data-testid={`preview-group-${zone}-${name}`}
+          className={`relative flex h-full min-w-0 items-center gap-1 rounded-md px-0.5 transition-colors ${GROUP_JUSTIFY[name]} ${name === 'center' ? '' : 'overflow-hidden'} ${list.length === 0 ? 'min-w-[28px]' : ''} ${
+            lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1' : 'outline-dashed outline-1 outline-text/20 -outline-offset-1'}`}
+        >
+          {out}
+          {dragging && (
+            <span aria-hidden="true" className={`pointer-events-none absolute -top-1 left-1 z-10 text-[8px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}>
+              {groupLabel(name)}
+            </span>
+          )}
+        </div>
+      )
+    }
     return (
-      <div
-        role="group"
-        aria-label={zoneLabel(zone)}
-        data-preview-zone={zone}
-        {...zoneDrop(zone)}
-        className={`relative flex min-w-0 gap-1 rounded-lg border-2 border-dashed p-1.5 transition-colors ${
-          vertical ? 'h-full flex-col' : 'h-full items-center'
-        } ${over?.zone === zone ? 'border-accent bg-accent-subtle/40' : 'border-text/30'}`}
-      >
-        {vertical && sidebarHead()}
-        {out}
-        {ids.length === 0 && at < 0 && (
-          <span className={`pointer-events-none text-[11px] text-muted ${vertical ? 'm-auto' : 'mx-auto'}`}>{i18nT('nav.layout_preview_empty_area')}</span>
+      <div role="group" aria-label={zoneLabel(zone)} data-preview-zone={zone} {...zoneDrop(zone)} className={`${frame} h-full items-center`}>
+        <div className="grid h-full min-w-0 flex-1 items-center gap-1" style={{ gridTemplateColumns: GROUP_TRACKS }}>
+          {BAR_GROUPS.map(group)}
+        </div>
+        {ids.length === 0 && !dragging && (
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-muted">{i18nT('nav.layout_preview_empty_area')}</span>
         )}
-        {zone !== 'sidebar' && removable.length >= 2 && (
+        {moreOpen?.zone === zone && (
+          <div
+            role="group"
+            aria-label={i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })}
+            data-testid={`preview-more-list-${zone}`}
+            className="fixed z-[87] flex min-w-[160px] flex-col gap-1 rounded-lg border border-border bg-bg-elevated p-1.5 shadow-xl"
+            style={{ left: moreOpen.x, top: moreOpen.y }}
+          >
+            {more[zone][moreOpen.group].filter(id => ids.includes(id)).map(id => chip(id, zone))}
+          </div>
+        )}
+        {/* After the Right group, like the real bar's fixed controls. */}
+        {removable.length >= 2 && (
           <button
             type="button"
             onClick={() => { for (const id of removable) place(id, 'none', labelOf(id)) }}
-            className="ml-auto shrink-0 rounded border-none bg-transparent px-1 text-[11px] text-muted hover:text-text hover:underline cursor-pointer"
+            className="shrink-0 rounded border-none bg-transparent px-1 text-[11px] text-muted hover:text-text hover:underline cursor-pointer"
           >
             {i18nT('nav.layout_preview_clear_area')}
           </button>
@@ -676,10 +802,13 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
 
             {/* The drawing of the window. */}
             <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto" aria-label={i18nT('nav.layout_preview_drawing')}>
-              <div className="relative mx-auto w-full max-h-full" style={{ aspectRatio: `${ratio}` }}>
+              {/* Note 1: the drawing keeps its proportions and a minimum
+                  height instead of shrinking to fit, so this section scrolls
+                  when the window is short; the sidebar inside scrolls too. */}
+              <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: `${ratio}`, minHeight: 380 }}>
                 <div className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: '24% 1fr', gridTemplateRows: '34px 1fr 34px' }}>
                   <div style={{ gridColumn: '1 / 3', gridRow: '1' }}>{zoneBody('top')}</div>
-                  <div style={{ gridColumn: '1', gridRow: '2 / 4' }} className="min-h-0 overflow-hidden">{zoneBody('sidebar')}</div>
+                  <div style={{ gridColumn: '1', gridRow: '2 / 4' }} className="min-h-0 overflow-y-auto overscroll-contain" data-testid="preview-sidebar-scroll">{zoneBody('sidebar')}</div>
                   {/* The page: a plain area (removing an item is a menu choice). */}
                   <div style={{ gridColumn: '2', gridRow: '2' }} className="flex items-center justify-center rounded-lg bg-text/5">
                     <span className="pointer-events-none text-[11px] text-muted">{i18nT('nav.layout_preview_page')}</span>
@@ -722,10 +851,12 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                   const inBar = menuAt === 'top' || menuAt === 'bottom'
                   const items: { key: string; text: string; run: () => void; icon?: JSX.Element }[] = []
                   // A palette item (note 29): where it can be added, the keyboard path for its drag.
-                  if (menuAt === 'none') for (const z of ZONES) if (placesOf(id).includes(z)) items.push({ key: `add-${z}`, text: i18nT('nav.layout_preview_add_to', { place: zoneLabel(z) }), run: () => place(id, z, label) })
+                  if (menuAt === 'none') for (const z of ZONES) if (placesOf(id).includes(z) ) items.push({ key: `add-${z}`, text: i18nT('nav.layout_preview_add_to', { place: zoneLabel(z) }), run: () => place(id, z, label) })
                   if (menuAt !== 'none' && canStep(id, true)) items.push({ key: 'earlier', icon: inBar ? <ArrowLeft size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />, text: i18nT(inBar ? 'nav.layout_move_left' : 'nav.layout_move_up', { item: label }), run: () => step(id, earlierKey(menuAt)) })
                   if (menuAt !== 'none' && canStep(id, false)) items.push({ key: 'later', icon: inBar ? <ArrowRight size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />, text: i18nT(inBar ? 'nav.layout_move_right' : 'nav.layout_move_down', { item: label }), run: () => step(id, laterKey(menuAt)) })
                   if (menuAt !== 'none') for (const z of ZONES) if (z !== menuAt && placesOf(id).includes(z)) items.push({ key: `to-${z}`, text: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => dropAt(id, z, inZone(z).length) })
+                  // Note 7b: the bar's other groups by name.
+                  if (menuAt === 'top' || menuAt === 'bottom') for (const x of groupMoves(menuAt, id, label)) items.push({ key: x.key, text: x.label, run: x.run })
                   if (inBar && offersStyle(id)) {
                     const icon = iconOnly(id)
                     items.push({ key: 'style', text: i18nT(icon ? (id === SEARCH_ITEM ? 'nav.layout_search_field' : 'nav.layout_style_label') : 'nav.layout_search_icon'), run: () => setIconOnly(id, !icon) })

@@ -15,7 +15,7 @@
  * Rendered by RailGroups, which owns the sidebar data the list needs, and
  * portaled to the body so it floats over the page area only.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { shellItemMeta } from './shellItems'
 import { ArrowLeftRight, ArrowLeftToLine, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleUserRound, EyeOff, Fullscreen, GripVertical, PanelBottom, PanelTop, Lightbulb, Lock, MessageSquare, Minus, MonitorSmartphone, MoreHorizontal, PanelLeft, Plug, Plus, Search, Smartphone, SquareTerminal, X } from 'lucide-react'
@@ -39,7 +39,9 @@ import {
   SHELL_ITEM_MIME, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   setLayoutWindowLocked, setSearchStyle, useLayoutAnnouncement, useSearchStyle, useShellPlacement, zoneOf, type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
-import { barOrder, cellOf, clearBarCells, placeOnBar, setBarStyle, setItemStyle, useBarCells, useBarStyle, useItemStyle } from '../../lib/barGrid'
+import { clearBarCells, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
+import { ADD_GROUP, barOrder, groupOf, placeInGroup, readBarGroups, useBarGroups } from '../../lib/barGroups'
+import { groupLabel } from './barGridView'
 import { appBlockedAt, clearSidebarRows, columnIdsOf, columnOrder, isFootItem, useSidebarRows } from '../../lib/sidebarGrid'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useRailWidth } from '../../hooks/useRailWidth'
@@ -51,7 +53,7 @@ import { noteRemoved, readEditOption, useDisclosure, useEditOption, usePanelColu
 import { offersStyle } from './barStyleChooser'
 import { PreviewEditor } from './previewEditor'
 import { HiddenItemPicker } from './hiddenItemPicker'
-import { canStepInList, moveInto, spotOf, stepItem } from './keyboardMove'
+import { canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { FixedLock } from './fixedLock'
 import './layoutLock.css'
@@ -147,9 +149,9 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<Category>('all')
   const placement = useShellPlacement()
-  // Re-render when a bar item moves cells, so its row and arrows follow.
-  useBarCells('top')
-  useBarCells('bottom')
+  // Re-render when a bar item moves between or within groups, so its row and arrows follow.
+  useBarGroups('top')
+  useBarGroups('bottom')
   useSidebarRows()
   const railWidth = useRailWidth()
   // Phone layout: Edit layout edits the phone's one sidebar column, for this
@@ -392,9 +394,9 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       removeFromBars(id)
       updateRail(l => removePin(l, id))
     } else if (to === 'top' || to === 'bottom') {
-      // Into a bar at its end, through the bar's own path, so the item takes
-      // that bar's Show setting.
-      placeOnBar(to, id, Number.MAX_SAFE_INTEGER)
+      // Into a bar at the end of its add group (note 2b), through the bar's
+      // own path, so the item takes that bar's Show setting.
+      placeInGroup(to, id, ADD_GROUP[to])
     } else {
       moveItem(id, to === 'none' ? null : to)
     }
@@ -618,7 +620,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
             {i18nT('nav.layout_tiles_empty')}
           </li>
         )}
-        {rows.map(x => rowFor(x, section, shut, rows))}
+        {withGroupHeads(section, rows, x => rowFor(x, section, shut, rows))}
             </ul>
           </li>
           )
@@ -657,7 +659,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
               {i18nT('nav.layout_tiles_empty')}
             </li>
           )}
-          {rows.map(x => rowFor(x, zone, false, rows))}
+          {withGroupHeads(zone, rows, x => rowFor(x, zone, false, rows))}
         </ul>
         <div className="mt-2" data-testid={`layout-col-add-${zone}`}>
           <HiddenItemPicker
@@ -746,6 +748,9 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
             <span className="inline-flex items-center gap-2"><PlaceIcon place={z} />{i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) })}</span>
           </DropdownMenuItem>
         ))}
+        {inBar && groupMoves(section, x.id, x.meta.label).map(m => (
+          <DropdownMenuItem key={m.key} onSelect={m.run}>{m.label}</DropdownMenuItem>
+        ))}
         {inBar && offersStyle(x.id) && (
           <DropdownMenuItem onSelect={() => {
             const icon = !isIcon(x.id)
@@ -819,11 +824,28 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     const order = list0(section).filter(i => i !== id)
     const i = order.indexOf(target) + (before ? 0 : 1)
     const next = order[i]
-    const at = next === undefined ? 'end' as const
-      : section === 'sidebar' ? (spotOf(next)?.pos ?? 'end' as const)
-      : (cellOf(section, next)?.col ?? 'end' as const)
-    moveInto(id, section, at)
+    if (section === 'top' || section === 'bottom') {
+      // Beside `target` in its group (note 2).
+      const g = groupOf(section, target)
+      if (!g) return
+      const list = readBarGroups(section)[g.group].filter(y => y !== id)
+      moveInto(id, section, { group: g.group, index: list.indexOf(target) + (before ? 0 : 1) })
+    } else moveInto(id, section, next === undefined ? 'end' : (spotOf(next)?.pos ?? 'end'))
     announceLayout(i18nT('nav.layout_moved', { item: x.meta.label, place: zoneLabel(section) }))
+  }
+  /** A bar's rows with a Left / Center / Right subheading where each group
+   *  starts (note 9); other sections as they are. */
+  const withGroupHeads = (section: ShellZone | 'none', rows: readonly Candidate[], render: (x: Candidate) => ReactNode): ReactNode[] => {
+    if (phone || (section !== 'top' && section !== 'bottom')) return rows.map(render)
+    const out: ReactNode[] = []
+    let last: string | null = null
+    for (const x of rows) {
+      const g = groupOf(section, x.id)?.group ?? null
+      if (g && g !== last) out.push(<li key={`group-${g}`} role="presentation" data-testid={`layout-group-head-${section}-${g}`} className="mx-2 mt-1 mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted/80">{groupLabel(g)}</li>)
+      last = g
+      out.push(render(x))
+    }
+    return out
   }
   /** A section's items in the window's order. */
   const list0 = (section: ShellZone) => candidates.filter(c => where(c.id) === section).sort((a, b) => orderOf(a.id, section) - orderOf(b.id, section)).map(c => c.id)

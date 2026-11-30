@@ -28,6 +28,7 @@ import {
   setLayoutEditing, useLayoutAnnouncement, useLayoutEditing,
 } from '../../lib/shellLayout'
 import { clearBarCells } from '../../lib/barGrid'
+import { BAR_GROUPS_EVENT, BAR_GROUPS_KEY } from '../../lib/barGroups'
 import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { shellItemMeta } from './shellItems'
@@ -66,8 +67,8 @@ const STORES: readonly [key: string, event: string][] = [
   ['mc-logo-hidden', 'mc:logo-changed'],
   [RAIL_LAYOUT_KEY, RAIL_LAYOUT_CHANGED_EVENT],
   ['mc-sidebar-rows', 'mc:sidebar-rows-changed'],
-  ['mc-bar-cells-top', 'mc:bar-cells-changed'],
-  ['mc-bar-cells-bottom', 'mc:bar-cells-changed'],
+  // The bars' Left / Center / Right groups (checkpoint 62).
+  [BAR_GROUPS_KEY, BAR_GROUPS_EVENT],
   ['mc-bar-item-style', 'mc:bar-item-style-changed'],
   ['mc-search-style', 'mc:search-style-changed'],
 ]

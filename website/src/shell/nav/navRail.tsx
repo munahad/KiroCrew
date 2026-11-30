@@ -1,4 +1,5 @@
 import { surfaceLabel } from '../../surfaces/registry'
+import { useBarGroups } from '../../lib/barGroups'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
 import { Coins, Compass, LayoutGrid, Pin, SquareTerminal, Smartphone, Search as SearchIcon } from 'lucide-react'
@@ -78,8 +79,11 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // The phone's column: the desktop's items in one list, in the desktop's
   // order. The phone layout is not editable (round 1), so its own store
   // (lib/phoneLayout.ts) is kept but no longer applied.
-  const phoneTop = phoneBarIds(placement.top)
-  const phoneBottom = phoneBarIds(placement.bottom)
+  // Note 11: each bar's Left, Center and Right items as one list, no group labels.
+  const topGroups = useBarGroups('top')
+  const bottomGroups = useBarGroups('bottom')
+  const phoneTop = phoneBarIds([...topGroups.left, ...topGroups.center, ...topGroups.right]).filter(id => placement.top.includes(id))
+  const phoneBottom = phoneBarIds([...bottomGroups.left, ...bottomGroups.center, ...bottomGroups.right]).filter(id => placement.bottom.includes(id))
 
   // Render one standard nav row (used by the top-fixed mains, the Apps list,
   // and the bottom-fixed section). Active-state, mobile close, chat pin

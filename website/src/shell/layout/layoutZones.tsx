@@ -31,7 +31,7 @@ import {
   SHELL_ITEM_MIME, announceLayout, readChromeDrag, setChromeDrag, useChromeDrag, useLayoutEditing, useShellPlacement, useWidgetsIn,
   type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
-import { cellAt, placeOnBar } from '../../lib/barGrid'
+import { barSpotAt, placeInGroup } from '../../lib/barGroups'
 import { useDragOnlyEditing } from './dragOnlyEdit'
 import { useEditOption, useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { shellItemMeta, zonesFor } from './shellItems'
@@ -85,14 +85,16 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
   const onDragOver = (e: DragEvent) => {
     // A refused drop: no preventDefault, so the browser shows "not allowed".
     if (!bar || !allowed || !e.dataTransfer.types.includes(SHELL_ITEM_MIME)) return
+    // The group under the pointer and the spot in its order (note 2).
+    const dragId = readChromeDrag().id
+    const spot = barSpotAt(bar, e.clientX, dragId)
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
-    // The cells the item would take, centred under the pointer.
-    setChromeDrag({ over: bar, lineX: null, cell: cellAt(bar, e.clientX, readChromeDrag().id) })
+    setChromeDrag({ over: bar, lineX: null, group: spot?.group ?? null, index: spot?.index ?? null })
   }
   const onDragLeave = (e: DragEvent) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
-    if (readChromeDrag().over === bar) setChromeDrag({ over: null, lineX: null, cell: null })
+    if (readChromeDrag().over === bar) setChromeDrag({ over: null, lineX: null, group: null, index: null })
   }
   const onDrop = (e: DragEvent) => {
     if (!bar || !e.dataTransfer.types.includes(SHELL_ITEM_MIME)) return
@@ -102,8 +104,9 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
     // re-renders before this handler runs, so `allowed` already reads false.
     if (!id || !zonesFor(id).includes(bar)) return
     e.preventDefault()
-    // The item takes the cells under the pointer; what was there moves aside.
-    placeOnBar(bar, id, cellAt(bar, e.clientX, id) ?? 0)
+    // The item joins the group under the pointer, at the spot it was dropped.
+    const spot = barSpotAt(bar, e.clientX, id)
+    placeInGroup(bar, id, spot?.group, spot?.index)
     announceLayout(i18nT('nav.layout_moved', { item: shellItemMeta(id)?.label ?? id, place: zoneLabel(bar) }))
   }
 

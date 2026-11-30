@@ -40,7 +40,7 @@ export function startItemDrag(e: DragEvent, id: string) {
   // Tell the zone outlines what is moving (a native dragover cannot read the
   // data), so places that cannot take it show as unavailable. Cleared on drop
   // or drag end; both, since a moved source can unmount before its dragend.
-  setChromeDrag({ id, over: null, lineX: null, cell: null })
+  setChromeDrag({ id, over: null, lineX: null, group: null, index: null })
   // Pointer and key events never fire during a native drag, so any of them
   // also ends it: a source removed mid-drag never sends its dragend.
   const ends = ['dragend', 'drop', 'pointerdown', 'pointermove', 'mousemove', 'keydown'] as const
