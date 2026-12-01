@@ -5,7 +5,7 @@
  * sidebar, above the status row, instead of in the sidebar's groups.
  */
 import {
-  FEEDBACK_ITEM, FOCUS_ITEM, PHONE_ITEM, TERMINAL_ITEM, useLayoutEditing, useShellPlacement,
+  FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, requestNewChat, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
@@ -20,13 +20,14 @@ export function SidebarTools({ shell, collapsed, only }: { shell: AppShell; coll
   const ids = placement.side.filter(id => !only || id === only).filter(id => {
     if (id === TERMINAL_ITEM) return shell.terminalEnabled
     if (id === PHONE_ITEM) return shell.hasRenderableMobileConnect
-    return id === FEEDBACK_ITEM || id === FOCUS_ITEM
+    return id === FEEDBACK_ITEM || id === FOCUS_ITEM || id === NEW_SESSION_ITEM
   })
   if (ids.length === 0) return null
   const act = (id: string) => {
     if (id === TERMINAL_ITEM) { if (shell.terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(shell.activeSlotProject); return }
     if (id === PHONE_ITEM) { shell.setMobileConnectOpen(true); return }
     if (id === FOCUS_ITEM) { shell.toggleFocusMode(); return }
+    if (id === NEW_SESSION_ITEM) { requestNewChat(); return }
     void shell.requestFeature()
   }
   const pressed = (id: string) =>
@@ -50,7 +51,7 @@ export function SidebarTools({ shell, collapsed, only }: { shell: AppShell; coll
               label={m.label}
               icon={m.icon}
               active={pressed(id)}
-              pressed={id === FEEDBACK_ITEM ? undefined : pressed(id)}
+              pressed={id === FEEDBACK_ITEM || id === NEW_SESSION_ITEM ? undefined : pressed(id)}
               collapsed={collapsed}
               onClickOverride={editing ? () => {} : () => act(id)}
             />

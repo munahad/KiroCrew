@@ -16,12 +16,12 @@ import { PinnedRailGroups } from './railPins'
 import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
-  FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useShellPlacement, useWidgetsIn,
+  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useShellPlacement, useWidgetsIn,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
 import { DragOwnedByParent } from '../layout/dragOwner'
 import { SidebarTools } from '../layout/sidebarTools'
-import { shellItemMeta } from '../layout/shellItems'
+import { CrewBoardNavRow, shellItemMeta } from '../layout/shellItems'
 import { PhoneBarRows } from '../layout/phoneBarRows'
 import { phoneBarIds } from '../../lib/phoneLayout'
 
@@ -48,7 +48,8 @@ import { hiddenChromeProps } from '../focus/focusChrome'
 import { coversPaneProps } from '../../hooks/paneVisibility'
 
 /** Built-ins keep their shipped group; anything else (an installed app) joins Apps. */
-const STATIC_RAIL_IDS = new Set(['chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library'])
+// The Crew Board shortcut (checkpoint 66) joins the pages, not Apps.
+const STATIC_RAIL_IDS = new Set(['chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', 'shortcut:crew-board'])
 const railDefaultIsStatic = (id: string) => STATIC_RAIL_IDS.has(id) || id.startsWith('capabilities-')
 /** The two made-up pinned apps' names and icons (prototype only). */
 /** A made-up item's label and icon (prototype only; shellItems.tsx). */
@@ -257,6 +258,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                     badge={<NavBadge navId="apps" collapsed={narrow} appBadges={discoverBadges} />}
                   />
                 )
+                if (id === CREW_BOARD_ITEM) {
+                  // Checkpoint 66 (note 39): the board of the session on screen.
+                  return <CrewBoardNavRow label={label ?? demoAppMeta(id).label} collapsed={narrow} active={activePath === '/crew-board'} onNavigate={closeMobileNav} />
+                }
                 if (isDemoApp(id) || isSampleExtra(id)) {
                   // A made-up item (prototype only). The sample apps open
                   // Discover and read as pinned: a small pin on hover. Feature 2

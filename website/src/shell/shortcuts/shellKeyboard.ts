@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { NEW_CHAT_EVENT } from '../../lib/shellLayout'
 import { agentCycleTarget } from '../../lib/crewMode'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore, store } from '../../store'
@@ -123,10 +124,20 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       dispatch(setAgentSwitchNotice(agentSwitchFailureNotice(error, agent)))
     }
   }, [dispatch])
-  useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
+  const startNewChat = () => {
     const s = appStore.getState()
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
-  }, disabled: shortcutsOpen,
+  }
+  // Prototype, checkpoint 66 (note 39): the "New session" shortcut item
+  // raises this event, and starts the same chat as the new-chat chord.
+  const startNewChatRef = useRef(startNewChat)
+  startNewChatRef.current = startNewChat
+  useEffect(() => {
+    const run = () => startNewChatRef.current()
+    window.addEventListener(NEW_CHAT_EVENT, run)
+    return () => window.removeEventListener(NEW_CHAT_EVENT, run)
+  }, [])
+  useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: startNewChat, disabled: shortcutsOpen,
     onToggleFocusMode: toggleFocusMode,
     onCycleAgent: () => {
       const slots = store.getState().dashboard.slots

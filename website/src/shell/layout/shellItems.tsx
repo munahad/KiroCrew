@@ -7,15 +7,16 @@
  */
 import { useCallback, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Boxes, CalendarCheck, Compass, Fullscreen, LayoutGrid, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquareTerminal } from 'lucide-react'
+import { Boxes, CalendarCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal } from 'lucide-react'
 
 import CrewAvatar from '../../components/CrewAvatar'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import { getBuiltinSurface, surfaceLabel } from '../../surfaces/registry'
 import { useAppSelector } from '../../store'
-import { FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
+import { CREW_BOARD_ITEM, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
 import { MATE_PIN_PREFIX, SESSION_PIN_PREFIX } from '../../lib/railLayout'
+import { NavItem } from '../nav/navRow'
 
 export interface ShellItemMeta {
   label: string
@@ -33,6 +34,9 @@ export function shellItemMeta(id: string, size = 16): ShellItemMeta | null {
   if (id === PHONE_ITEM) return { label: i18nT('app.connect_your_phone'), icon: <Smartphone size={size} /> }
   if (id === FEEDBACK_ITEM) return { label: i18nT('nav.send_feedback'), icon: <Lightbulb size={size} /> }
   if (id === FOCUS_ITEM) return { label: i18nT('app.focus_mode'), icon: <Fullscreen size={size} /> }
+  // Checkpoint 66 (note 39): two shortcuts. New session acts; Crew Board is a page.
+  if (id === NEW_SESSION_ITEM) return { label: i18nT('nav.layout_new_session'), icon: <SquarePen size={size} /> }
+  if (id === CREW_BOARD_ITEM) return { label: i18nT('nav.layout_crew_board'), icon: <LayoutList size={size} />, path: '/crew-board' }
   if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={size} />, path: '/apps' }
   if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={size} />, path: '/apps/library' }
   // Made-up items (prototype only): the sample apps open Discover; Feature 2 opens nothing.
@@ -74,4 +78,19 @@ export function canSitInBar(_id: string): boolean {
  *  every item except where placesOf says otherwise. */
 export function zonesFor(id: string): ShellZone[] {
   return placesOf(id).filter((z): z is ShellZone => z !== 'none')
+}
+
+/** Checkpoint 66 (note 39): the Crew Board shortcut opens the board of the
+ *  session on screen (the board is keyed on a conductor session). With no
+ *  session open yet it opens the page, which says to pick one.
+ *  shortcut: one conductor at a time; a list of every board would need a
+ *  gateway endpoint that lists ledgers. */
+export const crewBoardPath = (slotKey: string | null | undefined) =>
+  slotKey ? `/crew-board?conductor=${encodeURIComponent(slotKey)}` : '/crew-board'
+
+/** The Crew Board shortcut as a sidebar row. */
+export function CrewBoardNavRow({ label, collapsed, active, onNavigate }: { label: string; collapsed: boolean; active: boolean; onNavigate?: () => void }) {
+  const slotKey = useAppSelector(s => s.chat.activeSlot)
+  const m = shellItemMeta(CREW_BOARD_ITEM)!
+  return <NavItem navId={CREW_BOARD_ITEM} path={crewBoardPath(slotKey)} label={label} icon={m.icon} active={active} collapsed={collapsed} onClick={onNavigate} />
 }

@@ -90,6 +90,7 @@ import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
 import { useAreaHasContent, useBarHasContent, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing } from './lib/shellLayout'
 import { LayoutZoneOutlines } from './shell/layout/layoutZones'
 import { EditOptionSwitcher } from './shell/layout/editOptionSwitcher'
+import { SidebarAddedNotice } from './shell/layout/addToSidebar'
 import { PROTOTYPE_TWO_PANELS_PATH, useChromeLook } from './lib/chromeLook'
 import PrototypeSidePanelPage from './pages/prototypeSidePanelPage'
 import './shell/chromeA.css'
@@ -999,6 +1000,8 @@ export default function App() {
       {!isMobile && <HoverLabels />}
       {!isMobile && <DragGhost />}
       {!isMobile && !focusActive && <DragOnlyBar />}
+      {/* Checkpoint 66 (note 38): "Added to sidebar · Undo" after a menu's Add to sidebar. */}
+      <SidebarAddedNotice />
       {!isMobile && !focusActive && <LayoutItemKeyboard />}
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).

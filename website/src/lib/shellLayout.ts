@@ -37,7 +37,14 @@ export const FEEDBACK_ITEM = 'shell:feedback'
 /** Focus mode: hides the chrome. A toggle like the terminal, so it can sit in
  *  either bar, the sidebar's tool rows, or nowhere (its key chord still works). */
 export const FOCUS_ITEM = 'shell:focus'
-export const isWindowToggle = (id: string) => id === TERMINAL_ITEM || id === PHONE_ITEM || id === FEEDBACK_ITEM || id === FOCUS_ITEM
+/** Checkpoint 66 (note 39): "New session" starts a new chat, an action like
+ *  focus mode, so it is a window toggle too. Not shown to start. */
+export const NEW_SESSION_ITEM = 'shell:new-session'
+export const isWindowToggle = (id: string) => id === TERMINAL_ITEM || id === PHONE_ITEM || id === FEEDBACK_ITEM || id === FOCUS_ITEM || id === NEW_SESSION_ITEM
+/** Window event the New session item raises; the shell's keyboard hook runs
+ *  the same create as the new-chat chord. */
+export const NEW_CHAT_EVENT = 'mc:shell-new-chat'
+export const requestNewChat = () => window.dispatchEvent(new Event(NEW_CHAT_EVENT))
 
 /** Shell widgets: controls with their own rendering in each place, rather
  *  than a page link. Each lives in exactly one place (top bar, sidebar, bottom
@@ -72,7 +79,10 @@ export const isWidgetItem = (id: string): id is WidgetItem => (WIDGET_ITEMS as r
  *  nothing. They start Not shown. Task Runner is the real one. */
 export const SAMPLE_EXTRA_APPS = ['demo-app:design-critique', 'demo-app:dev-fleet'] as const
 export const FEATURE2_ITEM = 'demo-tool:feature-2'
-export const SAMPLE_EXTRA_IDS: readonly string[] = [...SAMPLE_EXTRA_APPS, FEATURE2_ITEM]
+/** Checkpoint 66 (note 39): the Crew Board as a page shortcut. Like the
+ *  extras below it is Not shown to start and in the sidebar only once added. */
+export const CREW_BOARD_ITEM = 'shortcut:crew-board'
+export const SAMPLE_EXTRA_IDS: readonly string[] = [...SAMPLE_EXTRA_APPS, FEATURE2_ITEM, CREW_BOARD_ITEM]
 export const isSampleExtra = (id: string) => SAMPLE_EXTRA_IDS.includes(id)
 /** Items that are already in the You menu, so no list offers them (no
  *  duplicated features): Connect your phone and Send feedback. */

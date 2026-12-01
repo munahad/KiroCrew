@@ -21,6 +21,7 @@ import { shellItemMeta } from './shellItems'
 import { ArrowLeftRight, ArrowLeftToLine, Bell, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleUserRound, EyeOff, Fullscreen, GripVertical, PanelBottom, PanelTop, Lightbulb, Lock, MessageSquare, Minus, MonitorSmartphone, MoreHorizontal, PanelLeft, Plug, Plus, Search, Smartphone, SquareTerminal, X } from 'lucide-react'
 
 import CrewAvatar from '../../components/CrewAvatar'
+import { sessionRecency } from './addGroups'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -36,7 +37,7 @@ import {
   updateRail, type RailGroup,
 } from '../../lib/railLayout'
 import {
-  SHELL_ITEM_MIME, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  SHELL_ITEM_MIME, CREW_BOARD_ITEM, NEW_SESSION_ITEM, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   setLayoutWindowLocked, setSearchStyle, useLayoutAnnouncement, useSearchStyle, useShellPlacement, zoneOf, type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
 import { clearBarStyles, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
@@ -86,7 +87,7 @@ const phoneNow = () => typeof window !== 'undefined' && !!window.matchMedia?.(`(
 
 /** `detail`: a short tag that tells apart two items with the same name (two
  *  sessions both titled "Kiro Crew Feature Request", say). Shown only then. */
-export interface Candidate { id: string; category: Exclude<Category, 'all'>; meta: RailItemMeta; detail?: string }
+export interface Candidate { id: string; category: Exclude<Category, 'all'>; meta: RailItemMeta; detail?: string; recency?: number }
 
 function categoryOf(id: string): Exclude<Category, 'all'> {
   if (id.startsWith(MATE_PIN_PREFIX)) return 'mates'
@@ -94,6 +95,8 @@ function categoryOf(id: string): Exclude<Category, 'all'> {
   if (isWindowToggle(id) || isTwoPlaceItem(id) || id === LOGO_ITEM || id === FEATURE2_ITEM) return 'tools'
   // Task Runner, Discover and Library ship in the Apps group, so they read as apps.
   // The two sample pinned apps read as installed apps (Yours).
+  // The Crew Board shortcut (checkpoint 66) is a page.
+  if (id === CREW_BOARD_ITEM) return 'pages'
   return isAppNavId(id) || isDemoApp(id) || isSampleExtra(id) || APP_STORE_IDS.has(id) ? 'apps' : 'pages'
 }
 /** The panel's two columns: what comes with every Crew, and what this person
@@ -272,10 +275,10 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
   const candidates = useMemo((): Candidate[] => {
     const out: Candidate[] = []
     const seen = new Set<string>()
-    const add = (id: string, m: RailItemMeta | null, detail?: string) => {
+    const add = (id: string, m: RailItemMeta | null, detail?: string, recency?: number) => {
       if (!m || seen.has(id)) return
       seen.add(id)
-      out.push({ id, category: categoryOf(id), meta: m, detail })
+      out.push({ id, category: categoryOf(id), meta: m, detail, recency })
     }
     if (!phone) {
       add(SEARCH_ITEM, { label: i18nT('nav.layout_locked_search'), icon: <Search size={16} /> })
@@ -289,6 +292,8 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       // Connect your phone and Send feedback are in the You menu, so they are
       // never offered here (no duplicated features, checkpoint 56).
       add(FOCUS_ITEM, { label: i18nT('app.focus_mode'), icon: <Fullscreen size={16} /> })
+      // Checkpoint 66 (note 39): New session, an action.
+      { const m = shellItemMeta(NEW_SESSION_ITEM); if (m) add(NEW_SESSION_ITEM, { label: m.label, icon: m.icon }) }
       // Made-up items (prototype only): two apps and a placeholder tool, Not shown to start.
       for (const id of SAMPLE_EXTRA_IDS) { const m = shellItemMeta(id); if (m) add(id, { label: m.label, icon: m.icon }) }
     } else {
@@ -298,7 +303,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       if (!isEntityPin(id) && !isWindowToggle(id) && !IN_YOU_MENU.includes(id)) add(id, meta(id))
     }
     for (const m of roster ?? []) add(matePinId(m.slug), { label: m.name, icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> })
-    for (const s of slots) add(sessionPinId(s.key), { label: s.title || s.key, icon: <MessageSquare size={16} /> }, s.key.slice(-6))
+    for (const s of slots) add(sessionPinId(s.key), { label: s.title || s.key, icon: <MessageSquare size={16} /> }, s.key.slice(-6), sessionRecency(s))
     return out
   }, [groups, hidden, meta, placement.top, placement.bottom, roster, slots, terminalEnabled, phone, phoneLayout.extra])
 

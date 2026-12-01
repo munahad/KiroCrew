@@ -12,17 +12,25 @@
  * only (not edit mode) and returns focus to the "+" (WAI-ARIA combobox with a
  * listbox popup, as hiddenItemPicker.tsx).
  *
- * shortcut: Mates and sessions are not listed; they are pinned from their own
- * pages (and option 2's list). Add them here if review asks for it.
+ * Checkpoint 66 (note 37): the list is grouped (addGroups.ts): Tools, Pages,
+ * Apps, Bots and Recent sessions (the 5 most recent; a search finds every
+ * session). Each group is a listbox group named by its heading, so screen
+ * readers hear it; Up and Down move through all of them as one list.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ArrowLeftRight, Bell, Fullscreen, PanelLeft, Plug, Plus, Search, SquareTerminal } from 'lucide-react'
+import { ArrowLeftRight, Bell, Fullscreen, MessageSquare, PanelLeft, Plug, Plus, Search, SquareTerminal } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+
+import CrewAvatar from '../../components/CrewAvatar'
+import { membersRosterQuery } from '../../api/membersQuery'
+import { useAppSelector } from '../../store'
+import { groupForAdd, sessionRecency, type AddGroup } from './addGroups'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
-import { isDemoApp, readRailLayout } from '../../lib/railLayout'
+import { isDemoApp, matePinId, readRailLayout, sessionPinId } from '../../lib/railLayout'
 import {
-  FEATURE2_ITEM, FOCUS_ITEM, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
+  CREW_BOARD_ITEM, FEATURE2_ITEM, FOCUS_ITEM, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
   announceLayout, placesOf, readShellPlacement, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
 import { columnIdsOf } from '../../lib/sidebarGrid'
@@ -43,47 +51,59 @@ export function registerShellApps(apps: readonly AppEntry[], terminal: boolean):
   terminalOn = terminal
 }
 
-interface AddItem { id: string; label: string; icon: ReactNode; kind: string }
+interface AddItem { id: string; label: string; icon: ReactNode; group: AddGroup; recency?: number; detail?: string }
+
+/** Bots and sessions the lists can offer (note 37), read by the list itself. */
+export interface AddEntities {
+  bots: readonly { slug: string; name: string; avatar?: unknown }[]
+  sessions: readonly { key: string; title?: string; last_activity_ts?: string; last_ts?: string; created?: string }[]
+}
+const NO_ENTITIES: AddEntities = { bots: [], sessions: [] }
 
 /** Every item not shown on the window that `zone` can hold, by name. */
-export function notShownFor(zone: ShellZone): AddItem[] {
+export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES): AddItem[] {
   const placement = readShellPlacement()
   const onSidebar = new Set(columnIdsOf(readSidebarGroups()))
   const out: AddItem[] = []
   const seen = new Set<string>()
-  const add = (id: string, label: string | undefined, icon: ReactNode, kind: string) => {
+  const add = (id: string, label: string | undefined, icon: ReactNode, group: AddGroup, extra: Partial<AddItem> = {}) => {
     // Never what the You menu already holds (no duplicated features).
     if (!label || seen.has(id) || IN_YOU_MENU.includes(id)) return
     seen.add(id)
     if (!placesOf(id).includes(zone)) return
     if (zoneOf(id, placement, onSidebar.has(id)) !== null) return
-    out.push({ id, label, icon, kind })
+    out.push({ id, label, icon, group, ...extra })
   }
-  const tools = i18nT('nav.layout_cat_tools')
-  add(SEARCH_ITEM, i18nT('nav.layout_locked_search'), <Search size={16} />, tools)
-  add(LOGO_ITEM, i18nT('nav.layout_locked_logo'), <PanelLeft size={16} />, tools)
-  add(HISTORY_ITEM, i18nT('nav.layout_locked_back_forward'), <ArrowLeftRight size={16} />, tools)
-  add(STATUS_ITEM, i18nT('nav.layout_status_item'), <Plug size={16} />, tools)
-  add(NOTIFY_ITEM, i18nT('nav.layout_notifications_item'), <Bell size={16} />, tools)
-  if (terminalOn) add(TERMINAL_ITEM, i18nT('app.terminal'), <SquareTerminal size={16} />, tools)
-  add(FOCUS_ITEM, i18nT('app.focus_mode'), <Fullscreen size={16} />, tools)
+  add(SEARCH_ITEM, i18nT('nav.layout_locked_search'), <Search size={16} />, 'tools')
+  add(LOGO_ITEM, i18nT('nav.layout_locked_logo'), <PanelLeft size={16} />, 'tools')
+  add(HISTORY_ITEM, i18nT('nav.layout_locked_back_forward'), <ArrowLeftRight size={16} />, 'tools')
+  add(STATUS_ITEM, i18nT('nav.layout_status_item'), <Plug size={16} />, 'tools')
+  add(NOTIFY_ITEM, i18nT('nav.layout_notifications_item'), <Bell size={16} />, 'tools')
+  if (terminalOn) add(TERMINAL_ITEM, i18nT('app.terminal'), <SquareTerminal size={16} />, 'tools')
+  add(FOCUS_ITEM, i18nT('app.focus_mode'), <Fullscreen size={16} />, 'tools')
+  // Checkpoint 66 (note 39): two shortcuts, an action and a page.
+  for (const [id, group] of [[NEW_SESSION_ITEM, 'tools'], [CREW_BOARD_ITEM, 'pages']] as const) {
+    const m = shellItemMeta(id)
+    if (m) add(id, m.label, m.icon, group)
+  }
   // Made-up placeholder (prototype only): a plain icon that opens nothing.
   const f2 = shellItemMeta(FEATURE2_ITEM)
-  if (f2) add(FEATURE2_ITEM, f2.label, f2.icon, tools)
-  const pages = i18nT('nav.layout_cat_pages')
+  if (f2) add(FEATURE2_ITEM, f2.label, f2.icon, 'tools')
   for (const id of readRailLayout().hidden) {
     const m = shellItemMeta(id)
-    if (m) add(id, m.label, m.icon, isDemoApp(id) || isSampleExtra(id) ? (id === FEATURE2_ITEM ? tools : i18nT('nav.layout_cat_apps')) : pages)
+    if (m) add(id, m.label, m.icon, isDemoApp(id) || isSampleExtra(id) ? (id === FEATURE2_ITEM ? 'tools' : id === CREW_BOARD_ITEM ? 'pages' : 'apps') : 'pages')
   }
-  const apps = i18nT('nav.layout_cat_apps')
-  for (const a of shellApps) add(a.id, a.label, a.icon, apps)
+  for (const a of shellApps) add(a.id, a.label, a.icon, 'apps')
   // Made-up apps (prototype only), not pinned to start with. A real
   // installed app of the same name is listed instead.
   for (const id of SAMPLE_EXTRA_APPS) {
     const m = shellItemMeta(id)
-    if (m && !out.some(x => x.label === m.label)) add(id, m.label, m.icon, apps)
+    if (m && !out.some(x => x.label === m.label)) add(id, m.label, m.icon, 'apps')
   }
-  return out.sort((a, b) => a.label.localeCompare(b.label))
+  // Note 37: every Bot, and every session (the list cuts them to the recent few).
+  for (const b of entities.bots) add(matePinId(b.slug), b.name, <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
+  for (const x of entities.sessions) add(sessionPinId(x.key), x.title || x.key, <MessageSquare size={16} />, 'sessions', { recency: sessionRecency(x), detail: x.key.slice(-6) })
+  return out
 }
 
 /* ── The "+" and its list ── */
@@ -136,9 +156,12 @@ function AddList({ zone, anchor, onAdd, onClose }: {
   const listId = useId()
 
   // Read fresh on every render: the stores change under it as items are added.
-  const items = notShownFor(zone)
+  const bots = useQuery({ ...membersRosterQuery }).data
+  const sessions = useAppSelector(st => st.dashboard.slots)
+  const items = notShownFor(zone, { bots: bots ?? [], sessions })
   const q = query.trim().toLowerCase()
-  const results = q ? items.filter(x => x.label.toLowerCase().includes(q)) : items
+  const sections = groupForAdd(items, query)
+  const results = sections.flatMap(x => x.items)
   useEffect(() => { setActive(a => Math.min(a, Math.max(0, results.length - 1))) }, [results.length])
   useEffect(() => { setActive(0) }, [q])
 
@@ -242,28 +265,36 @@ function AddList({ zone, anchor, onAdd, onClose }: {
               {q ? i18nT('nav.rail_palette_no_results', { query: query.trim() }) : i18nT('nav.layout_area_add_none')}
             </div>
           )}
-          {results.map((x, i) => (
-            // The search field owns the keyboard (combobox): Up, Down and
-            // Enter act on the active option, so options take no keys.
-            // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus
-            <div
-              key={x.id}
-              id={`${listId}-${i}`}
-              data-index={i}
-              role="option"
-              aria-selected={i === active}
-              onPointerEnter={() => setActive(i)}
-              onClick={() => pick(x)}
-              className={`flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer ${i === active ? 'bg-bg-hover' : ''}`}
-            >
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted">{x.icon}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px]">{x.label}</span>
-                <span className="block truncate text-[11px] text-muted">{x.kind}</span>
-              </span>
-              <Plus size={13} aria-hidden="true" className={`shrink-0 text-muted ${i === active ? 'opacity-100' : 'opacity-0'}`} />
-            </div>
-          ))}
+          {sections.map(sec => {
+            const headId = `${listId}-g-${sec.group}`
+            return (
+              <div key={sec.group} role="group" aria-labelledby={headId} data-testid={`layout-area-add-group-${sec.group}`}>
+                <div id={headId} role="presentation" className="px-2 pb-0.5 pt-2 text-[11px] font-medium uppercase tracking-wide text-muted">{sec.title}</div>
+                {sec.items.map(x => {
+                  const i = results.indexOf(x)
+                  return (
+                    // The search field owns the keyboard (combobox): Up, Down and
+                    // Enter act on the active option, so options take no keys.
+                    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus
+                    <div
+                      key={x.id}
+                      id={`${listId}-${i}`}
+                      data-index={i}
+                      role="option"
+                      aria-selected={i === active}
+                      onPointerEnter={() => setActive(i)}
+                      onClick={() => pick(x)}
+                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer ${i === active ? 'bg-bg-hover' : ''}`}
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted">{x.icon}</span>
+                      <span className="min-w-0 flex-1 truncate text-[13px]">{x.label}</span>
+                      <Plus size={13} aria-hidden="true" className={`shrink-0 text-muted ${i === active ? 'opacity-100' : 'opacity-0'}`} />
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          })}
         </div>
       </div>
     </OverlayPortal>

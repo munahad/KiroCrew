@@ -12,7 +12,10 @@
  * Crewmates page in its "See what it looks like" dialog. A visible change here
  * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
-import { Plus, Star } from 'lucide-react'
+import { MoreHorizontal, Plus, Star } from 'lucide-react'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import { AddToSidebarItem } from '../../shell/layout/addToSidebar'
+import { i18nT } from '../../i18n/t'
 import { Btn } from '../../components/ui'
 import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
@@ -157,7 +160,8 @@ export function MemberRow({
           ref={view.name === activeName ? scrollActiveRowIntoView : undefined}
           className={cn(
             'w-full flex items-center gap-2.5 text-sm text-left transition-all select-none',
-            ROW_BOX_CLS, 'pr-8',
+            // Room for the ⋯ menu (checkpoint 66) and the star.
+            ROW_BOX_CLS, 'pr-14',
             // Grouped-row indent = ROW_BOX_CLS left pad (14) + 14: `pl-7` 28.
             indented && 'pl-7',
             view.name === activeName ? ROW_ACTIVE_CLS : ROW_IDLE_CLS,
@@ -177,6 +181,25 @@ export function MemberRow({
             faceOnStage={faceOnStage}
           />
         </button>
+        {/* Prototype, checkpoint 66 (note 38): the Bot's own menu, with Add
+            to sidebar. Revealed like the unstarred star. */}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              onClick={e => e.stopPropagation()}
+              aria-label={i18nT('nav.bot_actions', { name: view.name })}
+              title={i18nT('nav.bot_actions', { name: view.name })}
+              data-testid={`member-menu-${view.slug}`}
+              className="absolute right-7 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded text-muted hover:bg-bg-hover md:opacity-0 md:group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 md:focus-visible:opacity-100 aria-expanded:opacity-100"
+            >
+              <MoreHorizontal size={13} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-[200px]">
+            <AddToSidebarItem id={matePinId(view.slug)} label={view.name} Item={DropdownMenuItem as never} />
+          </DropdownMenuContent>
+        </DropdownMenu>
         {/* Star: always rendered when starred. Unstarred: visible below md
             (touch has no hover or keyboard focus to reveal it), hover /
             focus-revealed at md+ so a desktop roster stays quiet. Never

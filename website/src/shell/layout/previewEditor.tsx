@@ -31,6 +31,7 @@ import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
+import { groupForAdd, type AddGroup } from './addGroups'
 import { BAR_GROUPS, barOrder, groupSpotIn, readBarGroups, splitOverflow, useBarMore, type BarGroup } from '../../lib/barGroups'
 import type { RailGroup } from '../../lib/railLayout'
 import {
@@ -635,6 +636,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   /* ── The palette (note 29): the items not shown ── */
 
   const [paletteOver, setPaletteOver] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
   useEffect(() => {
     const clear = () => setPaletteOver(false)
     window.addEventListener('dragend', clear)
@@ -644,7 +646,9 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   const paletteTakes = (id: string | null) => !!id && where(id) !== 'none' && canRemove(id)
   const palette = () => {
     const notShown = candidates.filter(x => where(x.id) === 'none')
-    const cats = [...new Set(notShown.map(x => x.category))]
+    // Note 37: the same groups as option 1's "+" lists: Tools, Pages, Apps,
+    // Bots, and Recent sessions (the 5 most recent; the search finds the rest).
+    const sections = groupForAdd(notShown.map(x => ({ ...x, label: x.meta.label, group: (x.category === 'mates' ? 'bots' : x.category) as AddGroup })), paletteQuery)
     return (
       // A chip dropped here is removed: a pointer convenience, its ⋯ Remove is the keyboard path.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
@@ -670,13 +674,24 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           {i18nT('nav.layout_zone_none')} <span className="font-normal text-muted">{notShown.length}</span>
         </h3>
         <p className="m-0 mt-0.5 mb-2 px-1 text-[12px] text-muted">{paletteOver ? i18nT('nav.layout_preview_palette_drop') : i18nT('nav.layout_preview_palette_hint')}</p>
+        <label className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-text/50">
+          <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
+          <input
+            value={paletteQuery}
+            onChange={e => setPaletteQuery(e.target.value)}
+            placeholder={i18nT('nav.layout_add_item_search')}
+            aria-label={i18nT('nav.layout_add_item_search')}
+            data-testid="preview-palette-search"
+            className="min-w-0 flex-1 border-none bg-transparent text-[13px] text-text outline-none placeholder:text-muted"
+          />
+        </label>
         <div className="min-h-0 flex-1 overflow-y-auto" data-testid="preview-palette-items">
-          {notShown.length === 0 && <p className="m-0 px-2 py-6 text-center text-[13px] text-muted">{i18nT('nav.layout_preview_palette_empty')}</p>}
-          {cats.map(c => (
-            <div key={c} role="group" aria-label={categoryLabel(c)} className="mb-2">
-              <h4 className="m-0 px-1 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">{categoryLabel(c)}</h4>
+          {sections.length === 0 && <p className="m-0 px-2 py-6 text-center text-[13px] text-muted">{paletteQuery.trim() ? i18nT('nav.rail_palette_no_results', { query: paletteQuery.trim() }) : i18nT('nav.layout_preview_palette_empty')}</p>}
+          {sections.map(sec => (
+            <div key={sec.group} role="group" aria-labelledby={`preview-palette-${sec.group}`} className="mb-2" data-testid={`preview-palette-group-${sec.group}`}>
+              <h4 id={`preview-palette-${sec.group}`} className="m-0 px-1 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">{sec.title}</h4>
               <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
-                {notShown.filter(x => x.category === c).map(x => (
+                {sec.items.map(x => (
                   <li key={x.id} className="group/chip relative flex min-w-0 max-w-full">
                     <button
                       type="button"

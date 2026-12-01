@@ -137,9 +137,10 @@ describe('note 10: the "+" lists never offer what the You menu holds', () => {
       expect(ids).not.toContain(FEEDBACK_ITEM)
       expect(ids).toEqual(expect.arrayContaining(['projects', 'demo-app:design-critique', 'demo-app:dev-fleet', FEATURE2_ITEM]))
     }
-    const kinds = Object.fromEntries(notShownFor('top').map(x => [x.id, x.kind]))
-    expect(kinds['demo-app:dev-fleet']).toBe(i18nT('nav.layout_cat_apps'))
-    expect(kinds[FEATURE2_ITEM]).toBe(i18nT('nav.layout_cat_tools'))
+    // Checkpoint 66: items carry a group, shown as the list's headings.
+    const groups = Object.fromEntries(notShownFor('top').map(x => [x.id, x.group]))
+    expect(groups['demo-app:dev-fleet']).toBe('apps')
+    expect(groups[FEATURE2_ITEM]).toBe('tools')
     registerShellApps([], false)
   })
 })

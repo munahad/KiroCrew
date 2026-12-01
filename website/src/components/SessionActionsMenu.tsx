@@ -9,6 +9,8 @@ import SendToInstanceSubmenu from './SendToInstanceSubmenu'
 import ExportSessionItem from './ExportSessionItem'
 import ImportSessionItem from './ImportSessionItem'
 import CrewBoardMenuItem from './CrewBoardMenuItem'
+import { AddToSidebarItem } from '../shell/layout/addToSidebar'
+import { sessionPinId } from '../lib/railLayout'
 import SessionColorSwatches from './SessionColorSwatches'
 import SourceLinksSubmenu from './SourceLinksSubmenu'
 import { SessionTurnLimitSubmenu } from './SessionTurnLimitMenu'
@@ -381,6 +383,8 @@ export default function SessionActionsMenu({
     ],
     // Navigation / access
     [
+      // Prototype, checkpoint 66 (note 38): this session as a sidebar row.
+      <AddToSidebarItem key="add-to-sidebar" id={sessionPinId(slotKey)} label={slot?.title || slotKey} Item={Item as never} />,
       onReveal && (
         <Item key="reveal" onSelect={onReveal}>
           <Locate size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.reveal_in_sidebar')}

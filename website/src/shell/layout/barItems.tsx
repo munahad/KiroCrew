@@ -12,18 +12,18 @@ import { useLocation, useNavigate } from 'react-router-dom'
 
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { useAppDispatch } from '../../store'
+import { useAppDispatch, useAppSelector } from '../../store'
 import { setAgentSwitchNotice, switchSlot } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
-  FEEDBACK_ITEM, FOCUS_ITEM, PHONE_ITEM, SHELL_ITEM_MIME, TERMINAL_ITEM, isWindowToggle, setChromeDrag, useLayoutEditing, type BarZone,
+  CREW_BOARD_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, SHELL_ITEM_MIME, TERMINAL_ITEM, isWindowToggle, requestNewChat, setChromeDrag, useLayoutEditing, type BarZone,
 } from '../../lib/shellLayout'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
 import { useItemStyle } from '../../lib/barGrid'
 import type { AppShell } from '../appShell'
-import { useBarItemMeta } from './shellItems'
+import { crewBoardPath, useBarItemMeta } from './shellItems'
 import { startDragGhost } from './dragGhost'
 
 export const zoneLabel = (z: BarZone | 'sidebar') =>
@@ -55,6 +55,7 @@ export function startItemDrag(e: DragEvent, id: string) {
  *  bars and the phone's sidebar column, so an item behaves the same anywhere. */
 export function useBarItemActions(shell: AppShell) {
   const dispatch = useAppDispatch()
+  const activeChatKey = useAppSelector(st => st.chat.activeSlot)
   const navigate = useNavigate()
   const location = useLocation()
   const meta = useBarItemMeta(shell.allAppGroup)
@@ -63,6 +64,9 @@ export function useBarItemActions(shell: AppShell) {
     if (id === PHONE_ITEM) { shell.setMobileConnectOpen(true); return }
     if (id === FEEDBACK_ITEM) { void shell.requestFeature(); return }
     if (id === FOCUS_ITEM) { shell.toggleFocusMode(); return }
+    if (id === NEW_SESSION_ITEM) { requestNewChat(); return }
+    // The Crew Board shortcut opens the board of the session on screen (note 39).
+    if (id === CREW_BOARD_ITEM) { navigate(crewBoardPath(activeChatKey)); return }
     const m = meta(id)
     // A pinned session: switch the chat to it (navigate alone does not while /chat is open).
     if (m?.sessionKey) { dispatch(switchSlot({ key: m.sessionKey, announceOnMissing: true, gesture: true })); navigate('/chat'); return }
@@ -72,6 +76,7 @@ export function useBarItemActions(shell: AppShell) {
     if (id === TERMINAL_ITEM) return shell.bottomTerminalOpen || shell.terminalPoppedOut
     if (id === PHONE_ITEM) return shell.mobileConnectOpen
     if (id === FOCUS_ITEM) return shell.focusMode
+    if (id === NEW_SESSION_ITEM) return false
     const path = meta(id)?.path
     return !!path && (location.pathname === path || location.pathname.startsWith(path + '/'))
   }
