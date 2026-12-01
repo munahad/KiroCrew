@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { arriveInBar, barIds } from './barGrid'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, useLogoPlace, useShellPlacement, useWidgetsIn,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, useLogoPlace, useShellPlacement, useWidgetsIn,
   type BarZone,
 } from './shellLayout'
 
@@ -34,7 +34,8 @@ export const BAR_GROUPS_EVENT = 'mc:bar-groups-changed'
  *  left, search with focus mode in the centre, status and the bell on the
  *  right. The bottom bar ships empty. */
 const DEFAULT_GROUPS: Record<BarZone, BarGroups> = {
-  top: { left: [HISTORY_ITEM, REMOTE_ITEM], center: [SEARCH_ITEM, FOCUS_ITEM], right: [STATUS_ITEM, NOTIFY_ITEM] },
+  // The logo is in the top bar only in the A frames (note 12), first in Left.
+  top: { left: [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM], center: [SEARCH_ITEM, FOCUS_ITEM], right: [STATUS_ITEM, NOTIFY_ITEM] },
   bottom: { left: [], center: [], right: [] },
 }
 
@@ -71,7 +72,13 @@ export function readBarGroups(zone: BarZone): BarGroups {
       if (members.includes(id) && !seen.has(id)) { out[g].push(id); seen.add(id) }
     }
   }
-  for (const id of members) if (!seen.has(id)) out[defaultGroupOf(zone, id)].push(id)
+  for (const id of members) {
+    if (seen.has(id)) continue
+    // A logo arriving without a stored spot (the A frames' default, note 12)
+    // leads its group, like the sidebar head it stands in for.
+    if (id === LOGO_ITEM) out[defaultGroupOf(zone, id)].unshift(id)
+    else out[defaultGroupOf(zone, id)].push(id)
+  }
   return out
 }
 
@@ -231,8 +238,10 @@ export function guessItemWidth(id: string, iconOnly: boolean): number {
   if (id === SEARCH_ITEM) return iconOnly ? 32 : 244
   if (id === STATUS_ITEM) return 150
   if (id === HISTORY_ITEM) return 60
-  if (id === REMOTE_ITEM) return 120
+  // Crew tabs (checkpoint 64): Local, the sample Crew and the caret.
+  if (id === REMOTE_ITEM) return 170
   if (id === NOTIFY_ITEM) return 32
+  if (id === LOGO_ITEM) return 32
   return iconOnly ? 36 : 120
 }
 

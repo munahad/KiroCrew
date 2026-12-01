@@ -19,7 +19,8 @@ export type ChromeLook = 'current' | 'a-lighter' | 'a-darker'
 export const CHROME_LOOKS: readonly ChromeLook[] = ['current', 'a-lighter', 'a-darker']
 
 const KEY = 'mc-prototype-chrome'
-const EVENT = 'mc:prototype-chrome-changed'
+export const CHROME_LOOK_EVENT = 'mc:prototype-chrome-changed'
+const EVENT = CHROME_LOOK_EVENT
 
 const isChromeLook = (v: unknown): v is ChromeLook => (CHROME_LOOKS as readonly unknown[]).includes(v)
 

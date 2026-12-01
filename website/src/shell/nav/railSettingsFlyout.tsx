@@ -1,8 +1,10 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeftRight, Bug, ChevronRight, CircleUserRound, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
+import { ArrowLeftRight, Bug, ChevronRight, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
 import { DiscordIcon, GithubIcon } from '../../components/BrandIcon'
 
+import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX } from '../../components/AccountAvatar'
+import type { KiroAccountUsage } from '../../components/KiroAccountModal'
 import Modal from '../../components/Modal'
 import { Btn } from '../../components/ui'
 import { Popover, PopoverAnchor, PopoverContent } from '../../components/ui/popover'
@@ -34,11 +36,13 @@ function FlyoutRow({ icon, label, onClick, active }: { icon: ReactNode; label: s
   )
 }
 
-/** A generic person mark: Crew has no per-user identity yet, so the prototype draws a placeholder. */
-function ProfileAvatar({ size }: { size: number }) {
+/** Checkpoint 64 (note 14): main's account mark (#39385), the signed-in
+ *  account's initials in a circle, or an empty person circle with no reading.
+ *  Wrapped to its own size, since AccountAvatar draws past a 20px slot. */
+function ProfileAvatar({ size, usage }: { size: number; usage: KiroAccountUsage }) {
   return (
-    <span className="flex items-center justify-center rounded-full bg-accent/15 text-accent shrink-0" style={{ width: size, height: size }}>
-      <CircleUserRound size={Math.round(size * 0.8)} />
+    <span className="flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
+      <AccountAvatar usage={usage} size={size} />
     </span>
   )
 }
@@ -94,7 +98,9 @@ function FlyoutLink({ icon, label, href, title }: { icon: ReactNode; label: stri
   )
 }
 
-export function RailSettingsFlyout({ settings, customize, collapsed, activePath, badge, phone, onNavigate, reportProblem, compact }: {
+export function RailSettingsFlyout({ settings, customize, collapsed, activePath, badge, phone, onNavigate, reportProblem, compact, usage = null }: {
+  /** The account reading, for the initials (null: still reading). */
+  usage?: KiroAccountUsage
   settings: FlyoutRoute
   customize: FlyoutRoute
   collapsed: boolean
@@ -129,17 +135,20 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
               aria-label={i18nT('nav.profile_menu_label')}
               aria-haspopup="menu"
               aria-expanded={open}
-              title={i18nT('nav.profile_menu_name')}
+              title={i18nT('nav.account_and_settings')}
               className="relative flex items-center justify-center w-7 h-7 rounded-full bg-transparent border-none cursor-pointer hover:bg-bg-hover"
             >
-              <ProfileAvatar size={20} />
+              <ProfileAvatar size={22} usage={usage} />
               {badge}
             </button>
           ) : (
           <NavItem
             path={settings.path}
-            label={i18nT('nav.profile_menu_name')}
-            icon={<ProfileAvatar size={collapsed ? 22 : 20} />}
+            // Main's row (#39385): "Account & Settings" and the account's
+            // initials, drawn past the row's 20px icon slot as main does. It
+            // still opens the You menu.
+            label={i18nT('nav.account_and_settings')}
+            icon={<AccountAvatar usage={usage} size={ACCOUNT_AVATAR_RAIL_PX} />}
             active={open || isOn(settings.path) || isOn(customize.path)}
             collapsed={collapsed}
             // Clicking the avatar opens the menu.
@@ -164,7 +173,7 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
       >
         {/* Who you are, before what you can do. */}
         <div className="flex items-center gap-2.5 px-2.5 py-2">
-          <ProfileAvatar size={32} />
+          <ProfileAvatar size={32} usage={usage} />
           <div className="min-w-0">
             <div className="truncate text-sm font-medium text-text">{i18nT('nav.profile_menu_name')}</div>
             <div className="truncate text-[12px] text-muted">{i18nT('nav.profile_menu_status')}</div>
@@ -216,7 +225,7 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
  * the shell, so every placement opens the same menu.
  */
 export function ShellProfileMenu({ shell, collapsed = false, compact }: {
-  shell: Pick<AppShell, 'activePath' | 'updateAvailable' | 'hasRenderableMobileConnect' | 'setMobileConnectOpen' | 'closeMobileNav' | 'setReportProblemOpen'>
+  shell: Pick<AppShell, 'activePath' | 'updateAvailable' | 'hasRenderableMobileConnect' | 'setMobileConnectOpen' | 'closeMobileNav' | 'setReportProblemOpen'> & Partial<Pick<AppShell, 'kiroUsageState'>>
   collapsed?: boolean
   compact?: 'top' | 'bottom'
 }) {
@@ -237,6 +246,7 @@ export function ShellProfileMenu({ shell, collapsed = false, compact }: {
       onNavigate={shell.closeMobileNav}
       reportProblem={() => shell.setReportProblemOpen(true)}
       compact={compact}
+      usage={shell.kiroUsageState ?? null}
     />
   )
 }

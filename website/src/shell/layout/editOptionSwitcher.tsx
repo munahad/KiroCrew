@@ -12,7 +12,7 @@
  * options, one tab stop), styled as segments.
  */
 import { useId } from 'react'
-import { useInRouterContext, useNavigate } from 'react-router-dom'
+import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
 import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
@@ -74,15 +74,35 @@ const GRID_KEY = { drafting: 'nav.layout_grid_drafting', minimal: 'nav.layout_gr
 const DISCLOSURE_KEY = { all: 'nav.layout_disclosure_all', gradual: 'nav.layout_disclosure_gradual' } as const
 const PANEL_STYLE_KEY = { list: 'nav.layout_panel_style_list', tiles: 'nav.layout_panel_style_tiles' } as const
 
+/** The page the user was on before opening the sample page, so a second
+ *  click goes back there (note 13). Kept for the tab's life; a fresh load
+ *  straight onto the sample page goes back to the start page. */
+let pageBeforeSample: string | null = null
+
+/** Checkpoint 64 (note 13): an on/off switch. Off, it opens the sample page;
+ *  on (while that page shows), it reads as selected, like the chosen chrome
+ *  segment, and a click returns to the page before. */
 function TwoPanelsLink() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const on = location.pathname === PROTOTYPE_TWO_PANELS_PATH
+  const toggle = () => {
+    if (on) {
+      navigate(pageBeforeSample ?? '/')
+      pageBeforeSample = null
+    } else {
+      pageBeforeSample = location.pathname + location.search + location.hash
+      navigate(PROTOTYPE_TWO_PANELS_PATH)
+    }
+  }
   return (
     <button
       type="button"
       data-testid="prototype-two-panels-link"
-      onClick={() => navigate(PROTOTYPE_TWO_PANELS_PATH)}
+      aria-pressed={on}
+      onClick={toggle}
       className="rounded-md px-3 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2"
-      style={{ border: `1.5px solid ${INK}`, outlineColor: INK }}
+      style={{ border: `1.5px solid ${INK}`, outlineColor: on ? BAND : INK, background: on ? INK : 'transparent', color: on ? BAND : INK }}
     >
       {i18nT('nav.prototype_two_panels_link')}
     </button>

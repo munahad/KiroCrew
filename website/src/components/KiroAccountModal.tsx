@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, AlertTriangle, Coins, ExternalLink, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
 
 import { api } from '../api/client'
+import { emailInitials } from '../lib/emailInitials'
 import type { KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
 import { providerLabelFromWire } from './kasProviderLabel'
@@ -195,11 +196,11 @@ function formatCredits(value: number): string {
   return fmtNumber(value, { maximumFractionDigits: 2 })
 }
 
-function emailInitials(email: string): string {
-  const localPart = email.split('@', 1)[0] ?? ''
-  const parts = localPart.split(/[^A-Za-z0-9]+/).filter(Boolean)
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-  return (parts[0] ?? '?').slice(0, 2).toUpperCase()
+/** The name a reading carries (its email, else its account), or `''` with no
+ *  reading (main #39385, for the Account & Settings row's initials). */
+export function accountIdentityName(usage: KiroAccountUsage): string {
+  const reading = isUsageReading(usage) ? usage : undefined
+  return reading?.email || reading?.account || ''
 }
 
 function humanizeProviderId(value: string): string {

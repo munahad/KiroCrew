@@ -17,6 +17,7 @@
 import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { CHROME_LOOK_EVENT, readChromeLook } from './chromeLook'
 import { insertPin, defaultGroupOf, readRailLayout, updateRail, resetRailLayout, useRailLayout } from './railLayout'
 
 export type ShellZone = 'sidebar' | 'top' | 'bottom'
@@ -148,17 +149,22 @@ export const useProfilePlace = () => usePlace(PROFILE_ITEM)
 export const useNotifyPlace = () => usePlace(NOTIFY_ITEM)
 
 /* ── The optional logo: the sidebar's head, the top bar, or not shown ── */
-// One key: absent is the sidebar, '1' (as older builds stored it) not shown, 'top' or 'bottom' a bar.
+// One key: absent is the default place, '1' (as older builds stored it) not
+// shown, 'sidebar', 'top' or 'bottom' where the person put it.
 const LOGO_KEY = 'mc-logo-hidden'
 const LOGO_EVENT = 'mc:logo-changed'
 export type LogoPlace = 'sidebar' | 'top' | 'bottom' | 'none'
+/** Checkpoint 64 (note 12): in the A frames the logo starts first in the top
+ *  bar's Left group (Codex style); in Current it starts at the sidebar's head.
+ *  A place the person chose in Edit layout is stored, so it wins over both. */
+export const defaultLogoPlace = (): LogoPlace => (readChromeLook() === 'current' ? 'sidebar' : 'top')
 export function readLogoPlace(): LogoPlace {
   const v = safeGetItem(LOGO_KEY)
-  return v === '1' ? 'none' : v === 'top' || v === 'bottom' ? v : 'sidebar'
+  return v === '1' ? 'none' : v === 'top' || v === 'bottom' || v === 'sidebar' ? v : defaultLogoPlace()
 }
 export function setLogoPlace(place: LogoPlace): void {
-  if (place === 'sidebar') safeRemoveItem(LOGO_KEY)
-  else safeSetItem(LOGO_KEY, place === 'none' ? '1' : place)
+  if (place === readLogoPlace() && safeGetItem(LOGO_KEY) === null) return
+  safeSetItem(LOGO_KEY, place === 'none' ? '1' : place)
   window.dispatchEvent(new Event(LOGO_EVENT))
 }
 /** Whether the logo is at the sidebar's head. */
@@ -169,9 +175,11 @@ export function useLogoPlace(): LogoPlace {
   useEffect(() => {
     const sync = () => setP(readLogoPlace())
     window.addEventListener(LOGO_EVENT, sync)
+    window.addEventListener(CHROME_LOOK_EVENT, sync)
     window.addEventListener('storage', sync)
     return () => {
       window.removeEventListener(LOGO_EVENT, sync)
+      window.removeEventListener(CHROME_LOOK_EVENT, sync)
       window.removeEventListener('storage', sync)
     }
   }, [])

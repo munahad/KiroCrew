@@ -92,7 +92,7 @@ const WIDGET_LABEL_KEY: Record<string, string> = {
   [SEARCH_ITEM]: 'nav.layout_locked_search',
   [REMOTE_ITEM]: 'components.instanceTabBar.instances',
   [HISTORY_ITEM]: 'nav.layout_locked_back_forward',
-  [PROFILE_ITEM]: 'nav.profile_menu_name',
+  [PROFILE_ITEM]: 'nav.account_and_settings',
   [STATUS_ITEM]: 'nav.layout_status_item',
   [NOTIFY_ITEM]: 'nav.layout_notifications_item',
   [LOGO_ITEM]: 'nav.layout_locked_logo',

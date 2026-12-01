@@ -489,7 +489,7 @@ describe('App routing', () => {
       expect(screen.getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
       // The nav rail is still rendered around the failed route.
       expect(screen.getByText('Sessions')).toBeInTheDocument()
-      expect(screen.getByText('You')).toBeInTheDocument()
+      expect(screen.getByText('Account & Settings')).toBeInTheDocument()
 
       fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
       expect(consumeChatHandoff()).toContain(`- Message: ${caughtDiagnostic}`)
@@ -516,10 +516,10 @@ describe('App routing', () => {
   it('renders nav items', () => {
     renderWithProviders(<App />, { route: '/chat' })
     expect(screen.getByText('Sessions')).toBeInTheDocument()
-    expect(screen.getByText('You')).toBeInTheDocument()
+    expect(screen.getByText('Account & Settings')).toBeInTheDocument()
     // Desktop: Settings and Customize left the rail for the profile menu.
     expect(screen.queryByText('Customize')).not.toBeInTheDocument()
-    const profileRow = screen.getByText('You').closest('[role="button"]')!
+    const profileRow = screen.getByText('Account & Settings').closest('[role="button"]')!
     fireEvent.pointerEnter(profileRow)
     expect(screen.queryByRole('menu', { name: 'Your account' })).not.toBeInTheDocument()
     fireEvent.click(profileRow)
@@ -545,7 +545,7 @@ describe('App routing', () => {
     // Settings › About › Support.
     renderWithProviders(<App />, { route: '/chat' })
     // Design exploration: Report issue now lives in the profile menu.
-    fireEvent.click(screen.getByText('You').closest('[role="button"]')!)
+    fireEvent.click(screen.getByText('Account & Settings').closest('[role="button"]')!)
     const trigger = screen.getByRole('menuitem', { name: 'Report issue' })
     expect(trigger.tagName).toBe('BUTTON')
     expect(trigger).not.toHaveAttribute('href')
@@ -1476,7 +1476,7 @@ describe('App routing', () => {
     renderWithProviders(<App />, { route: '/chat' })
     // Design exploration: Star us, Report issue and Discord moved from the
     // sidebar footer into the profile menu, so they work in a collapsed sidebar too.
-    fireEvent.click(screen.getByText('You').closest('[role="button"]')!)
+    fireEvent.click(screen.getByText('Account & Settings').closest('[role="button"]')!)
     const menu = screen.getByRole('menu', { name: 'Your account' })
     expect(within(menu).getByText('Help and community')).toBeInTheDocument()
     expect(within(menu).getByRole('menuitem', { name: 'Send feedback' })).toBeInTheDocument()
@@ -1490,7 +1490,7 @@ describe('App routing', () => {
     // Design exploration: feedback is optional and pinnable, not permanent chrome.
     expect(screen.queryByRole('button', { name: 'Request a Feature' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send feedback' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText('You').closest('[role="button"]')!)
+    fireEvent.click(screen.getByText('Account & Settings').closest('[role="button"]')!)
     expect(within(screen.getByRole('menu', { name: 'Your account' })).getByRole('menuitem', { name: 'Send feedback' })).toBeInTheDocument()
   })
 
@@ -1502,7 +1502,7 @@ describe('App routing', () => {
     renderWithProviders(<App />, { route: '/chat' })
 
     // Design exploration: the request starts from the profile menu's Send feedback.
-    fireEvent.click(screen.getByText('You').closest('[role="button"]')!)
+    fireEvent.click(screen.getByText('Account & Settings').closest('[role="button"]')!)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Send feedback' }))
 
     await waitFor(() => {
@@ -1545,8 +1545,8 @@ describe('App routing', () => {
   it('keeps theme controls available from Settings', () => {
     renderWithProviders(<App />, { route: '/chat' })
     // Theme controls live in Settings > Display rather than the shell header;
-    // Settings is reached from the profile menu ("You").
-    expect(screen.getByText('You')).toBeInTheDocument()
+    // Settings is reached from the profile menu (the Account & Settings row, checkpoint 64).
+    expect(screen.getByText('Account & Settings')).toBeInTheDocument()
   })
 
   it('renders approval mode buttons with tooltips', () => {

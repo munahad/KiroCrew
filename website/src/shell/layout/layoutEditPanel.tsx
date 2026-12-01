@@ -282,7 +282,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       add(LOGO_ITEM, { label: i18nT('nav.layout_locked_logo'), icon: <LogoGlyph /> })
       add(HISTORY_ITEM, { label: i18nT('nav.layout_locked_back_forward'), icon: <ArrowLeftRight size={16} /> })
       add(REMOTE_ITEM, { label: i18nT('components.instanceTabBar.instances'), icon: <MonitorSmartphone size={16} /> })
-      add(PROFILE_ITEM, { label: i18nT('nav.profile_menu_name'), icon: <CircleUserRound size={16} /> })
+      add(PROFILE_ITEM, { label: i18nT('nav.account_and_settings'), icon: <CircleUserRound size={16} /> })
       add(STATUS_ITEM, { label: i18nT('nav.layout_status_item'), icon: <Plug size={16} /> })
       add(NOTIFY_ITEM, { label: i18nT('nav.layout_notifications_item'), icon: <Bell size={16} /> })
       if (terminalEnabled) add(TERMINAL_ITEM, { label: i18nT('app.terminal'), icon: <SquareTerminal size={16} /> })

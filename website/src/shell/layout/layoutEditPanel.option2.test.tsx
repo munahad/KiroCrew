@@ -57,8 +57,8 @@ describe('Edit layout option 2 (list only)', () => {
 
   it('offers Move to but no Remove for You', async () => {
     const panel = openPanel()
-    const row = within(panel).getByText('You').closest('li')!
-    fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions for You' }), { key: 'Enter' })
+    const row = within(panel).getByText('Account & Settings').closest('li')!
+    fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions for Account & Settings' }), { key: 'Enter' })
     const menu = await screen.findByTestId('layout-row-menu')
     expect(within(menu).getAllByRole('menuitem').some(m => /Move to/.test(m.textContent ?? ''))).toBe(true)
     expect(within(menu).queryByRole('menuitem', { name: 'Remove' })).toBeNull()
