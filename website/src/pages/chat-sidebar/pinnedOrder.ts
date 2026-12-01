@@ -1,7 +1,9 @@
 /** The manual order of pinned sessions: stored on the gateway (each slot row
  *  carries `pin_rank`), reconciled against pin membership, and reordered by
  *  drag or Alt+Arrow. */
-import { useMemo, useRef, useEffect, useCallback } from 'react'
+import { useMemo, useRef, useEffect, useCallback, useState } from 'react'
+import { MOVE_UNDO_MS } from '../../components/MoveUndoBar'
+import useHeldWindow from '../../hooks/useHeldWindow'
 import { useMutation } from '@tanstack/react-query'
 import { clearLegacyPinnedSessionOrder, movePinnedSession, rankedPinnedKeys, readLegacyPinnedSessionOrder, reconcilePinnedSessionOrder } from '../../utils/pinnedSessionOrder'
 import { compareBySort, type SortKey } from '../chat/sessionOrder'
@@ -151,8 +153,23 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
     const next = movePinnedSession(pinnedOrder, activeKey, overKey)
     if (next.every((key, index) => key === pinnedOrder[index])) return
     commitPinnedOrder(next)
+    // Prototype (checkpoint 70, note 88): "Moved · Undo" after a drag in the pinned rows.
+    setMoveOffer({ id: Date.now(), before: pinnedOrder })
   }, [pinnedOrder, commitPinnedOrder])
+  const [moveOffer, setMoveOffer] = useState<{ id: number; before: string[] } | null>(null)
+  const dismissMove = useCallback(() => setMoveOffer(null), [])
+  const undoMove = useCallback(() => {
+    if (!moveOffer) return
+    setMoveOffer(null)
+    // shortcut: puts back the whole pinned order from before the drag, so a
+    // pin or unpin in the 8 seconds since is undone too; fine for the prototype.
+    const live = moveOffer.before.filter(k => pinned.has(k))
+    if (live.length) commitPinnedOrder(live)
+  }, [moveOffer, pinned, commitPinnedOrder])
+  const [heldMove, setHeldMove] = useState(false)
+  const { remainingMs: moveRemainingMs, paused: movePaused } = useHeldWindow(moveOffer?.id ?? null, MOVE_UNDO_MS, heldMove, dismissMove)
   return {
+    pinnedMove: moveOffer ? { id: moveOffer.id, undo: undoMove, bar: { remainingMs: moveRemainingMs, paused: movePaused, onHoldChange: setHeldMove } } : null,
     pinned, pinnedOrder, pinnedRank, reorderPinned, pinnedOrderError, setPinnedOrderError,
     orderState: { storedPinnedOrder, naturalPinnedOrder, savePinnedOrder, applyAnswer, setPinnedOrderError },
   }

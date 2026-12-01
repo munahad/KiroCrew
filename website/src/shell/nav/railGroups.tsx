@@ -331,11 +331,13 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       onRename={setRenaming}
       onResetName={id => saveName(id, null)}
       isRenamed={id => !!labelOf(id)}
+      labelOf={id => labelOf(id) ?? meta(id)?.label ?? layoutItemLabel(id)}
     >
     {/* Drop host: sessions dragged from the chat sidebar land on the zone the
         sidebar portals in here; Mates drag natively and drop on this element. */}
     <div id={RAIL_PIN_DROP_HOST_ID} data-layout-zone="sidebar" className="relative pb-6" {...nativeDrop.handlers}>
-    {nativeDrop.over && <div aria-hidden="true" className="absolute inset-0 pointer-events-none rounded-lg border-2 border-dashed border-text/70 bg-text/5 z-10" />}
+    {/* Outside Edit layout the column draws one grey line instead (note 63). */}
+    {nativeDrop.over && editing && <div aria-hidden="true" className="absolute inset-0 pointer-events-none rounded-lg border-2 border-dashed border-text/70 bg-text/5 z-10" />}
     {/* Design exploration: the desktop sidebar is a column of rows where every
         row stays where it was dropped (sidebarColumn.tsx). The phone keeps
         the plain sortable list below. */}

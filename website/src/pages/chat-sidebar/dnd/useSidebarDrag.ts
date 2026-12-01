@@ -19,6 +19,7 @@ import { boardColumnFromDroppableId } from '../../../utils/boardFolderCollapse'
 import { isUntitledSession, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { CHAT_PANE_DROP_TYPE, SPLIT_PANE_DROP_TYPE } from './collision'
 import { RAIL_PIN_DROP_TYPE, dndDropY, pinAtPoint } from '../../../shell/nav/railPinDrop'
+import { dropIntoSidebar } from '../../../shell/nav/sidebarLightDrop'
 import { sessionPinId } from '../../../lib/railLayout'
 import type { FolderSortModeRead } from '../../../hooks/useFolderSortMode'
 import type { FolderMutations } from '../folders'
@@ -430,7 +431,8 @@ export function useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFol
       //  rail-pin     → pin this session to the left rail at the drop point
       if (o?.type === RAIL_PIN_DROP_TYPE) {
         const y = dndDropY(event.activatorEvent, event.delta.y)
-        if (y !== null && pinAtPoint(sessionPinId(a.key), y)) haptic('light')
+        // Checkpoint 70 (note 63): the sidebar column's list rule and grey line; the old path when it is not on screen.
+        if (y !== null && (dropIntoSidebar(sessionPinId(a.key), y) || pinAtPoint(sessionPinId(a.key), y))) haptic('light')
         return
       }
       if (o?.type === CHAT_PANE_DROP_TYPE) {

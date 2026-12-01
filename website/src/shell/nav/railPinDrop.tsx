@@ -10,11 +10,13 @@
  */
 import { useCallback, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { useDroppable } from '@dnd-kit/core'
+import { useDndMonitor, useDroppable } from '@dnd-kit/core'
 
 import { insertPin, RAIL_PIN_MIME, updateRail } from '../../lib/railLayout'
 import { isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership } from '../../lib/shellLayout'
 import { i18nT } from '../../i18n/t'
+import { sessionPinId } from '../../lib/railLayout'
+import { setSidebarDropPreview } from './sidebarLightDrop'
 
 /** Droppable `type` of the rail zone inside the sidebar's DndContext. */
 export const RAIL_PIN_DROP_TYPE = 'rail-pin'
@@ -54,12 +56,23 @@ export function dndDropY(activatorEvent: Event | null, deltaY: number): number |
 /** The zone the sidebar portals over the rail during a session drag. */
 function RailPinDropZoneInner() {
   const { setNodeRef, isOver } = useDroppable({ id: 'rail-pin', data: { type: RAIL_PIN_DROP_TYPE } })
+  // Checkpoint 70 (note 63): no outline (it turned purple); the sidebar column
+  // draws the same grey line as for its own rows, at the pointer's height.
+  useDndMonitor({
+    onDragMove(e) {
+      const key = (e.active.data.current as { key?: string } | undefined)?.key
+      const y = dndDropY(e.activatorEvent, e.delta.y)
+      setSidebarDropPreview(e.over?.id === 'rail-pin' && key && y !== null ? { id: sessionPinId(key), y } : null)
+    },
+    onDragEnd() { setSidebarDropPreview(null) },
+    onDragCancel() { setSidebarDropPreview(null) },
+  })
   return (
     <div
       ref={setNodeRef}
       // dnd-kit hit-tests measured rects, so the zone needs no pointer events and
       // the rail under it stays usable.
-      className={`absolute inset-0 pointer-events-none rounded-lg border-2 border-dashed transition-colors z-10 ${isOver ? 'border-accent bg-accent/10' : 'border-border'}`}
+      className="absolute inset-0 pointer-events-none z-10"
       data-testid="rail-pin-drop-zone"
       aria-hidden="true"
     >

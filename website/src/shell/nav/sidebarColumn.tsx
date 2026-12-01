@@ -9,7 +9,7 @@
  * Drags are native, the same as the bars', so a row can go straight onto a bar
  * (layoutZones.tsx catches that drop) and a bar item can come back to any row.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { NavToggle } from './appRail'
@@ -20,7 +20,7 @@ import { RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/
 import {
   LOGO_ITEM, announceLayout, isWidgetItem, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
-import { closeSidebarHoles,
+import { closeSidebarHoles, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
 } from '../../lib/sidebarGrid'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
@@ -29,6 +29,22 @@ import { useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { ItemMoreButton, moveInto, registerSidebarGroups, useCanvasEditing, useLayoutItemProps } from '../layout/keyboardMove'
 import { AreaAddButton } from '../layout/areaAdd'
 import { startItemDrag, zoneLabel } from '../layout/barItems'
+import { useIsMobile } from '../../hooks/useIsMobile'
+import { snapshotLayout } from '../layout/dragOnlyEdit'
+import { noteSidebarChange, type SidebarChange } from '../layout/addToSidebar'
+import { registerSidebarDropper, useSidebarDropPreview } from './sidebarLightDrop'
+
+/** Checkpoint 70 (note 62): how far a press must move before it picks a row
+ *  up outside Edit layout, so a plain click still opens the row (as Crew's
+ *  Apps list did). */
+const LIGHT_DRAG_PX = 8
+
+/** Swallow the click that ends a light drag, so the dropped row does not open. */
+function swallowNextClick(): void {
+  const stop = (e: Event) => { e.preventDefault(); e.stopPropagation() }
+  window.addEventListener('click', stop, { capture: true, once: true })
+  window.setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 80)
+}
 
 /** Row pitch before a row has been measured: a nav row plus the gap. */
 const DEFAULT_PITCH = 34
@@ -39,15 +55,20 @@ const DEFAULT_PITCH = 34
  *  The row's own controls (option 1) sit beside the item element, not inside
  *  it, so each is its own Tab stop. `live`: edit mode is on, even where the
  *  rows cannot be edited (option 2's locked window): the content stays inert. */
-function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, height, onDragStart, children }: {
+function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, height, onDragStart, light, onLightPointerDown, onLightKey, children }: {
   id: string; label: string; editing: boolean; live: boolean; collapsed: boolean; chip: boolean; faded: boolean; top: number; height: number
-  onDragStart: (e: DragEvent) => void; children: ReactNode
+  onDragStart: (e: DragEvent) => void
+  /** Checkpoint 70: the row moves outside Edit layout (desktop, not a fixed row). */
+  light: boolean
+  onLightPointerDown: (e: ReactPointerEvent) => void
+  onLightKey: (e: ReactKeyboardEvent) => void
+  children: ReactNode
 }) {
   const kbd = useLayoutItemProps(id, 'sidebar', label)
   return (
     <div
       data-column-row={id}
-      className={`absolute inset-x-0 transition-[top] duration-150 motion-reduce:transition-none ${editing ? 'group/edit' : ''}`}
+      className={`absolute inset-x-0 transition-[top] duration-150 motion-reduce:transition-none ${editing ? 'group/edit' : light ? 'group/light' : ''}`}
       style={{ top, height }}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
@@ -57,6 +78,11 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
         {...kbd}
         draggable={editing}
         onDragStart={editing ? onDragStart : undefined}
+        // Outside Edit layout a movable row picks up after an 8px press-and-move
+        // (note 62); the browser's own link drag is held back so it cannot start first.
+        onDragStartCapture={light ? e => e.preventDefault() : undefined}
+        onPointerDown={light ? onLightPointerDown : undefined}
+        onKeyDown={light ? onLightKey : undefined}
         className={`absolute inset-0 flex items-center outline-none ${
           chip ? 'rounded-md border border-border bg-bg' : ''} ${
           faded ? 'opacity-40' : ''
@@ -64,6 +90,8 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
       >
         {/* Collapsed, the row's arrows take its left edge, so no grip there. */}
         {editing && !collapsed && <GripVertical size={13} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/edit:opacity-100 pointer-events-none" />}
+        {/* Note 69: the Sessions list's grip (⠿), on hover and keyboard focus only. */}
+        {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute left-0.5 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 pointer-events-none" />}
         {/* While editing, the content moves right of the drag grip, so the grip
             never touches the row's icon (the controls matter in edit mode). */}
         <div data-column-row-content className={`w-full ${editing && !collapsed ? 'pl-3' : ''} ${live ? '[&_*]:pointer-events-none' : ''}`} {...(live ? { inert: '' } : {})}>
@@ -99,6 +127,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const dragOnly = useDragOnlyEditing()
   const minimal = useGridStyle() === 'minimal'
   const tilesLine = useTilesPanel()
+  const phone = useIsMobile()
   const rows = useSidebarRows()
   const ids = columnIdsOf(groups)
   // Window toggles placed in the sidebar (the terminal, by default) are drawn
@@ -161,6 +190,19 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     return () => { window.removeEventListener('dragend', clear); window.removeEventListener('drop', clear) }
   }, [])
 
+  // Checkpoint 70: a drag outside Edit layout. `light` is one of this
+  // column's rows being moved by the pointer; `nativeLight` a Bot dragged
+  // from the Bots page; `preview` a session dragged from the Sessions list.
+  const [light, setLight] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [nativeLight, setNativeLight] = useState<{ id: string | null; y: number } | null>(null)
+  const preview = useSidebarDropPreview()
+  useEffect(() => {
+    const clear = () => setNativeLight(null)
+    window.addEventListener('dragend', clear)
+    window.addEventListener('drop', clear)
+    return () => { window.removeEventListener('dragend', clear); window.removeEventListener('drop', clear) }
+  }, [])
+
   const at = hover?.id && !tools.includes(hover.id)
     ? { ...resolveColumn(drawIds, rows, n), ...pushAsideInColumn(ids.includes(hover.id) ? ids : [...ids, hover.id], rows, n, hover.id, hover.row) }
     : resolveColumn(drawIds, rows, n)
@@ -203,6 +245,114 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     const r = ref.current?.getBoundingClientRect()
     return r ? Math.max(0, Math.floor((y - r.top) / pitch)) : 0
   }
+  /** Note 62/63: where a drop at pointer height `y` lands outside Edit layout:
+   *  under `after` (null: the top), with the grey line's top. Null for no
+   *  move (dropped where it already is). */
+  const lightTarget = (y: number, id: string | null): { after: string | null; line: number } | null => {
+    const r = ref.current?.getBoundingClientRect()
+    if (!r) return null
+    const list = lightOrder(groups).filter(x => x !== id && shown(x) && at[x] !== undefined)
+    if (list.length === 0) return { after: null, line: 0 }
+    const before = list.find(x => r.top + at[x] * pitch + pitch / 2 > y)
+    const after = before ? list[list.indexOf(before) - 1] ?? null : list[list.length - 1]
+    if (id && ids.includes(id)) {
+      const all = lightOrder(groups)
+      if ((all[all.indexOf(id) - 1] ?? null) === after) return null
+    }
+    const line = before ? at[before] * pitch - 1 : at[after!] * pitch + pitch - 1
+    return { after, line: Math.max(0, line) }
+  }
+  /** Put `id` under `after` and say so with Undo (note 65). New to the
+   *  sidebar: it is added first, as the old drop did. */
+  const commitLight = (id: string, after: string | null) => {
+    const before = snapshotLayout()
+    let kind: SidebarChange = 'moved'
+    if (!ids.includes(id)) {
+      kind = 'added'
+      if (isWidgetItem(id)) moveItem(id, 'sidebar')
+      else {
+        removeFromBars(id)
+        updateRail(l => insertPin(l, id, groups[0]?.id ?? '', null))
+        setSidebarMembership(id, true)
+      }
+    }
+    if (moveInSidebarList(groups, id, after) || kind === 'added') noteSidebarChange(labelOf(id), before, kind)
+  }
+  // Sessions dragged from the Sessions list land through here (sidebarLightDrop.ts).
+  useEffect(() => {
+    if (live || phone) return
+    registerSidebarDropper((id, y) => {
+      if (!ref.current) return false
+      const t = lightTarget(y, id)
+      if (t || !ids.includes(id)) commitLight(id, t?.after ?? lightOrder(groups).filter(x => !isHeaderId(x)).pop() ?? null)
+      return true
+    })
+    return () => registerSidebarDropper(null)
+  })
+
+  /** Note 62: press a movable row and move 8px to pick it up; Escape cancels. */
+  const startLight = (e: ReactPointerEvent, id: string) => {
+    if (e.button !== 0 || e.pointerType === 'touch' || e.metaKey || e.ctrlKey || e.shiftKey) return
+    // Not from a field (renaming) or a list that drags by itself (starred Bots).
+    if ((e.target as Element).closest('input, textarea, select, [contenteditable="true"], [data-dock-mate-row]')) return
+    const sx = e.clientX
+    const sy = e.clientY
+    let on = false
+    let cancelled = false
+    const done = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', cancel)
+      window.removeEventListener('keydown', key, true)
+      document.body.style.removeProperty('user-select')
+      document.body.style.removeProperty('cursor')
+      setLight(null)
+    }
+    const move = (ev: PointerEvent) => {
+      if (cancelled) return
+      if (!on) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < LIGHT_DRAG_PX) return
+        on = true
+        document.body.style.userSelect = 'none'
+        document.body.style.cursor = 'grabbing'
+        window.getSelection()?.removeAllRanges()
+      }
+      setLight({ id, x: ev.clientX, y: ev.clientY })
+    }
+    const up = (ev: PointerEvent) => {
+      done()
+      if (!on) return
+      swallowNextClick()
+      if (cancelled) return
+      const t = lightTarget(ev.clientY, id)
+      if (t) commitLight(id, t.after)
+    }
+    const cancel = () => { done() }
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || !on) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      cancelled = true
+      setLight(null)
+      document.body.style.removeProperty('cursor')
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', cancel)
+    window.addEventListener('keydown', key, true)
+  }
+  /** Note 64: ⌘/Ctrl+Shift+↑/↓ moves a focused row one step. */
+  const lightKey = (e: ReactKeyboardEvent, id: string) => {
+    if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+    e.preventDefault()
+    e.stopPropagation()
+    const before = snapshotLayout()
+    if (lightStep(groups, id, e.key === 'ArrowUp' ? -1 : 1)) {
+      noteSidebarChange(labelOf(id), before, 'moved')
+      announceLayout(i18nT('nav.sidebar_item_moved', { item: labelOf(id) }))
+    }
+  }
+
   // Option 2's locked window takes no drops; outside edit mode the column
   // still takes a Mate or session dragged from its page.
   const accepts = (e: DragEvent) => (editing || !live) && e.dataTransfer.types.includes(RAIL_PIN_MIME)
@@ -212,6 +362,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // The column handles this drop; the sidebar's older drop handlers must not too.
     e.stopPropagation()
     e.dataTransfer.dropEffect = 'move'
+    if (!live) {
+      // Note 63: outside Edit layout, a Bot from the Bots page shows the grey line.
+      const y = e.clientY
+      if (nativeLight?.y !== y) setNativeLight({ id: readChromeDrag().id, y })
+      return
+    }
     const id = readChromeDrag().id ?? draggingHeader.current
     const row = rowAt(e.clientY)
     // Note 28: an app at or below the foot's top row (Terminal, "You"): no
@@ -220,7 +376,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     if (hover?.row !== row || hover?.id !== id) setHover({ id, row })
   }
   const onDragLeave = (e: DragEvent) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(null)
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setHover(null); setNativeLight(null) }
   }
   const onDrop = (e: DragEvent) => {
     if (!accepts(e)) return
@@ -228,6 +384,13 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     e.stopPropagation()
     setHover(null)
     const id = e.dataTransfer.getData(RAIL_PIN_MIME)
+    setNativeLight(null)
+    if (!live && id && !isWindowToggle(id) && id !== LOGO_ITEM) {
+      // Note 63: the same list rule as a row moved in the sidebar.
+      const t = lightTarget(e.clientY, id)
+      if (t || !ids.includes(id)) commitLight(id, t?.after ?? lightOrder(groups).filter(x => !isHeaderId(x)).pop() ?? null)
+      return
+    }
     if (!id || appBelowFoot(id, rowAt(e.clientY))) return
     // Window toggles have their own tool rows at the sidebar's foot; the logo
     // goes back to the sidebar's head.
@@ -286,10 +449,13 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         collapsed={collapsed}
         // Option 1: each row an outlined chip, like option 3's drawing.
         chip={dragOnly && !header && !CHIPLESS.has(id)}
-        faded={hover?.id === id}
+        faded={hover?.id === id || light?.id === id}
         top={at[id] * pitch}
         height={pitch - 2}
         onDragStart={e => (header ? startHeaderDrag(e, id) : startItemDrag(e, id))}
+        light={!live && !phone && isLightMovable(id)}
+        onLightPointerDown={e => startLight(e, id)}
+        onLightKey={e => lightKey(e, id)}
       >
         {header ? renderHeader(header) : renderRow(id)}
       </ColumnRow>
@@ -324,6 +490,19 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
           className="absolute inset-x-0 pointer-events-none transition-[top] duration-100 motion-reduce:transition-none"
           style={{ top: (hover.id ? at[hover.id] : hover.row) * pitch, height: pitch, background: GRID_FILL, boxShadow: tilesLine ? `inset 0 0 0 1px ${GRID_EDGE}, inset 0 2px 0 var(--accent)` : minimal ? `inset 0 2px 0 ${GRID_EDGE}` : `inset 0 0 0 1px ${GRID_EDGE}` }}
         />
+      )}
+      {/* Note 63: one thin neutral grey line where a drop outside Edit layout lands. */}
+      {(() => {
+        const drag = light ? { id: light.id, y: light.y } : nativeLight ? { id: nativeLight.id, y: nativeLight.y } : preview
+        const t = drag && !live ? lightTarget(drag.y, drag.id) : null
+        return t ? <span aria-hidden="true" data-testid="sidebar-light-line" className="absolute left-2 right-2 z-20 h-0.5 rounded-full bg-text/70 pointer-events-none" style={{ top: t.line }} /> : null
+      })()}
+      {light && (
+        <OverlayPortal>
+          <div aria-hidden="true" data-testid="sidebar-light-ghost" className="pointer-events-none fixed z-[95] max-w-[220px] truncate rounded-md border border-border bg-bg-elevated px-2 py-1 text-[13px] text-text shadow-lg" style={{ left: light.x + 12, top: light.y - 14 }}>
+            {labelOf(light.id)}
+          </div>
+        </OverlayPortal>
       )}
       {ordered.map(g => (
         <div key={g.id} role="group" aria-label={groupTitle(g)} data-rail-group={g.id} className="contents">

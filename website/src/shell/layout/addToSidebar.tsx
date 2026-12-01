@@ -36,7 +36,9 @@ export function useInSidebar(id: string): boolean {
 }
 
 /* The message after an add: one at a time, newest wins. */
-interface Added { label: string; before: LayoutSnapshot; at: number; moved?: boolean }
+interface Added { label: string; before: LayoutSnapshot; at: number; moved?: boolean; kind?: SidebarChange }
+/** Checkpoint 70 (note 65): what a light edit outside Edit layout did. */
+export type SidebarChange = 'added' | 'moved' | 'removed'
 const EVENT = 'mc:sidebar-added'
 let added: Added | null = null
 function setAdded(next: Added | null): void {
@@ -44,6 +46,17 @@ function setAdded(next: Added | null): void {
   window.dispatchEvent(new Event(EVENT))
 }
 export const readSidebarAdded = () => added
+
+/** Note 65: say "<item> moved · Undo" (or removed, or added) after a light edit
+ *  outside Edit layout. `before` is the layout from just before it. */
+export function noteSidebarChange(label: string, before: LayoutSnapshot, kind: SidebarChange): void {
+  setAdded({ label, before, at: Date.now(), kind })
+}
+
+const noticeText = (a: Added) => i18nT(
+  a.kind === 'moved' ? 'nav.sidebar_item_moved' : a.kind === 'removed' ? 'nav.sidebar_item_removed' : a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar',
+  { item: a.label },
+)
 
 /** Put `id` in the sidebar at its default spot. Returns whether it moved.
  *  Note 47: while option 1 is open the add joins its Undo, with no separate
@@ -73,9 +86,9 @@ export function addToSidebar(id: string, label: string): boolean {
 export function undoSidebarAdd(): boolean {
   if (!added) return false
   restoreLayout(added.before)
-  const { label } = added
+  const { label, kind } = added
   setAdded(null)
-  announce(i18nT('nav.added_to_sidebar_undone', { item: label }))
+  announce(i18nT(kind === 'moved' || kind === 'removed' ? 'nav.sidebar_change_undone' : 'nav.added_to_sidebar_undone', { item: label }))
   return true
 }
 
@@ -103,7 +116,7 @@ export function SidebarAddedNotice() {
   }, [a, paused])
   return (
     <OverlayPortal>
-      <div className="sr-only" role="status" aria-live="polite">{a ? i18nT(a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar', { item: a.label }) : said}</div>
+      <div className="sr-only" role="status" aria-live="polite">{a ? noticeText(a) : said}</div>
       {a && (
         // Pausing the fade on hover and focus (WCAG 2.2.1); the live region above says it.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions
@@ -119,7 +132,7 @@ export function SidebarAddedNotice() {
           className="fixed left-1/2 z-[90] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
         >
           <PanelLeft size={14} aria-hidden="true" className="shrink-0 text-muted" />
-          <span className="min-w-0 truncate">{i18nT(a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar', { item: a.label })}</span>
+          <span className="min-w-0 truncate">{noticeText(a)}</span>
           <span aria-hidden="true" className="text-muted">·</span>
           <Btn onClick={() => undoSidebarAdd()}>{i18nT('nav.layout_undo')}</Btn>
         </div>

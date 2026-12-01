@@ -357,7 +357,7 @@ function ChatSidebarBody({
 
   const {
     pinned, pinnedOrder, pinnedRank, reorderPinned, pinnedOrderError, setPinnedOrderError,
-    orderState: pinnedOrderState,
+    orderState: pinnedOrderState, pinnedMove,
   } = usePinnedSessionOrder({ localSlots, sortKey })
   // While a drag is in flight the row model keeps the filtered list it had when the
   // drag started, so the lanes hold still under the pointer.
@@ -1246,11 +1246,20 @@ function ChatSidebarBody({
             in it): Undo puts back the sort and the row's old place. */}
         {manualSortOffer && (
           <MoveUndoBar key={`manual-${manualSortOffer.id}`} testId="manual-sort-undo"
-            message={i18nT('pages.chatSidebar.sorted_by_hand')}
+            // Prototype (checkpoint 70, note 88): "Moved", and that the sort is now by hand when it switched.
+            message={manualSortOffer.prevSort !== 'manual' ? `${i18nT('pages.chatSidebar.session_moved')} · ${i18nT('pages.chatSidebar.sorted_by_hand')}` : i18nT('pages.chatSidebar.session_moved')}
             onUndo={() => undoManualSort(manualSortOffer.id)}
             onHoldChange={manualSortBar.onHoldChange}
             remainingMs={manualSortBar.remainingMs}
             paused={manualSortBar.paused} />
+        )}
+        {pinnedMove && !manualSortOffer && (
+          <MoveUndoBar key={`pinned-${pinnedMove.id}`} testId="pinned-move-undo"
+            message={i18nT('pages.chatSidebar.session_moved')}
+            onUndo={pinnedMove.undo}
+            onHoldChange={pinnedMove.bar.onHoldChange}
+            remainingMs={pinnedMove.bar.remainingMs}
+            paused={pinnedMove.bar.paused} />
         )}
       </AnimatePresence>
 

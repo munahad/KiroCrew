@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Pencil, PinOff, RotateCcw, Settings2 } from 'lucide-react'
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Pencil, PinOff, RotateCcw, Settings2 } from 'lucide-react'
 
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
@@ -7,7 +7,9 @@ import {
 import { i18nT } from '../../i18n/t'
 import type { RailGroup } from '../../lib/railLayout'
 import { canRemove } from '../../lib/shellLayout'
-import { canShiftInSidebar, shiftInSidebar } from '../../lib/sidebarGrid'
+import { canLightStep, canMoveToSectionEnd, lightStep, moveToSectionEnd } from '../../lib/sidebarGrid'
+import { snapshotLayout } from '../layout/dragOnlyEdit'
+import { noteSidebarChange } from '../layout/addToSidebar'
 
 /** What the menu and the modal need to draw a row they do not render themselves. */
 export interface RailItemMeta { label: string; icon: ReactNode }
@@ -34,8 +36,10 @@ function railItemAt(target: EventTarget | null): string | null {
  * even in an emptied sidebar. Radix supplies the keyboard form (Shift+F10 /
  * the Menu key) on a focused row. Round 1: no user sections, so no group items.
  */
-export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onResetName, isRenamed, children }: {
+export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onResetName, isRenamed, labelOf, children }: {
   groups: readonly RailGroup[]
+  /** A row's name, for the "moved · Undo" message (note 65). */
+  labelOf: (id: string) => string
   onUnpin: (id: string) => void
   onCustomize: () => void
   /** Start renaming a row on the rail (its name elsewhere is untouched). */
@@ -48,6 +52,14 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
   // Rename opens a field that takes focus; the menu must not take it back on close.
   const keepFocus = useRef(false)
   const from = target ? groups.find(g => g.items.includes(target)) : undefined
+  // Checkpoint 70 (note 65): every move or removal here says so, with Undo.
+  const withUndo = (id: string, kind: 'moved' | 'removed', run: () => boolean | void) => {
+    const label = labelOf(id)
+    const before = snapshotLayout()
+    // shortcut: an installed app's pin lives in the Library, which the
+    // snapshot does not hold, so Undo after removing one may not bring it back.
+    if (run() !== false) noteSidebarChange(label, before, kind)
+  }
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -62,14 +74,22 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
             )}
             {/* "You" can move but is never removed. */}
             {canRemove(target) && (
-              <ContextMenuItem onSelect={() => onUnpin(target)}><PinOff size={14} />{i18nT('nav.rail_unpin')}</ContextMenuItem>
+              <ContextMenuItem onSelect={() => withUndo(target, 'removed', () => onUnpin(target))}><PinOff size={14} />{i18nT('nav.rail_unpin')}</ContextMenuItem>
             )}
-            {/* Design exploration: reorder without opening Edit layout. Hidden at the top or bottom. */}
-            {canShiftInSidebar(groups, target, -1) && (
-              <ContextMenuItem onSelect={() => shiftInSidebar(groups, target, -1)}><ArrowUp size={14} />{i18nT('nav.rail_move_up')}</ContextMenuItem>
+            {/* Reorder without opening Edit layout, as a list (checkpoint 70,
+                note 64): one step, or to the top or bottom of its section.
+                Hidden where the row cannot go; You and Terminal never move. */}
+            {canMoveToSectionEnd(groups, target, 'top') && (
+              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => moveToSectionEnd(groups, target, 'top'))}><ArrowUpToLine size={14} />{i18nT('nav.rail_move_section_top')}</ContextMenuItem>
             )}
-            {canShiftInSidebar(groups, target, 1) && (
-              <ContextMenuItem onSelect={() => shiftInSidebar(groups, target, 1)}><ArrowDown size={14} />{i18nT('nav.rail_move_down')}</ContextMenuItem>
+            {canLightStep(groups, target, -1) && (
+              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => lightStep(groups, target, -1))}><ArrowUp size={14} />{i18nT('nav.rail_move_up')}</ContextMenuItem>
+            )}
+            {canLightStep(groups, target, 1) && (
+              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => lightStep(groups, target, 1))}><ArrowDown size={14} />{i18nT('nav.rail_move_down')}</ContextMenuItem>
+            )}
+            {canMoveToSectionEnd(groups, target, 'bottom') && (
+              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => moveToSectionEnd(groups, target, 'bottom'))}><ArrowDownToLine size={14} />{i18nT('nav.rail_move_section_bottom')}</ContextMenuItem>
             )}
             <ContextMenuSeparator />
           </>

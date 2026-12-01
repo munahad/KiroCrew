@@ -1525,7 +1525,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             <span
               data-testid={isPinned ? 'pinned-session-insertion' : 'manual-session-insertion'}
               aria-hidden="true"
-              className={`absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
+              className={`absolute left-3 right-3 h-0.5 rounded-full bg-text/70 pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
             />
           )}
           {/* Held-modifier digit badge: while the chat-jump modifier is down,
@@ -1946,7 +1946,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
            *  shortcut instead. */}
           {manualHandle && (
             <span
-              className="absolute left-1 w-2.5 top-1/2 -translate-y-1/2 flex"
+              // Prototype (checkpoint 70, note 89): on hover and keyboard focus
+              // only, as the sidebar's rows show theirs (note 69).
+              className="absolute left-1 w-2.5 top-1/2 -translate-y-1/2 flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100"
               data-testid="session-row-drag-handle"
               aria-hidden="true"
               title={i18nT('pages.chatSidebar.drag_to_reorder')}>

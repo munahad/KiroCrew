@@ -169,6 +169,90 @@ export function closeSidebarHoles(before: readonly string[], gone: readonly stri
   return moved
 }
 
+/* ── Light editing outside Edit layout (checkpoint 70, notes 62-66) ──
+ * Outside Edit layout the sidebar behaves as a list: a row is put between two
+ * rows, its old row closes up, and the rows from its new row down move down
+ * one. Gaps the person left elsewhere stay. Section titles (note 67), the foot
+ * ("You", status) and the tool rows (Terminal) never move this way. */
+
+/** Whether a sidebar row moves outside Edit layout. */
+export const isLightMovable = (id: string) => !isHeaderId(id) && !isSidebarFoot(id) && !isWindowToggle(id)
+
+/** The rows a light move works among, top to bottom: section titles included
+ *  (as places to drop under), the foot and tool rows left out. */
+export function lightOrder(groups: readonly RailGroup[]): string[] {
+  return columnOrder(columnIdsOf(groups)).filter(id => !isSidebarFoot(id))
+}
+
+/** Put `id` just below `after` (null: the very top). `id` may be new to the
+ *  sidebar (from the Sessions list or the Bots page): the caller has already
+ *  added it to the rail layout. Returns whether anything changed. */
+export function moveInSidebarList(groups: readonly RailGroup[], id: string, after: string | null): boolean {
+  if (after === id) return false
+  const ids = columnIdsOf(groups)
+  const inside = ids.includes(id)
+  if (inside && (lightOrder(groups)[lightOrder(groups).indexOf(id) - 1] ?? null) === after) return false
+  const stored = readSidebarRows()
+  const drawn = resolveColumn(ids, stored, rowCount)
+  // Every row's drawn row, except the foot rows that follow the column's end.
+  const pos: Rows = {}
+  for (const x of ids) if (x !== id && (!FOOT.has(x) || x in stored)) pos[x] = drawn[x]
+  const at = (p: Rows) => new Map(Object.entries(p).map(([x, r]) => [r, x]))
+  if (inside) {
+    // Its old row closes up (note 79's rule).
+    const m = at(pos)
+    for (let r = drawn[id] + 1; m.has(r); r++) pos[m.get(r)!] = r - 1
+  }
+  if (after !== null && !(after in pos)) return false
+  const target = after === null ? 0 : pos[after] + 1
+  const m = at(pos)
+  const run: string[] = []
+  for (let r = target; m.has(r); r++) run.push(m.get(r)!)
+  for (const x of run) pos[x] += 1
+  pos[id] = target
+  const out = { ...stored, ...pos }
+  writeSidebarRows(out)
+  commitColumn(groups, inside ? ids : [...ids, id], out)
+  return true
+}
+
+/** The row a light move would put `id` under for one step up (-1) or down
+ *  (+1), or `undefined` when it cannot step. */
+function lightStepAfter(groups: readonly RailGroup[], id: string, delta: -1 | 1): string | null | undefined {
+  const order = lightOrder(groups)
+  const i = order.indexOf(id)
+  if (i < 0 || !isLightMovable(id)) return undefined
+  if (delta < 0) return i === 0 ? undefined : order[i - 2] ?? null
+  return i >= order.length - 1 ? undefined : order[i + 1]
+}
+export const canLightStep = (groups: readonly RailGroup[], id: string, delta: -1 | 1) => lightStepAfter(groups, id, delta) !== undefined
+/** Move `id` one row up or down the list (Move up / Move down, ⌘/Ctrl+Shift+↑/↓). */
+export function lightStep(groups: readonly RailGroup[], id: string, delta: -1 | 1): boolean {
+  const after = lightStepAfter(groups, id, delta)
+  return after !== undefined && moveInSidebarList(groups, id, after)
+}
+
+/** Where "Move to top / bottom of section" would put `id` (the row it goes
+ *  under), or `undefined` when it is there already. Its section is the group
+ *  it belongs to now. */
+function sectionEndAfter(groups: readonly RailGroup[], id: string, end: 'top' | 'bottom'): string | null | undefined {
+  if (!isLightMovable(id)) return undefined
+  const g = groups.find(x => x.items.includes(id))
+  if (!g) return undefined
+  const order = lightOrder(groups)
+  const mine = order.filter(x => x !== id && g.items.includes(x))
+  const head = hasHeader(g) ? headerId(g.id) : null
+  // The untitled first group starts above the first title, at the very top.
+  const after = end === 'top' ? head : mine[mine.length - 1] ?? head
+  const now = order[order.indexOf(id) - 1] ?? null
+  return now === after ? undefined : after
+}
+export const canMoveToSectionEnd = (groups: readonly RailGroup[], id: string, end: 'top' | 'bottom') => sectionEndAfter(groups, id, end) !== undefined
+export function moveToSectionEnd(groups: readonly RailGroup[], id: string, end: 'top' | 'bottom'): boolean {
+  const after = sectionEndAfter(groups, id, end)
+  return after !== undefined && moveInSidebarList(groups, id, after)
+}
+
 /** The ids in the order the column draws them, top to bottom. */
 export function columnOrder(ids: readonly string[], rows: Rows = readSidebarRows(), n = rowCount): string[] {
   const at = resolveColumn(ids, rows, n)
