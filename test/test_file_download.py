@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import base64
 import io
+import mimetypes
 import os
 import random
 import string
+import sys
 import urllib.parse
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +24,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_owner_helpers import NoConfiguredOwner, as_owner
 
+from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import api_file_download
 
 
@@ -33,14 +36,18 @@ def _make_app() -> web.Application:
 
 @pytest.fixture
 def mock_sel():
-    with patch("kiro_crew.sel.sel") as m, \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False):
+    with (
+        patch("kiro_crew.sel.sel") as m,
+        patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False
+        ),
+    ):
         instance = MagicMock()
         m.return_value = instance
         yield instance
 
 
-# --- Regression: binary content survives the download round-trip ---
+# --- Binary content survives the download round-trip ---
 
 
 # Minimal docx fingerprint: ZIP header + non-UTF-8 bytes. These are exactly
@@ -59,7 +66,7 @@ async def test_binary_bytes_survive_round_trip(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.read()
             assert body == _DOCX_LIKE_BYTES, "binary bytes must round-trip without UTF-8 mangling"
@@ -71,7 +78,7 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             disp = resp.headers["Content-Disposition"]
             assert disp.startswith("attachment;")
@@ -86,14 +93,18 @@ async def test_content_type_for_known_extensions(tmp_path, mock_sel):
         "doc.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "report.pdf": "application/pdf",
         "image.png": "image/png",
-        "data.csv": "text/csv",
+        # On Windows the stdlib table merges the registry, where an installed
+        # spreadsheet app can claim .csv (application/vnd.ms-excel).
+        "data.csv": (
+            mimetypes.guess_type("data.csv")[0] if sys.platform == "win32" else "text/csv"
+        ),
     }
     for name, expected in cases.items():
         f = tmp_path / name
         f.write_bytes(_DOCX_LIKE_BYTES if not name.endswith(".csv") else b"a,b,c\n1,2,3\n")
         with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-download?path={f}")
+                resp = await client.get("/api/file-download", params={"path": str(f)})
                 assert resp.status == 200, f"failed for {name}"
                 assert resp.headers["Content-Type"] == expected, f"wrong type for {name}"
 
@@ -104,7 +115,7 @@ async def test_unknown_extension_falls_back_to_octet_stream(tmp_path, mock_sel):
     f.write_bytes(b"\x00\x01\x02")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "application/octet-stream"
 
@@ -115,10 +126,10 @@ async def test_unknown_extension_falls_back_to_octet_stream(tmp_path, mock_sel):
 @pytest.mark.asyncio
 async def test_text_file_served_when_clean(tmp_path, mock_sel):
     f = tmp_path / "notes.txt"
-    f.write_text("hello world\nno secrets here")
+    f.write_bytes(b"hello world\nno secrets here")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"hello world\nno secrets here"
 
@@ -133,10 +144,14 @@ async def test_flagged_text_file_is_served_whole(tmp_path, mock_sel):
     f = tmp_path / "leaky.txt"
     f.write_text("ok body")
     redact_path = "kiro_crew.dashboard.handlers.files.redact"
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-            patch(redact_path, return_value="ok body REDACTED"):
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)
+        ),
+        patch(redact_path, return_value="ok body REDACTED"),
+    ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"ok body"
 
@@ -161,12 +176,18 @@ async def test_sensitive_path_rejected(tmp_path):
     f.write_text("x")
     # Patch is_sensitive_path on the importing module so the alias bound at
     # files.py import-time resolves to the True-returning mock.
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.sel.sel") as m:
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)
+        ),
+        patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True
+        ),
+        patch("kiro_crew.sel.sel") as m,
+    ):
         m.return_value = MagicMock()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 403
 
 
@@ -175,11 +196,12 @@ async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={missing}")
+            resp = await client.get("/api/file-download", params={"path": str(missing)})
             assert resp.status == 404
 
 
 @pytest.mark.asyncio
+@requires_symlinks
 async def test_symlink_rejected(tmp_path, mock_sel):
     """O_NOFOLLOW must reject symlinked paths atomically, like api_file_raw."""
     target = tmp_path / "real.docx"
@@ -188,7 +210,7 @@ async def test_symlink_rejected(tmp_path, mock_sel):
     os.symlink(target, link)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={link}")
+            resp = await client.get("/api/file-download", params={"path": str(link)})
             assert resp.status == 403
             payload = await resp.json()
             assert "symlinks" in payload["error"]
@@ -204,15 +226,17 @@ _FILES = "kiro_crew.dashboard.handlers.files"
 
 @pytest.fixture
 def small_threshold():
-    with patch(f"{_FILES}._DOWNLOAD_SCAN_MAX_BYTES", 512), \
-         patch(f"{_FILES}._STREAM_CHUNK_BYTES", 100):
+    with (
+        patch(f"{_FILES}._DOWNLOAD_SCAN_MAX_BYTES", 512),
+        patch(f"{_FILES}._STREAM_CHUNK_BYTES", 100),
+    ):
         yield 512
 
 
-async def _get(path, query=""):
+async def _get(path):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}{query}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             return resp.status, await resp.read(), resp.headers
 
 
@@ -228,9 +252,11 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     f = tmp_path / "huge.docx"
     raw = bytes(random.Random(5).randrange(256) for _ in range(2048))
     f.write_bytes(raw)
-    with patch(f"{_FILES}.binary_content_is_flagged") as binary, \
-         patch(f"{_FILES}.wide_content_is_flagged") as wide, \
-         patch(f"{_FILES}.redact") as redact:
+    with (
+        patch(f"{_FILES}.binary_content_is_flagged") as binary,
+        patch(f"{_FILES}.wide_content_is_flagged") as wide,
+        patch(f"{_FILES}.redact") as redact,
+    ):
         status, body, headers = await _get(f)
     assert status == 200
     assert body == raw
@@ -298,7 +324,7 @@ async def _get_streamed(path):
     short = False
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             try:
                 async for chunk in resp.content.iter_any():
                     received.extend(chunk)
@@ -325,8 +351,10 @@ async def test_a_stalled_chunk_read_holds_no_default_worker_and_ends_the_stream(
         return b""
 
     try:
-        with patch(f"{_FILES}._download_read_chunk", hung_read), \
-             patch(f"{_FILES}._DOWNLOAD_CHUNK_STALL_SECS", 0.2):
+        with (
+            patch(f"{_FILES}._download_read_chunk", hung_read),
+            patch(f"{_FILES}._DOWNLOAD_CHUNK_STALL_SECS", 0.2),
+        ):
             status, body, short = await _get_streamed(f)
     finally:
         release.set()
@@ -381,10 +409,12 @@ async def test_after_a_stall_the_handler_returns_and_the_close_is_deferred(
         return await real_probe(fn, *args, **kwargs)
 
     try:
-        with patch(f"{_FILES}._download_read_chunk", hung_read), \
-             patch(f"{_FILES}._DOWNLOAD_CHUNK_STALL_SECS", 0.2), \
-             patch(f"{_FILES}._run_path_probe", spy_probe), \
-             patch("os.fdopen", locked_fdopen):
+        with (
+            patch(f"{_FILES}._download_read_chunk", hung_read),
+            patch(f"{_FILES}._DOWNLOAD_CHUNK_STALL_SECS", 0.2),
+            patch(f"{_FILES}._run_path_probe", spy_probe),
+            patch("os.fdopen", locked_fdopen),
+        ):
             # A handler that awaited the blocked close would never return here;
             # the per-test timeout names that hang.
             status, body, short = await _get_streamed(f)
@@ -442,9 +472,11 @@ async def test_a_small_read_past_its_ceiling_defers_the_close(tmp_path, mock_sel
         return await real_probe(fn, *args, **kwargs)
 
     try:
-        with patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2), \
-             patch(f"{_FILES}._run_path_probe", spy_probe), \
-             patch("os.fdopen", hung_fdopen):
+        with (
+            patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2),
+            patch(f"{_FILES}._run_path_probe", spy_probe),
+            patch("os.fdopen", hung_fdopen),
+        ):
             # A handler that awaited the blocked close would never return here;
             # the per-test timeout names that hang.
             status, _, _ = await _get(f)
@@ -508,7 +540,10 @@ async def test_a_busy_pool_closes_the_file_off_the_event_loop(tmp_path, mock_sel
         return await real_probe(fn, *args, **kwargs)
 
     loop_thread = threading.current_thread()
-    with patch(f"{_FILES}._run_path_probe", busy_on_close), patch("os.fdopen", spy_fdopen):
+    with (
+        patch(f"{_FILES}._run_path_probe", busy_on_close),
+        patch("os.fdopen", spy_fdopen),
+    ):
         status, body, _ = await _get(f)
     assert status == 200
     assert body == b"hello world"
@@ -533,8 +568,10 @@ async def test_a_sensitive_path_over_the_threshold_is_refused(
 ):
     f = tmp_path / "huge.env"
     f.write_bytes(b"x" * 2048)
-    with patch(f"{_FILES}.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.sel.sel") as m:
+    with (
+        patch(f"{_FILES}.is_sensitive_path", return_value=True),
+        patch("kiro_crew.sel.sel") as m,
+    ):
         m.return_value = MagicMock()
         status, _, _ = await _get(f)
     assert status == 403
@@ -670,7 +707,7 @@ class TestBinaryDownloadIsServed:
 
     @pytest.mark.asyncio
     async def test_baseline_jpeg_downloads(self, tmp_path, mock_sel):
-        image = pytest.importorskip("PIL.Image")
+        import PIL.Image as image
         f = tmp_path / "shot.jpg"
         image.new("RGB", (64, 36), (120, 30, 200)).save(f, "JPEG")
         resp = await _download(f)
@@ -701,9 +738,9 @@ class TestBinaryScanReadsBothProjections:
         assert binary_content_is_flagged(self._nbsp_bearer())
 
     def test_baseline_jpeg_is_not_flagged(self):
-        from kiro_crew.platform import binary_content_is_flagged
+        import PIL.Image as image
 
-        image = pytest.importorskip("PIL.Image")
+        from kiro_crew.platform import binary_content_is_flagged
         buf = io.BytesIO()
         image.new("RGB", (64, 36), (120, 30, 200)).save(buf, "JPEG")
         assert not binary_content_is_flagged(buf.getvalue())

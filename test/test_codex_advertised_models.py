@@ -1,21 +1,9 @@
 """The codex backend offers, and is held to, the model list codex-acp advertises.
 
-Three seams, one failure they closed together. codex-acp advertises its models
-only as a ``configOptions`` ``model`` select on ``session/new``, and that list is
-the ONLY vocabulary ``session/set_config_option("model", ...)`` accepts. Before
-these changes:
-
-* the capture skipped the select (codex was not an
-  ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION`` member), so no codex session ever
-  learned what it could run;
-* ``GET /api/models`` fell through to kiro-cli's ``--list-models`` catalog, so the
-  picker offered kiro ids (``gpt-5.6-sol``, ``claude-opus-5``) codex has never
-  heard of;
-* a pick from that catalog reached the wire at startup, codex answered a bare
-  ``{"code": -32602, "message": "Invalid params"}``, and the push helper -- which
-  only knew claude-agent-acp's worded rejection -- re-raised it as a protocol
-  failure. Session init died, three times, and the user saw
-  ``JSON-RPC error: {'code': -32602, 'message': 'Invalid params'}``.
+codex-acp advertises its models only as a ``configOptions`` ``model`` select on
+``session/new``, and that list is the ONLY vocabulary
+``session/set_config_option("model", ...)`` accepts. A kiro-cli id sent instead gets a
+bare ``-32602`` "Invalid params" that must not kill session init.
 """
 
 from __future__ import annotations
@@ -309,7 +297,24 @@ def test_codex_picker_lists_the_live_session_advertised_ids(tmp_path) -> None:
     assert _names(rows) == ["auto", "gpt-5.4", "gpt-5.4-codex", "gpt-5.5"]
     assert rows[1]["display_name"] == "gpt-5.4"
     assert rows[1]["description"] == "Flagship"
-    assert all(isinstance(r["context_window"], int) and r["context_window"] > 0 for r in rows)
+    assert all(
+        r.get("context_window") == model_registry.model_window(r["model_name"]) for r in rows
+    )
+
+
+def test_codex_picker_rows_claim_no_window_no_source_knows(monkeypatch) -> None:
+    """codex-acp's list carries no window, and the dashboard learns a row's window as
+    the model's real one: an id no source knows claims none rather than the 1M budget
+    reference, so the meter reads unknown until the first ``usage_update``."""
+    model_registry.refresh_advertised_models("codex", ["gpt-6.2-sol[medium]", "gpt-6.2-sol[ultra]"])
+    known = {"auto": 200_000}
+    monkeypatch.setattr(model_registry, "model_window", lambda mid, **_: known.get(mid))
+
+    rows = agents._advertised_backend_models(_request(), ACP_BACKEND_CODEX)
+
+    assert _names(rows) == ["auto", "gpt-6.2-sol[medium]", "gpt-6.2-sol[ultra]"]
+    assert rows[0]["context_window"] == 200_000
+    assert ["context_window" in r for r in rows[1:]] == [False, False]
 
 
 def test_codex_picker_reads_the_cross_session_cache_when_no_session_is_live() -> None:
@@ -466,6 +471,37 @@ def test_handle_feed_populates_the_codex_cross_session_cache() -> None:
     assert handle._advertised_models_changed is True
 
 
+def test_handle_feed_narrows_the_codex_cache_on_the_first_smaller_list() -> None:
+    """Codex's list replaces the cache on the first read, even when it drops a model."""
+    from kiro_crew.acp import session_handle_model_selection as sh_models
+
+    full = [{"modelId": "gpt-5.4"}, {"modelId": "gpt-5.5"}]
+    sh_models._feed_advertised_model_cache(_feeding_handle(ACP_BACKEND_CODEX, full))
+    smaller = _feeding_handle(ACP_BACKEND_CODEX, [{"modelId": "gpt-5.4"}])
+
+    sh_models._feed_advertised_model_cache(smaller)
+
+    assert model_registry.advertised_models("codex") == ["gpt-5.4"]
+    assert smaller._advertised_models_changed is True
+
+
+def test_handle_feed_still_holds_a_shrinking_list_for_another_harness() -> None:
+    from kiro_crew.acp import session_handle_model_selection as sh_models
+
+    full = [{"modelId": "opus"}, {"modelId": "haiku"}]
+    sh_models._feed_advertised_model_cache(_feeding_handle(ACP_BACKEND_CLAUDE, full))
+    degraded = _feeding_handle(ACP_BACKEND_CLAUDE, [{"modelId": "haiku"}])
+
+    sh_models._feed_advertised_model_cache(degraded)
+
+    assert model_registry.advertised_models("claude_code") == ["opus", "haiku"]
+    assert degraded._advertised_models_changed is False
+    sh_models._feed_advertised_model_cache(
+        _feeding_handle(ACP_BACKEND_CLAUDE, [{"modelId": "haiku"}])
+    )
+    assert model_registry.advertised_models("claude_code") == ["haiku"]
+
+
 def test_handle_feed_skips_a_non_advertised_backend() -> None:
     """kiro reaches its ids through --list-models, not this feed (harness-parity H6)."""
     from kiro_crew.acp import session_handle_model_selection as sh_models
@@ -505,7 +541,6 @@ async def test_handle_persist_offloads_only_when_changed(monkeypatch) -> None:
     assert calls == [1]
 
 
-# ---------------------------------------------------------------------------
 # Native display labels survive to the cold picker path.
 #
 # With no live session, the claude_code picker reads the advertised snapshot
@@ -513,7 +548,6 @@ async def test_handle_persist_offloads_only_when_changed(monkeypatch) -> None:
 # ``name``/``description`` in ``_ADVERTISED_META``, and ``advertised_model_rows``
 # serves them to that cold path, so the picker shows the backend's own names
 # (``Sonnet 5``) rather than raw ids (``claude-sonnet-5``).
-# ---------------------------------------------------------------------------
 
 
 def _rich_rows() -> list[dict]:

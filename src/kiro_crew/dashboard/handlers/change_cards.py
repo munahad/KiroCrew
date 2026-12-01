@@ -43,8 +43,18 @@ from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
-from kiro_crew.dashboard import chat_cards
+from kiro_crew.dashboard import chat_cards, full_chat_waits
 from kiro_crew.dashboard.change_cards import CardError, CardStore, card_store_for
+from kiro_crew.dashboard.handlers._bounded_read import (
+    TIMED_OUT,
+    bounded_read,
+    timed_out_for_model,
+)
+from kiro_crew.dashboard.handlers.change_cards_closure import (  # noqa: F401 -- served here
+    _closed_on_disk,
+    _slot_is_open,
+    slot_closure_recorded,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -101,18 +111,32 @@ _VALUE_ROUTES = frozenset({("PATCH", "/api/config/kirocrew"), ("PUT", "/api/dash
 _BACKGROUND: set[asyncio.Task[Any]] = set()
 
 
-def _audit(caller: str, operation: str, outcome: str, error: str = "") -> None:
+def _audit(
+    caller: str, operation: str, outcome: str, error: str = "", *, resources: str = "/api/cards"
+) -> None:
     try:
         sel().log_api_access(
             caller=caller or "unknown",
             operation=operation,
             outcome=outcome,
             source="dashboard",
-            resources="/api/cards",
+            resources=resources,
             error=error,
         )
     except Exception:  # pragma: no cover - an audit must never change the outcome
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
+
+
+def _card_resources(card: dict[str, Any]) -> str:
+    """The audit resource for a workflow card's rows; every other card keeps ``/api/cards``.
+
+    A workflow card puts runnable code into the library, so its proposal row names
+    the card and its kind, and the owner's decline (the one decision no route
+    records) gets a row of its own. Its save is the definition route's own row.
+    """
+    if card.get("kind") not in catalog.WORKFLOW_KINDS:
+        return "/api/cards"
+    return f"/api/cards/{card.get('id') or ''} {card.get('kind')}"
 
 
 def _refusal(exc: CardError | catalog.CardCatalogError) -> web.Response:
@@ -131,6 +155,8 @@ async def _broadcast(state: Any, card: dict[str, Any]) -> int:
     # conversation learns the new status (and the crew log the outcome).
     await chat_cards.load_conversation_window(state, card)
     chat_cards.record_change_status(state, card)
+    # The slot list's ``needs_full_chat`` reads the store this change just moved.
+    full_chat_waits.push_slot_list(state)
     # A finished import card has no use for the file it was raised from.
     await _release_staged_copy(state, card)
     deliver = getattr(state, "deliver_ws_owners", None)
@@ -143,61 +169,15 @@ async def _broadcast(state: Any, card: dict[str, Any]) -> int:
         return 0
 
 
-def _slot_is_open(
-    state: Any, closed_meta_keys: "frozenset[str] | set[str]" = frozenset()
-) -> Callable[[str], bool]:
-    """The "this card's conversation is still open" predicate for retirement.
-
-    Retirement cancels a proposal nobody can confirm, so it must fire only on a
-    slot the user ACTUALLY closed -- never on one merely absent. Absence is not
-    closure: ``slot_exists`` cannot carry this because it reads false in the
-    window BEFORE the open-tab restore starts (``open_slots_restored`` False and
-    ``restoring_open_slots`` False both -- a tab the restore has not reached
-    yet), and a restore-budget skip is left out of ``unrestored_slot_keys``
-    entirely, so both would be read as closed and cancelled under the user.
-
-    Two gates, in order:
-
-    1. **Until the open-tab restore has run once** (``open_slots_restored`` is
-       not yet True) nothing is proven closed -- the live slot set is not yet
-       authoritative -- so every key reads OPEN and no card retires.
-
-    2. **After the restore** a key retires only on POSITIVE closure evidence:
-       an in-memory close tombstone (:func:`channel_slots.slot_closed_since` --
-       the slot was popped and :func:`note_slot_closed` recorded the instant),
-       or a persisted ``closed`` flag read off the loop by :func:`_settle` and
-       passed in as *closed_meta_keys*. A key with neither -- absent but never
-       recorded closed -- stays OPEN. There is NO fallback to ``get_slot`` or
-       bare ``slot_exists``: absence must never stand in as closure proof.
-    """
-    from kiro_crew.dashboard.channel_slots import slot_closed_since
-
-    def is_open(key: str) -> bool:
-        # Gate 1: the restore has not run, so the live set is not authoritative.
-        if not bool(getattr(state, "open_slots_restored", False)):
-            return True
-        # A reopened live slot wins over a close recorded before its reopening.
-        exists = getattr(state, "slot_exists", None)
-        if callable(exists) and exists(key):
-            return True
-        # Gate 2: open unless there is real evidence this slot was closed.
-        if key in closed_meta_keys:
-            return False
-        try:
-            if slot_closed_since(state, key, 0.0):
-                return False
-        except Exception:
-            logger.debug("close-tombstone read failed for %s", key, exc_info=True)
-        return True
-
-    return is_open
-
-
 async def _settle(request: web.Request) -> None:
     await _settle_app(request.app)
 
 
 async def _settle_app(app: web.Application) -> None:
+    await _settle_state(app["state"])
+
+
+async def _settle_state(state: Any) -> None:
     """Expire / prune, persist, then broadcast what changed. Raises :class:`CardError`.
 
     Persist-before-you-publish, for reads too: when the write fails, every
@@ -207,7 +187,6 @@ async def _settle_app(app: web.Application) -> None:
     follow from the clock and the open conversations, so the next settlement
     whose write succeeds derives them again and announces them then.
     """
-    state = app["state"]
     store = card_store_for(state)
     await store.warm()
     # Retirement cancels a proposal nobody can confirm, so it must fire ONLY on
@@ -230,40 +209,6 @@ async def _settle_app(app: web.Application) -> None:
         raise CardError(exc.status, exc.code, "the change cards could not be saved; try again")
     for card in changed:
         await _broadcast(state, card)
-
-
-async def _closed_on_disk(state: Any, store: CardStore) -> "frozenset[str]":
-    """Slot keys of pending cards whose session persists a ``closed`` flag.
-
-    Positive closure evidence read off the loop, so the synchronous retirement
-    sweep never blocks on disk and never treats a bare absence as closure. Empty
-    until the open-tab restore has run (``open_slots_restored``): before that the
-    live set is not authoritative, so nothing is proven closed and no read is
-    worth doing. Each candidate slot's metadata is read through
-    ``get_metadata_status`` -- never ``get_metadata`` -- so an unreadable or
-    absent record reports NOT-readable and is left OPEN, not retired.
-    """
-    if not bool(getattr(state, "open_slots_restored", False)):
-        return frozenset()
-    log = getattr(state, "conversation_log", None)
-    reader = getattr(log, "get_metadata_status", None)
-    if not callable(reader):
-        return frozenset()
-    from kiro_crew.dashboard.chat_utils import drained_to_thread, slot_transcript_key
-
-    keys = {
-        rec["slot_key"] for rec in store.pending(None) if rec.get("status") == cards.STATUS_PENDING
-    }
-    closed: set[str] = set()
-    for key in keys:
-        try:
-            meta, readable = await drained_to_thread(reader, slot_transcript_key(key))
-        except Exception:
-            logger.debug("persisted-close read failed for %s", key, exc_info=True)
-            continue
-        if readable and meta and meta.get("closed"):
-            closed.add(key)
-    return frozenset(closed)
 
 
 async def _json_body(request: web.Request) -> dict[str, Any]:
@@ -321,6 +266,24 @@ async def _publish_committed(request: web.Request, rec: dict[str, Any]) -> CardE
         return CardError(exc.status, exc.code, _UNRECORDED_MESSAGE)
     await _broadcast(request.app["state"], store.public(rec))
     return None
+
+
+async def _expire_made(state: Any, slot_key: str, kind: str, params: Any) -> None:
+    """Expire, save, then publish the slot's cards waiting on a change already made; best effort."""
+    store = card_store_for(state)
+    try:
+        await store.warm()
+        expired = store.expire_made(slot_key, kind, params)
+    except CardError:
+        return
+    try:
+        await store.flush(strict=True)
+    except CardError:
+        for rec, snap in expired:
+            store.restore(rec, snap)
+        return
+    for rec, _snap in expired:
+        await _broadcast(state, store.public(rec))
 
 
 #: What the card says when its route was cut off (it raised, or the gateway
@@ -424,7 +387,20 @@ async def api_cards_agent_capabilities(request: web.Request) -> web.Response:
             {"error": "member is required", "code": "invalid_member"}, status=400
         )
     try:
-        view = await asyncio.to_thread(cards.member_capabilities_view, request.app, member)
+        view = await bounded_read(
+            lambda name: cards.member_capabilities_view(request.app, name),
+            member,
+            what="Capabilities",
+        )
+    except TimeoutError:
+        return web.json_response(
+            {
+                "error": timed_out_for_model(member),
+                "code": "capabilities_unavailable",
+                "reason": TIMED_OUT,
+            },
+            status=503,
+        )
     except catalog.CardCatalogError as exc:
         return _refusal(exc)
     return web.json_response(view)
@@ -488,7 +464,14 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
     if kind in catalog.SELF_ONLY_KINDS:
         # A crewmate raises its own page offer through its kirocrew-mate tool, so the
         # asked-once record is kept; propose_change never raises it.
-        return _refusal(CardError(403, "self_only", "only the crewmate itself can offer this"))
+        return _refusal(CardError(403, "self_only", "only the Bot itself can offer this"))
+    if kind in catalog.GATEWAY_RESOLVED_KINDS:
+        # The server entry on this card is one the gateway built; a caller-named
+        # entry would be a launch line the agent wrote.
+        _audit(sk, "cards.propose", "denied", "gateway_resolved")
+        return _refusal(
+            CardError(403, "use_request_server", "ask for an MCP server with request_server")
+        )
     params = body.get("params")
     if (
         kind == catalog.KIND_CREWMATE_CAPABILITIES
@@ -510,8 +493,21 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
             CardError(
                 403,
                 "dynamic_capabilities_off",
-                "a crewmate asks for its worker's capabilities with request_capabilities, "
+                "a Bot asks for its worker's capabilities with request_capabilities, "
                 "which offers the user the Preview first; use that instead",
+            )
+        )
+    if kind in catalog.WORKFLOW_KINDS and await asyncio.to_thread(
+        _crewmate_caller, request.app["state"], slot_key, sk
+    ):
+        # The library is the owner's, global to every crewmate; a crewmate (its
+        # chat or its worker) asks the owner's assistant instead.
+        _audit(sk, "cards.propose", "denied", "workflow_crewmate_caller")
+        return _refusal(
+            CardError(
+                403,
+                "owner_assistant_only",
+                "only the main assistant's own dashboard chat can propose a saved workflow",
             )
         )
     return await propose_for_caller(
@@ -522,6 +518,16 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
         params=body.get("params"),
         reason=body.get("reason"),
     )
+
+
+def _crewmate_caller(state: Any, slot_key: str, sk: str) -> bool:
+    """Whether the caller is a crewmate's own thread or one of its workers. Blocking."""
+    from kiro_crew import members
+    from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+
+    if is_crewmate_thread(state.get_slot(slot_key)):
+        return True
+    return members.is_crewmate_worker_session(slot_key) or members.is_crewmate_worker_session(sk)
 
 
 def _crewmate_drives_capabilities_off(state: Any, slot_key: str, sk: str) -> bool:
@@ -560,7 +566,7 @@ def _worker_crewmate(slot: Any) -> str:
             return ""
         return crewmate_name_for(KiroCrewConfig.load(), record) or ""
     except Exception:  # noqa: BLE001 - an unnamed crewmate counts as off
-        logger.debug("worker crewmate unreadable for %s", getattr(slot, "key", ""), exc_info=True)
+        logger.debug("worker Bot unreadable for %s", getattr(slot, "key", ""), exc_info=True)
         return ""
 
 
@@ -588,57 +594,46 @@ async def propose_for_caller(
     the undo, run when the card is then not published, so nothing is claimed for a
     card nobody saw.
     """
+    from kiro_crew.dashboard.handlers.change_cards_propose import propose_in_slot
+
     try:
-        # An app's kind and an app's card key are never a chat caller's: see
-        # propose_app_card.
-        if kind in catalog.APP_ONLY_KINDS or slot_key.startswith(
-            (APP_SLOT_PREFIX, OWNER_SLOT_PREFIX)
-        ):
-            raise CardError(403, "app_only", "only the owner can propose this change")
-        params = catalog.validate_params(kind, params)
-        params = await cards.resolve_params(kind, params)
-        cards.check_param_text(params)
-        reason = cards.clean_reason(reason)
-        state = request.app["state"]
-        preview, before, context = await cards.build(kind, params, state=state, app=request.app)
-        await _settle(request)
-    except (CardError, catalog.CardCatalogError) as exc:
-        return _refusal(exc)
-    undo_claim: Callable[[], Awaitable[None]] | None = None
-    try:
-        if claim is not None:
-            undo_claim = await claim()
-        rec = _store(request).propose(
-            slot_key=slot_key,
-            session_key=sk,
+        body = await propose_in_slot(
+            request.app["state"],
+            slot_key,
+            sk,
             kind=kind,
             params=params,
             reason=reason,
-            preview=preview,
-            before=before,
-            context=context,
+            app=request.app,
+            claim=claim,
         )
     except (CardError, catalog.CardCatalogError) as exc:
-        if undo_claim is not None:
-            await undo_claim()
         return _refusal(exc)
-    store = _store(request)
-    try:
-        await store.flush(strict=True)
-    except CardError as exc:
-        # Never shown, never in the transcript: the proposal did not happen.
-        store.discard(rec["id"])
-        if undo_claim is not None:
-            await undo_claim()
-        return _refusal(CardError(exc.status, exc.code, "the change card could not be saved"))
-    public = store.public(rec)
-    # The card is part of the conversation from here on: its row lands at this
-    # point of the transcript, before the frame that makes it live.
-    await chat_cards.load_conversation_window(request.app["state"], public)
-    chat_cards.record_change_proposed(request.app["state"], public)
-    delivered = await _broadcast(request.app["state"], public)
-    _audit(sk, "cards.propose", "ok")
-    return web.json_response({**public, "delivered_clients": delivered})
+    return web.json_response(body)
+
+
+async def _show_waiting_card_again(
+    state: Any, slot_key: str, kind: str, params: dict[str, Any], exc: CardError
+) -> CardError:
+    """Draw the pending card a repeated proposal names again at the end of the chat.
+
+    The repeat is still refused; its text says where the card now is only once the
+    row was written. A card being applied stays where it is.
+    """
+    store = card_store_for(state)
+    same = store.open_duplicate(slot_key, kind, params)
+    if same is None or same["status"] != cards.STATUS_PENDING:
+        return exc
+    public = store.public(same)
+    await chat_cards.load_conversation_window(state, public)
+    if not chat_cards.record_change_shown_again(state, public):
+        return exc
+    return CardError(
+        409,
+        "duplicate_card",
+        f"the same change is already on card {same['id']}, waiting for the person: "
+        "it is shown again at the end of the chat",
+    )
 
 
 async def api_cards_agent_status(request: web.Request) -> web.Response:
@@ -726,7 +721,7 @@ async def _run_stage_sweep(store: CardStore) -> None:
         await store.warm()  # the store's first load is disk work, off the loop
         await asyncio.to_thread(crewmate_stage.sweep, _live_import_shas(store))
     except Exception:  # pragma: no cover - a sweep must never fail a card read
-        logger.debug("staged crewmate sweep failed", exc_info=True)
+        logger.debug("staged Bot sweep failed", exc_info=True)
 
 
 async def propose_app_card(app: web.Application, app_name: str, params: Any) -> dict[str, Any]:
@@ -849,7 +844,7 @@ async def api_members_import(request: web.Request) -> web.Response:
     except OSError:
         _unhold(held)
         held = ""
-        logger.warning("could not keep the checked crewmate file", exc_info=True)
+        logger.warning("could not keep the checked Bot file", exc_info=True)
         return web.json_response(
             {"error": "the file could not be kept for the card", "code": "stage_failed"},
             status=500,
@@ -1003,7 +998,21 @@ async def api_cards_cancel(request: web.Request) -> web.Response:
         rec = store.get(request.match_info["card_id"])
         revert = store.snapshot(rec)
         store.cancel(rec, body.get("revision"))
-        return web.json_response(await _publish(request, rec, revert))
+        published = await _publish(request, rec, revert)
+        from kiro_crew.dashboard import mate_user_actions
+
+        # The user's Decline: saved, so the crewmate thread that raised it is told.
+        mate_user_actions.note_card(
+            request.app["state"], rec, mate_user_actions.CARD_DECLINED, own_wake=False
+        )
+        if rec.get("kind") in catalog.WORKFLOW_KINDS:
+            _audit(
+                str(request.get("user") or "owner"),
+                "cards.decline",
+                "rejected",
+                resources=_card_resources(rec),
+            )
+        return web.json_response(published)
     except CardError as exc:
         return _refusal(exc)
 
@@ -1043,7 +1052,23 @@ def route_key(request: web.Request) -> tuple[str, str] | None:
     if not isinstance(template, str):
         return None
     key = (request.method.upper(), template)
-    return key if key in catalog.HOOKED_ROUTES else None
+    if key not in catalog.HOOKED_ROUTES:
+        return None
+    from kiro_crew.agent_url_path import B64_ROUTE_ALIASES
+
+    # A base64url crew route is the same route as its path-form twin: one
+    # template for the card step, its memory line and its undo guard.
+    return (key[0], B64_ROUTE_ALIASES.get(template, template))
+
+
+def route_match_info(request: web.Request) -> dict[str, str]:
+    """The matched path parameters, with a base64url crew name decoded into ``name``."""
+    info = dict(request.match_info)
+    if "name_b64" in info:
+        from kiro_crew.agent_url_path import decode_agent_name
+
+        info["name"] = decode_agent_name(info.pop("name_b64")) or ""
+    return info
 
 
 async def _read_body(request: web.Request) -> tuple[Any, bool]:
@@ -1202,6 +1227,13 @@ def _record_memory(
         # history line.
         if memory_writes_off_key(KiroCrewConfig.load().memory) is not None:
             return
+        from kiro_crew.memory_provider import resolver
+
+        # A provider that replaces Crew's memory gets no history line: Crew's own
+        # memory stays as it was, and the line is not a kind a provider takes.
+        if not resolver.builtin_writes_allowed(DEFAULT_MEMORY_STORE):
+            resolver.note_skip("change-card history line", DEFAULT_MEMORY_STORE)
+            return
         ContextBuilder.get_memory_for(memory_store=DEFAULT_MEMORY_STORE).append_history(entry)
 
     async def _run() -> None:
@@ -1303,6 +1335,15 @@ def _arm_card_undo_cron_guard(
 
         # Only an admitted import card step may write (or take back) carried files.
         request[REQ_CARD_IMPORT_FILES] = rec["id"]
+    if kind == catalog.KIND_CREWMATE_IMPORT and str(plan_step.get("path", "")).endswith(
+        "/dashboard/template"
+    ):
+        from kiro_crew.dashboard.handlers.member_import_dashboard import (
+            REQ_CARD_IMPORT_DASHBOARD,
+        )
+
+        # Only an admitted import card step may set the new Bot's dashboard.
+        request[REQ_CARD_IMPORT_DASHBOARD] = True
     if kind == catalog.KIND_FOLDER_STEERING:
         replaced = (rec.get("params") if op == catalog.OP_UNDO else rec.get("before")) or {}
         request[REQ_CARD_FOLDER_STEERING_EXPECT] = catalog.string_items(
@@ -1336,7 +1377,8 @@ def _arm_card_undo_cron_guard(
     path = str(plan_step.get("path", ""))
     after = rec.get("after") or {}
     method = str(plan_step.get("method", "")).upper()
-    if method == "PUT" and path.startswith("/api/agents/") and kind == catalog.KIND_CREWMATE_UPDATE:
+    crew_put = path == "/api/agents" or path.startswith("/api/agents/")
+    if method == "PUT" and crew_put and kind == catalog.KIND_CREWMATE_UPDATE:
         from kiro_crew.dashboard.handlers.undo_identity_guard import (
             REQ_CARD_UNDO_CREWMATE_EXPECT,
         )
@@ -1409,12 +1451,61 @@ async def change_card_middleware(
         body, ok = await _read_body(request)
         if not ok:
             return await handler(request)
-        before = await _before_value(route, body, dict(request.match_info))
+        before = await _before_value(route, body, route_match_info(request))
         resp = await handler(request)
         if 200 <= resp.status < 300:
-            _record_memory(route, dict(request.match_info), body, before, "via settings page")
+            _record_memory(route, route_match_info(request), body, before, "via settings page")
         return resp
-    return await _run_card_step(request, handler, route, card_id)
+    resp_status = 0
+    try:
+        resp = await _run_card_step(request, handler, route, card_id)
+        resp_status = resp.status
+        return resp
+    finally:
+        _note_card_step(request, card_id, resp_status)
+
+
+#: Request attribute: the card record as it was before this step was admitted.
+_REQ_CARD_BEFORE = "card_step_before"
+#: Request attribute: this step's route was called (a refusal before it changed nothing).
+_REQ_CARD_STEP_RAN = "card_step_ran"
+
+
+def is_admitted_card_step(request: web.Request) -> bool:
+    """Whether *request* is a card step the owner confirmed and the plan matched."""
+    return request.get(_REQ_CARD_STEP_RAN) is True
+
+
+def _note_card_step(request: web.Request, card_id: str, resp_status: int) -> None:
+    """Tell the crewmate thread that raised the card what this step settled. Never raises.
+
+    Read from the record as saved: a transition whose save failed was put back, so
+    it settles nothing (:func:`mate_user_actions.step_outcome`).
+    """
+    before = request.get(_REQ_CARD_BEFORE)
+    if not isinstance(before, dict):
+        return
+    try:
+        from kiro_crew.dashboard import mate_user_actions
+
+        state = request.app["state"]
+        rec = card_store_for(state).get(card_id)
+        op = (request.headers.get(HEADER_CARD_OP) or "").strip().lower()
+        outcome = mate_user_actions.step_outcome(
+            before,
+            rec,
+            op,
+            refused=request.get(_REQ_CARD_STEP_RAN) is True
+            and (resp_status == 0 or resp_status >= 400),
+        )
+        mate_user_actions.note_card(
+            state,
+            rec,
+            outcome,
+            own_wake=request.get(mate_user_actions.REQ_CARD_OWN_WAKE) is True,
+        )
+    except Exception:
+        logger.debug("card %s answer note skipped", card_id, exc_info=True)
 
 
 async def _run_card_step(
@@ -1438,6 +1529,7 @@ async def _run_card_step(
         # The record as it was before this step was admitted: what disk holds
         # until the admission is saved, and what an unsaved verdict reverts to.
         revert = store.snapshot(rec)
+        request[_REQ_CARD_BEFORE] = revert
         admitted = store.begin_step(
             rec,
             revision=request.headers.get(HEADER_CARD_REVISION),
@@ -1469,10 +1561,24 @@ async def _run_card_step(
         return _deny(409, "plan_mismatch", f"this request does not match the card ({mismatch})")
     try:
         if index == 0:
-            if op == catalog.OP_APPLY:
+            try:
                 current = await cards.read_state(
-                    rec["kind"], rec["params"], [], state=state, app=request.app
+                    rec["kind"],
+                    rec["params"],
+                    [] if op == catalog.OP_APPLY else rec["evidence"],
+                    state=state,
+                    app=request.app,
                 )
+            except catalog.CardCatalogError as exc:
+                # A reader that refuses the card now (an edit the editor refuses,
+                # another store, a record that is gone) answers its coded refusal
+                # before any write.
+                store.abort_step(rec)
+                unsaved = await _published_or_refusal(request, rec, revert)
+                if unsaved is not None:
+                    return unsaved
+                return _refusal(exc)
+            if op == catalog.OP_APPLY:
                 if cards.canonical(cards.comparable_state(rec["kind"], current)) != cards.canonical(
                     cards.comparable_state(rec["kind"], rec["before"])
                 ):
@@ -1486,9 +1592,6 @@ async def _run_card_step(
                         "this changed since the card was shown; preview it again",
                     )
             else:
-                current = await cards.read_state(
-                    rec["kind"], rec["params"], rec["evidence"], state=state, app=request.app
-                )
                 if cards.undo_snapshot_changed(rec["kind"], current, rec.get("after")):
                     store.abort_step(rec)
                     rec["error"] = {
@@ -1519,7 +1622,7 @@ async def _run_card_step(
                 "changed_since_apply",
                 "this changed after the card was applied; undo refused",
             )
-        before = await _before_value(route, body, dict(request.match_info))
+        before = await _before_value(route, body, route_match_info(request))
         if mutates:
             # Persist-before-you-publish: the admission is on disk before the
             # route writes anything, so a gateway that stops mid-step reloads
@@ -1536,6 +1639,7 @@ async def _run_card_step(
                     )
                 )
         handler_started = True
+        request[_REQ_CARD_STEP_RAN] = True
         _arm_card_undo_cron_guard(request, rec, op, plan_step)
         resp = await handler(request)
     except web.HTTPException as exc:
@@ -1602,7 +1706,7 @@ async def _run_card_step(
     if route in catalog.MEMORY_ROUTES and not partial_unnamed:
         _record_memory(
             route,
-            dict(request.match_info),
+            route_match_info(request),
             memory_body,
             before,
             "via change card" if op == catalog.OP_APPLY else "via change card undo",
@@ -1643,10 +1747,13 @@ async def _run_card_step(
         if unrecorded is not None:
             _audit(str(request.get("user") or "owner"), "cards.apply", "error", unrecorded.code)
             return _refusal(unrecorded)
-        return resp
-    # A poll: its verdict (an approval finishing the card, among others) is on
-    # disk before any tab hears of it, or the poll is answered 503 and re-run.
-    return await _published_or_refusal(request, rec, revert) or resp
+    elif refused := await _published_or_refusal(request, rec, revert):
+        # A poll: its verdict (an approval finishing the card, among others) is on
+        # disk before any tab hears of it, or the poll is answered 503 and re-run.
+        return refused
+    if op == catalog.OP_APPLY and rec["status"] == cards.STATUS_APPLIED:
+        await _expire_made(request.app["state"], rec["slot_key"], rec["kind"], rec["params"])
+    return resp
 
 
 async def _published_or_refusal(
@@ -1749,29 +1856,47 @@ async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool)
     ):
         # A card press starts no turn: tell the crewmate, so the work that waited
         # on the capability moves to a worker that has it.
-        from kiro_crew.dashboard import goal_setup
+        from kiro_crew.dashboard import goal_setup, mate_user_actions
 
-        goal_setup.schedule_capabilities_nudge(
+        if goal_setup.schedule_capabilities_nudge(
             request.app.get("state"),
             rec["slot_key"],
             str(rec.get("title") or ""),
             card_member=str(params.get("member") or ""),
-        )
+        ):
+            request[mate_user_actions.REQ_CARD_OWN_WAKE] = True
     from kiro_crew import mate_tool_access
 
     if rec["kind"] == catalog.KIND_CREWMATE_UPDATE and mate_tool_access.is_tool_access_card(params):
         # The user turned the crewmate's preview on (Turn on): the request that
         # raised this card becomes its own capabilities card, and the conductor
         # is reloaded onto the request tools and told.
-        from kiro_crew.dashboard import goal_setup
+        from kiro_crew.dashboard import goal_setup, mate_user_actions
 
-        goal_setup.schedule_tool_access_nudge(
+        if goal_setup.schedule_tool_access_nudge(
             request.app.get("state"),
             rec["slot_key"],
             app=request.app,
             session_key=str(rec.get("session_key") or ""),
             card_member=str(params.get("name") or ""),
-        )
+        ):
+            request[mate_user_actions.REQ_CARD_OWN_WAKE] = True
+
+
+async def warm_after_start(state: Any) -> None:
+    """Load the persisted cards once at start, then show any still open on the slot list.
+
+    The slot list's ``needs_full_chat`` reads the store without loading it, so a
+    card left open across a restart would read as absent until a route warmed it.
+    """
+    store = card_store_for(state)
+    try:
+        await store.warm()
+    except Exception:
+        logger.debug("change cards: start-up warm failed; the first route retries", exc_info=True)
+        return
+    if store.slots_with_open_cards():
+        full_chat_waits.push_slot_list(state)
 
 
 def register_change_card_routes(app: web.Application) -> None:
@@ -1782,6 +1907,9 @@ def register_change_card_routes(app: web.Application) -> None:
     app.router.add_get("/api/cards/agent/diagnose", api_cards_agent_diagnose)
     app.router.add_post("/api/cards/agent/propose", api_cards_agent_propose)
     app.router.add_get("/api/cards/agent/status", api_cards_agent_status)
+    from kiro_crew.dashboard.handlers.template_server_request import api_cards_agent_request_server
+
+    app.router.add_post("/api/cards/agent/request-server", api_cards_agent_request_server)
     app.router.add_get("/api/cards/pending", api_cards_pending)
     app.router.add_post("/api/cards/{card_id}/preview", api_cards_preview)
     app.router.add_post("/api/cards/{card_id}/cancel", api_cards_cancel)

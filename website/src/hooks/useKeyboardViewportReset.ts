@@ -6,6 +6,14 @@ import { useEffect } from 'react'
  *  shortcut bar plus any docked keyboard. */
 const KEYBOARD_THRESHOLD_PX = 120
 
+/** With a hardware keyboard, iPadOS shows ONLY its shortcut bar (well under
+ *  KEYBOARD_THRESHOLD_PX) while a text field has focus, and still pans the
+ *  page to keep the caret above it. A text line low enough to sit behind the
+ *  bar (the one-row crewmate composer) is panned on every keystroke; undoing
+ *  that pan each time would make the page jump up and down while typing. So while a
+ *  text field has focus, any reduction this large counts as a keyboard. */
+const FOCUSED_BAR_THRESHOLD_PX = 24
+
 /** iOS animates the keyboard away; the scroll offset is only final after it. */
 const SETTLE_DELAYS_MS = [0, 120, 350, 700]
 
@@ -56,8 +64,8 @@ export function useKeyboardViewportReset(): void {
       if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
       return el instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(el.type)
     }
-    let restWidth = layoutWidth()
-    let restHeight = vv?.height ?? 0
+    let restWidth = 0
+    let restHeight = 0
     let restartedWhileTyping = false
     const keyboardOpen = () => {
       if (!vv) return false
@@ -70,7 +78,9 @@ export function useKeyboardViewportReset(): void {
       restHeight = Math.max(restHeight, vv.height)
       if (restartedWhileTyping && !textFieldFocused()) restartedWhileTyping = false
       if (restartedWhileTyping) return true
-      return Math.max(window.innerHeight, restHeight) - vv.height > KEYBOARD_THRESHOLD_PX
+      const reduced = Math.max(window.innerHeight, restHeight) - vv.height
+      if (reduced > KEYBOARD_THRESHOLD_PX) return true
+      return textFieldFocused() && reduced > FOCUSED_BAR_THRESHOLD_PX
     }
 
     const reset = () => {
@@ -92,7 +102,14 @@ export function useKeyboardViewportReset(): void {
       }
     }
 
-    let wasOpen = keyboardOpen()
+    // The resting record is taken in the next frame: reading the layout width
+    // here forces a layout of the page inside the commit that mounts the shell.
+    let wasOpen = false
+    const firstRead = requestAnimationFrame(() => {
+      restWidth = layoutWidth()
+      restHeight = vv?.height ?? 0
+      wasOpen = keyboardOpen()
+    })
     const onViewportChange = () => {
       const open = keyboardOpen()
       // Only act on the open -> closed transition, or on any viewport movement
@@ -122,6 +139,7 @@ export function useKeyboardViewportReset(): void {
     // once the keyboard is gone is the stale pan: undo it.
     window.addEventListener('scroll', onWindowScroll, { passive: true })
     return () => {
+      cancelAnimationFrame(firstRead)
       vv?.removeEventListener('resize', onViewportChange)
       vv?.removeEventListener('scroll', onViewportChange)
       document.removeEventListener('focusout', onFocusOut)

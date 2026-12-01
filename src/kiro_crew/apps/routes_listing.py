@@ -15,11 +15,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.backend import list_app_processes
+from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
+from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
 from kiro_crew.apps.hooks_integration import get_all_hook_health
 from kiro_crew.apps.manager import (
     _credential_free_source_metadata,
@@ -36,6 +40,14 @@ from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
+
+
+def _read_config_bytes(path: Path) -> bytes:
+    """The config file's bytes, ``b""`` when it is missing."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
 
 
 def _stamp_installed_trust_repository(app: dict[str, Any]) -> dict[str, Any]:
@@ -105,10 +117,29 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
 
 async def handle_list_apps(request: web.Request) -> web.Response:
     """GET /api/apps — list all installed apps."""
+    from kiro_crew.dashboard.origin import is_ssm_request
+    from kiro_crew.shared_crew.teammate_access import is_ssm_guest_request
+
+    # An app frame loads without cookies and its web origin is served only to a
+    # direct local request, so no app's own pages run over the Session Manager
+    # listener. An SSM invite guest still manages apps as the owner does
+    # (create, install, update, enable), so they get the list; any other SSM
+    # request gets the empty list that hides every app action.
+    if is_ssm_request(request) and not is_ssm_guest_request(request):
+        return web.json_response([])
     # list_apps() walks the apps dir and reads two files per installed app, and
     # this endpoint re-runs it on every dashboard refresh — so the walk goes off
     # the loop (its cost scales with installed app count).
     apps = await asyncio.to_thread(_listed_apps_with_trust)
+    # Each app's `ui.startup` state, recomputed on every read (apps.startup_modules).
+    from kiro_crew.apps.startup_modules import stamp_startup
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    try:
+        owner = is_owner_dashboard_request(request)
+    except KeyError:  # an application with no dashboard state has no owner to match
+        owner = False
+    await asyncio.to_thread(stamp_startup, apps, owner=owner)
     # Enrich with backend process status
     procs = {p["app_name"]: p for p in list_app_processes()}
     # ...and with in-process hook wiring health, which has no process to inspect:
@@ -121,8 +152,58 @@ async def handle_list_apps(request: web.Request) -> web.Response:
     # than a second flat name to maintain. The envelope also keeps the subsystem
     # explicit: this is hook-wiring health, not the subprocess backend_status.
     hook_health = get_all_hook_health()
+    # Derived from the restart supervisor's existing attempt counter + the tracked
+    # process state — no second copy of state is kept. This is the one fact that
+    # lets the app page's backend-unavailable banner say "repeatedly failing to
+    # restart" with the disable/re-enable hint instead of the generic "unavailable".
+    #
+    # The boundary is subtle because `_restart_attempts` is bumped to
+    # `previous_attempts + 1` just BEFORE each spawn (`_restart_exited_backend`),
+    # while `steady_state` is `previous_attempts >= ceiling`:
+    #   - attempts > ceiling: the fast ramp is unambiguously spent — at least
+    #     `ceiling` restarts have failed and the loop is on its slow cadence.
+    #     The record may be absent in the brief spawn window; still exhausted.
+    #   - attempts == ceiling AND the backend has EXITED: the ceiling-th attempt
+    #     already failed and the loop is inside its first slow wait (the record is
+    #     kept, exited, through `shutdown_event.wait`). Exhausted — this is the
+    #     300s window the banner must cover.
+    #   - attempts == ceiling AND the backend is LIVE/in-flight: the ceiling-th
+    #     replacement is still running, only `ceiling - 1` have failed. NOT
+    #     exhausted — the count would not have been measured yet.
+    # The counter is cleared on stop, sustained recovery, and a policy denial that
+    # ends supervision, so the state clears exactly when retrying does.
+    #
+    # Imported inside the handler rather than at module scope: the counter, its lock
+    # and the ceiling live in the backend module, and binding them here as this
+    # module's own names would make the ``kiro_crew.apps.routes`` facade forward
+    # names it does not own.
+    from kiro_crew.apps import backend as _backend
+
+    ceiling = _backend._RESTART_ON_EXIT_FAST_ATTEMPTS
+    with _backend._lock:
+        attempts_by_app = dict(_backend._restart_attempts)
+
+    def _is_exhausted(name: str, proc_row: dict[str, Any] | None) -> bool:
+        attempts = attempts_by_app.get(name, 0)
+        if attempts > ceiling:
+            return True
+        if attempts == ceiling:
+            # Only once the ceiling-th replacement has exited (the slow-wait
+            # window). A still-running record means it is the in-flight attempt.
+            return proc_row is not None and not proc_row["running"]
+        return False
+
+    # A built-in app skipped at boot is listed as unavailable, with the reason, so
+    # the App Store does not present it as a working app.
+    skipped = _unavailable_builtins(request.app)
     for app in apps:
+        _mark_unavailable(app, skipped)
         proc = procs.get(app["name"])
+        # Only an app the operator still has enabled is being retried: disabling a
+        # crash-looping app persists enabled=False and ends supervision without
+        # clearing the attempt counter, so gating on the persisted flag keeps the
+        # "will keep retrying" banner off an app whose retry loop has stopped.
+        exhausted = bool(app.get("enabled")) and _is_exhausted(app["name"], proc)
         if proc:
             app["backend_status"] = {
                 # Both flags come from the tracking record rather than being asserted
@@ -132,6 +213,18 @@ async def handle_list_apps(request: web.Request) -> web.Response:
                 "port": proc["port"],
                 "healthy": proc["healthy"],
                 "pid": proc["pid"],
+            }
+            if exhausted:
+                app["backend_status"]["restart_exhausted"] = {
+                    "attempts": ceiling,
+                }
+        elif exhausted:
+            # Only in the brief spawn window after the dead record is popped and
+            # before its replacement publishes is `proc` absent while the supervisor
+            # is still retrying; report the failure on its own so the banner is not
+            # generic.
+            app["backend_status"] = {
+                "restart_exhausted": {"attempts": ceiling},
             }
         health = hook_health.get(app["name"])
         if health:
@@ -342,6 +435,11 @@ async def handle_publish_providers(request: web.Request) -> web.Response:
     return web.json_response({"providers": providers})
 
 
+#: The ``code`` of a ``GET /api/apps/{name}`` 404 for a name with no record whose
+#: wheel copy is released (``builtin_adoption.builtin_released``).
+APP_RELEASED_CODE = "app_released"
+
+
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
@@ -352,8 +450,20 @@ async def handle_get_app(request: web.Request) -> web.Response:
         # matches in registration order). Redirect to the canonical endpoint.
         if name == "deploy-web":
             raise web.HTTPTemporaryRedirect(location="/api/deploy/list")
+        # Imported here, not at module level, so the ``routes`` facade does not
+        # serve the helper as one of its own names.
+        from kiro_crew.apps.manager import _wheel_copy_released
+
+        if await asyncio.to_thread(_wheel_copy_released, name):
+            # A former built-in uninstalled after adoption: the wheel copy serves
+            # nothing, so its legacy dashboard route shows the not-installed state
+            # rather than a compiled page with no backend behind it.
+            return web.json_response(
+                {"error": f"app {name!r} not installed", "code": APP_RELEASED_CODE}, status=404
+            )
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
-    return web.json_response(await asyncio.to_thread(_installed_app_detail, name, info))
+    detail = await asyncio.to_thread(_installed_app_detail, name, info)
+    return web.json_response(_mark_unavailable(detail, _unavailable_builtins(request.app)))
 
 
 async def handle_get_manifest(request: web.Request) -> web.Response:
@@ -376,6 +486,8 @@ async def handle_app_config(request: web.Request) -> web.Response:
     PUT replaces the config with the request body. A dashboard subject must be
     the owner to PUT; an app token reaches this handler only inside the scope
     ``token_auth`` already granted it (its own app, or a manifest grant).
+    A GET carries the file's ``ETag``; a PUT with ``If-Match`` writes only while the
+    file still has that tag, else 412 ``config_changed``.
     """
     name = request.match_info["name"]
     info = await asyncio.to_thread(get_app, name)
@@ -387,24 +499,36 @@ async def handle_app_config(request: web.Request) -> web.Response:
 
     from kiro_crew.apps.manager import app_data_dir
     from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.dashboard.conditional_get import strong_content_etag
 
     data_dir = app_data_dir(name)
     config_path = data_dir / "config.json"
+    # Every write below holds the app's own lock file, which an app backend holds across
+    # its own config read-modify-write; it runs off the event loop, so the acquire waits.
+    lock_path = data_dir / "config.json.lock"
 
     if request.method == "GET":
         if not await asyncio.to_thread(config_path.is_file):
             # Missing config (e.g. data dir wiped by an app update) — seed an
             # empty config so the app gets a valid response instead of hanging
             # on a perpetual "loading" state. The app repopulates it on first use.
+            # The read below then answers from the bytes on disk, so the body and its
+            # tag stay one snapshot even when a PUT lands before the seed.
+            def _seed() -> None:
+                with platform_compat.open_lock_file(lock_path) as fd:
+                    with platform_compat.file_lock(fd, exclusive=True):
+                        if not config_path.exists():
+                            atomic_write(config_path, "{}\n")
+
             try:
-                await asyncio.to_thread(atomic_write, config_path, "{}\n")
+                await asyncio.to_thread(_seed)
             except OSError:
-                pass
-            return web.json_response({})
+                return web.json_response({}, headers={"ETag": strong_content_etag(b"")})
         try:
-            text = await asyncio.to_thread(config_path.read_text, encoding="utf-8")
-            return web.json_response(json.loads(text))
-        except (json.JSONDecodeError, OSError) as exc:
+            raw = await asyncio.to_thread(config_path.read_bytes)
+            headers = {"ETag": strong_content_etag(raw)}
+            return web.json_response(json.loads(raw.decode("utf-8")), headers=headers)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
             return web.json_response({"error": f"failed to read config: {exc}"}, status=500)
 
     # PUT — write config.
@@ -421,16 +545,39 @@ async def handle_app_config(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
 
     if not isinstance(body, dict):
-        return web.json_response({"error": "config must be a JSON object"}, status=400)
+        return web.json_response(
+            {"error": "config must be a JSON object", "code": "body_not_object"}, status=400
+        )
+
+    if_match = request.headers.get("If-Match")
+    content = json.dumps(body, indent=2) + "\n"
+
+    def _write() -> bool:
+        with platform_compat.open_lock_file(lock_path) as fd:
+            with platform_compat.file_lock(fd, exclusive=True):
+                if (
+                    if_match is not None
+                    and strong_content_etag(_read_config_bytes(config_path)) != if_match
+                ):
+                    return False
+                atomic_write(config_path, content)
+                return True
 
     try:
-        content = json.dumps(body, indent=2) + "\n"
-        await asyncio.to_thread(atomic_write, config_path, content)
+        written = await asyncio.to_thread(_write)
     except OSError as exc:
         return web.json_response({"error": f"failed to write config: {exc}"}, status=500)
+    if not written:
+        return web.json_response(
+            {
+                "error": "the app's config changed since it was read; nothing was written",
+                "code": "config_changed",
+            },
+            status=412,
+        )
 
     sel().log_api_access(
         caller="dashboard",

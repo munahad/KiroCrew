@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 272 | 42 | 167 | 13 | 27 | 23 |
+| **All features** | 261 | 42 | 159 | 12 | 25 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -36,15 +36,14 @@ under `scenarios/` says how the lane checks it.
 | Search everywhere & command palette (`search`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Crew Members (`members`) | 4 | 0 | 4 | 0 | 0 | 0 |
 | Customize (crews, templates, skills, prompts, steering, hooks, workflows) (`capabilities`) | 14 | 2 | 12 | 0 | 0 | 0 |
-| Connections (MCP servers & services) (`connections`) | 2 | 1 | 0 | 0 | 1 | 0 |
+| Connections (MCP servers & services) (`connections`) | 3 | 1 | 1 | 0 | 1 | 0 |
 | Memory, lessons & usage (`memory`) | 6 | 1 | 4 | 0 | 1 | 0 |
 | Knowledge library (`knowledge`) | 7 | 1 | 5 | 0 | 0 | 1 |
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 26 | 3 | 12 | 2 | 7 | 2 |
+| Apps & App Store (`apps`) | 16 | 3 | 6 | 1 | 5 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
-| Worlds (3D scenes) (`worlds`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
@@ -57,13 +56,13 @@ under `scenarios/` says how the lane checks it.
 | Remote crews & cloud launch (`remote-instances`) | 4 | 0 | 1 | 0 | 1 | 2 |
 | Popouts & embeds (`popout`) | 6 | 0 | 4 | 2 | 0 | 0 |
 | Authentication & sign-in (`auth`) | 3 | 2 | 0 | 0 | 0 | 1 |
-| Onboarding (`onboarding`) | 4 | 0 | 4 | 0 | 0 | 0 |
+| Onboarding (`onboarding`) | 4 | 0 | 3 | 0 | 0 | 1 |
 | Settings (`settings`) | 49 | 12 | 29 | 4 | 0 | 4 |
 | Themes (`themes`) | 3 | 0 | 2 | 0 | 1 | 0 |
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
-| Developer tools (`developer`) | 12 | 0 | 12 | 0 | 0 | 0 |
+| Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 154 · P3 60. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -75,7 +74,7 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P1 | `chat-turn-stats-footer` | As a user, I want each finished reply to show how long it took, so that I can gauge responsiveness. | `/chat` | minimal | smoke | 3 |
 | P2 | `chat-collapse-message-input` | As a reader, I want to put the composer away and restore it from a labelled bar showing my draft's first line, so that a long reply gets the whole pane. | `/chat` | sessions-a-few | nightly | 4 |
 | P2 | `chat-deep-link-slug` | As a returning user, I want a bookmarked /chat/<key> URL to open that session, so that I can resume work directly. | `/chat` | sessions-a-few | nightly | 3 |
-| P2 | `chat-incognito-badge-and-history-exclusion` | As a privacy-conscious user, I want incognito/temporary sessions labelled and kept out of history and memory surfaces, so that private chats leave no trace. | `/chat` | incognito-mix | nightly | 5 |
+| P2 | `chat-incognito-badge-and-history-exclusion` | As a privacy-conscious user, I want incognito/temporary sessions labelled and kept out of memory, while History still lists them, so that a private chat teaches the product nothing and I can still reopen it. | `/chat` | incognito-mix | nightly | 5 |
 | P2 | `chat-knowledge-picker-attach` | As a user, I want to pick knowledge items to include in a turn, so that the agent answers from my documents. | `/chat` | memory-populated | nightly | 4 |
 | P2 | `chat-long-history-pagination` | As a user with long sessions, I want earlier messages to load on demand, so that big transcripts stay responsive. | `/chat` | sessions-long-history | nightly | 4 |
 | P2 | `chat-mcp-tools-panel` | As a user, I want to see which MCP tools the session can call, so that I understand the agent's capabilities. | `/chat` | connections-two | nightly | 3 |
@@ -189,7 +188,8 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P1 | `capabilities-connections` | As an operator, I want to install, enable and scope MCP servers, so that agents get exactly the tools they need. | `/capabilities` | connections-two | smoke | 3 |
+| P1 | `capabilities-connections` | As an operator, I want to install, enable and scope MCP servers, so that agents get exactly the tools they need. | `/mcp` | connections-two | smoke | 3 |
+| P2 | `connections-mcp-management` | As a user, I want to see each MCP server's state, opt servers in to stubbing and read the sharing assessment, so that I can manage MCP connections and diagnose tool outages. | `/mcp` | connections-two | nightly | 3 |
 
 ## Memory, lessons & usage (`memory`)
 
@@ -241,15 +241,9 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 |---|---|---|---|---|---|---|
 | P0 | `apps-discover` | As a user, I want to browse the App Store storefront, open an app's detail page and enable it, so that the app appears in my sidebar and I can extend the dashboard. | `/apps` | apps-installed | smoke | 4 |
 | P1 | `app-command-bar-launch` | As a keyboard user, I want to press Cmd/Ctrl+K, type a command, and jump to an app or setting, so that I navigate without leaving the keyboard. | `/chat` | rich | smoke | 3 |
-| P1 | `apps-library` | As a user, I want installed apps as launchpad tiles with rail pinning and a 'Show N disabled' toggle, so that I can launch and organise apps. | `/apps/library` | apps-installed | smoke | 3 |
+| P1 | `apps-library` | As a user, I want installed apps as launchpad tiles with rail pinning and disabled apps in their own section below, so that I can launch and organise apps. | `/apps/library` | apps-installed | smoke | 3 |
 | P2 | `app-auto-research-campaign` | As a researcher, I want to enter a broad question, expand it into sub-questions, and start a campaign, so that agents investigate while I am away and stream findings back. | `/auto-research` | apps-installed | nightly | 6 |
-| P2 | `app-design-critique-screenshot` | As a designer, I want to drop in a screenshot and receive heuristic-backed findings, so that I get a critique before asking a colleague. | `/design-critique` | apps-installed | nightly | 5 |
-| P2 | `app-design-tweak-annotate` | As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits. | `/design-tweak` | rich | nightly | 7 |
 | P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
-| P2 | `app-md-notebook-attach-edit` | As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent. | `/md-notebook` | rich | nightly | 6 |
-| P2 | `app-personal-shopper-start-advice` | As a shopper, I want to save my preferences and start a conversation with the advisor agent, so that I get store research without it ever buying anything. | `/personal-shopper` | rich | nightly | 4 |
-| P2 | `app-project-scaffolder-create-folders` | As a developer with a monorepo, I want to scan a project directory and tick sub-projects, so that matching sidebar folders are created without duplicates. | `/project-scaffolder` | rich | nightly | 5 |
-| P2 | `app-spec-builder-requirements` | As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan. | `/spec-builder` | rich | nightly | 7 |
 | P2 | `app-workflows-validate-run` | As an orchestrator, I want to validate a dynamic-workflow script and run it, so that I watch phases and agent events stream without arbitrary Python executing. | `/workflows` | apps-installed | nightly | 5 |
 | P2 | `apps-detail` | As a user, I want one app's manifest, config, permissions and uninstall in one page, so that I can audit and manage it. | `/apps/library` | apps-installed | nightly | 3 |
 | P2 | `apps-installed-app-page` | As a user, I want an app's own UI served inside the dashboard and builtin apps to claim their own top-level routes, so that I use them without leaving. | `/apps` | apps-installed | nightly | 2 |
@@ -260,12 +254,6 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
 | P1 | `taskrunner-projects` | As a user, I want autonomous multi-step runs from a spec -- compose, refine, plan, run, then follow one run's steps, gates and approvals -- so that large tasks proceed without babysitting. | `/projects` | rich | smoke | 5 |
-
-## Worlds (3D scenes) (`worlds`)
-
-| Priority | Id | User story | Start URL | Seed | Runnable | Steps |
-|---|---|---|---|---|---|---|
-| P2 | `app-agent-worlds-scene` | As a user running several agents, I want an ambient 3D scene of my crew with switchable themes, so that I can see at a glance how busy Kiro Crew is. | `/worlds` | apps-installed | nightly | 3 |
 
 ## Dev Fleet (`dev-fleet`)
 
@@ -347,7 +335,7 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P0 | `kas-auth-sign-in-card-signed-out` | As an operator, I want to see whether Kiro Crew holds a Kiro identity and how to sign in, so that I can fix a session that cannot start. | `/settings/agent` | minimal | smoke | 2 |
+| P0 | `kas-auth-sign-in-card-signed-out` | As an operator, I want to see whether Kiro Crew holds a Kiro identity and how to sign in, so that I can fix a session that cannot start. | `/settings/kiro-account` | minimal | smoke | 2 |
 | P1 | `dashboard-token-login-gate` | As an operator, I want the dashboard to refuse unauthenticated visitors and accept my one-time token link, so that only I can drive the gateway. | `/` | minimal | smoke | 3 |
 
 ## Onboarding (`onboarding`)
@@ -355,9 +343,8 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
 | P2 | `onboarding-changelog-modal-after-update` | As a user, I want to see what's new after an update, so that I learn about new features. | `/chat` | minimal | nightly | 3 |
-| P2 | `onboarding-first-run-wizard` | As a first-time user, I want a guided setup covering import review, privacy, and customization, so that the dashboard is set up and I understand the product before my first chat. | `/` | onboarding-fresh | nightly | 6 |
+| P2 | `onboarding-first-run-wizard` | As a first-time user, I want a guided setup covering import review and customization, so that the dashboard is set up and I understand the product before my first chat. | `/` | onboarding-fresh | nightly | 6 |
 | P2 | `standalone-mobile-connect` | As a user, I want to pair my phone to this gateway via governed methods and a QR code, so that I can chat on the go. | `/chat` | minimal | nightly | 3 |
-| P2 | `standalone-startup-feature-video` | As a returning user, I want one short clip introducing a new feature on the first launch after it ships, so that I discover what changed. | `/chat` | minimal | nightly | 2 |
 
 ## Settings (`settings`)
 
@@ -380,7 +367,7 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P2 | `settings-about-report-a-problem` | As a user, I want to click Report a Problem in Settings > About, so that I can file an issue with diagnostics attached. | `/settings/about` | minimal | nightly | 3 |
 | P2 | `settings-about-update-channel-and-notifications` | As a user, I want to choose stable or insider Update channel and set Update the gateway automatically, which installs updates and restarts where this install can and only notifies where it cannot, so that I control how I receive updates. | `/settings/about` | minimal | nightly | 4 |
 | P2 | `settings-browser-attach-token` | As a dashboard user, I want to paste an extension token in Settings > Browser, so that attaching to my own Chrome skips the per-attach prompt. | `/settings/browser` | minimal | nightly | 3 |
-| P2 | `settings-browser-panel` | As a dashboard user, I want to open Settings > Browser and see whether playwright-cli is installed and toggle the built-in browser, so that the agent can browse. | `/settings/browser` | minimal | nightly | 3 |
+| P2 | `settings-browser-panel` | As a dashboard user, I want to open Settings > Browser and see whether the browser engine is installed and which browser is connected, and set the live view and local preview options, so that the agent can browse. | `/settings/browser` | minimal | nightly | 3 |
 | P2 | `settings-chat-content-width-buttongroup` | As a dashboard user, I want to switch Content Width in Settings > Chat, so that the chat column uses more or less of the screen. | `/settings/chat` | sessions-a-few | nightly | 3 |
 | P2 | `settings-chat-select-default-model` | As a dashboard user, I want to pick a Default Model in Settings > Chat, so that new sessions start with that model. | `/settings/chat` | minimal | nightly | 4 |
 | P2 | `settings-chat-select-response-verbosity` | As a dashboard user, I want to set Response Verbosity in Settings > Chat, so that agent replies are as terse as I prefer. | `/settings/chat` | minimal | nightly | 3 |
@@ -395,7 +382,7 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P2 | `settings-notifications-play-sound-toggle` | As a dashboard user, I want to toggle notification sounds and adjust Volume, so that alerts are audible at my preferred level. | `/settings/notifications` | minimal | nightly | 4 |
 | P2 | `settings-notifications-sources-mute` | As a dashboard user, I want to mute a noisy notification source in Settings > Notifications > Sources, so that it stops badging and sounding. | `/settings/notifications` | crons-active | nightly | 4 |
 | P2 | `settings-privacy-usage-heartbeat-toggle` | As a user, I want to opt in or out of the anonymous usage heartbeat, so that I decide whether a beacon is sent on launch. | `/settings/privacy` | minimal | nightly | 3 |
-| P2 | `settings-releases` | As a user, I want a release channel, update check and changelog, so that I stay current on my terms. | `/settings/releases` | minimal | nightly | 3 |
+| P2 | `settings-releases` | As a user, I want a release channel, update check and the release notes in one place, so that I stay current on my terms. | `/settings/about` | minimal | nightly | 3 |
 | P2 | `settings-shortcuts-ctrl-for-chat-tabs` | As a Mac user, I want chat-tab switching bound to Ctrl+digit instead of Option+digit, so that it does not conflict with typing special characters. | `/settings/shortcuts` | sessions-a-few | nightly | 4 |
 | P2 | `settings-shortcuts-search-everywhere-preset` | As a keyboard user, I want to pick double-Shift, Cmd/Ctrl+K or record a custom chord for Search Everywhere, so that the palette opens with my preferred keys. | `/settings/shortcuts` | minimal | nightly | 5 |
 | P2 | `settings-voice-auto-speak-toggle` | As a dashboard user, I want to enable Auto-speak Responses, so that every assistant reply is read aloud. | `/settings/voice` | minimal | nightly | 3 |
@@ -436,9 +423,8 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P2 | `developer-config` | As a developer, I want raw Kiro Crew and agent config editors, so that I can fix a setting no panel exposes. | `/settings/developer` | minimal | nightly | 3 |
 | P2 | `developer-debug-tools` | As a developer, I want diagnostic overlays such as the chat scroll inspector, so that I can debug layout issues. | `/settings/developer` | sessions-a-few | nightly | 3 |
 | P2 | `developer-logs` | As a developer, I want a live gateway log stream with level control, so that I can debug in real time. | `/settings/developer` | minimal | nightly | 3 |
-| P2 | `developer-mcp-pool` | As a developer, I want to see each MCP server's state, opt servers in to stubbing and read the sharing assessment, so that I can manage MCP connections and diagnose tool outages. | `/settings/developer` | connections-two | nightly | 3 |
 | P2 | `developer-memory-graph` | As a developer, I want an entity/relation visualiser over the memory store plus every memory layer and saved lesson, so that I can debug and audit what the agent remembers. | `/settings/developer` | memory-populated | nightly | 3 |
-| P2 | `developer-page-tabs` | As a developer, I want logs, system, telemetry, storage, MCP pool, memory graph, config, debug tools, and archive in one place, so that I can diagnose the gateway. | `/settings/developer` | rich | nightly | 5 |
+| P2 | `developer-page-tabs` | As a developer, I want logs, system, telemetry, storage, memory graph, config, debug tools, and archive in one place, so that I can diagnose the gateway. | `/settings/developer` | rich | nightly | 5 |
 | P2 | `developer-storage` | As a developer, I want a raw localStorage inspector, so that I can debug client preferences. | `/settings/developer` | minimal | nightly | 2 |
 | P2 | `developer-system` | As a developer, I want host runtime, services, sessions and performance views, so that I can spot resource problems and reclaim session storage. | `/settings/developer` | sessions-long-history | nightly | 3 |
 | P2 | `developer-telemetry` | As a developer, I want startup timings and context traces, so that I can find slow paths. | `/settings/developer` | minimal | nightly | 2 |
@@ -450,9 +436,8 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 
 | Tier | Id | Feature | Title | Why |
 |---|---|---|---|---|
-| native-only | `chat-browser-panel` | browser-panel | Browser panel | The panel is owned by the Electron native Chromium view and Annotate is IPC-only. Web-only degradation is limited to asserting the tab and its 'use playwright-cli' guidance / empty state render, which browser-panel-open… |
+| native-only | `chat-browser-panel` | browser-panel | Live browser card in the chat | The frames come from a real browser the gateway drives; on the fake-ACP, no-network target the card never leaves its empty state, so only the Settings > Browser surface is web-renderable here. |
 | native-only | `app-crew-companion-reminders` | apps | Crew Companion: set break interval and add a reminder | Requires the Electron desktop app and its companion process; the target has no Electron. Degradable to web-only only for the offline landing state and cached Memories. |
-| native-only | `app-mochi-dashboard` | apps | Mochi: enable the desktop pet and view activity, watchlist, and plan | Pet window, click-through transparency, and panel windows need Electron, which the target lacks; the dashboard data page alone is degradable to web-only. |
 | native-only | `settings-channels-imessage-configure` | channels | Configure iMessage channel (enable, allowed handles, service, DB path) | Requires the macOS Messages database; form rendering is degradable to web-only but the channel cannot start on Linux. |
 | native-only | `standalone-crash-report-notice` | notifications | Crash report notice | Driven by Electron IPC (crash-reports:get/reveal) and the OS file manager; the target has no Electron shell, so the banner never appears and there is no web-only degradation. |
 | native-only | `computer-use-live-view-pip` | computer-use | Live view PiP mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
@@ -475,9 +460,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
 | needs-secret | `app-code-review-sage-review-pr` | apps | Code Review Sage: add a repo and review a pull request | Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub. |
 | needs-secret | `app-issue-radar-connect-triage` | apps | Issue Radar: connect a repository and triage issues | Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them. |
-| needs-secret | `app-meetings-live-transcribe` | apps | Meetings: start a meeting and capture live transcript with notes | The primary flow needs a working STT backend (an optional heavy install the no-network target cannot fetch) and a calendar/audio source; only the empty meeting list and settings views render from fixtures, and that is n… |
 | needs-secret | `app-ops-mission-control-board` | apps | Ops Mission Control: configure a provider and work an incident on the board | Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider. |
-| needs-secret | `app-pptx-maker-studio` | apps | PPTX Maker: open the studio, browse the library, and start a deck chat | The primary flow (start a deck chat, watch preview) requires the engine download and MCP tools that need network, which the target does not have; the Decks/Library/Settings views render headless but are not the primary … |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |
@@ -496,7 +479,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | excluded | `knowledge-fetch-url-source` | knowledge | Add a URL source that is fetched and ingested | No external account is involved, the blocker is outbound network, which the target does not have, so the fetch fails by construction and the flow is unobservable here. |
 | excluded | `artifacts-widget-auto-registration-from-chat` | artifacts | A chat-rendered mcwidget is auto-registered as an artifact | Not reachable on the fake backend; requires a model that emits widget markup. |
 | excluded | `browser-panel-load-dev-server-preview` | browser-panel | Load a locally served dev-server URL into the Browser tab iframe | The target's managed browser policy (URLBlocklist * with only the gateway origin allowed) makes any dev-server iframe fail by construction, so the behaviour cannot be observed on this harness; it is web-capable elsewher… |
-| excluded | `app-papyrus-create-compile` | apps | Papyrus: create a paper, edit LaTeX, and compile to PDF | Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and e… |
 | excluded | `apps-migration` | apps | App migration | Excluded until a fixture ships an orphaned app: no tests_fixtures seed carries one, so the migration page (/apps/migrate/<name>) is unreachable on the target. Page renders from fixture state and mutates only fixture sta… |
 | excluded | `schedule-agent-chat-egress` | api | Agent chat egress | No UI and requires a live provider; not pixel-testable. |
 | excluded | `schedule-session-control` | api | Session control | No UI; side effects show up as ordinary sessions covered elsewhere. |
@@ -509,8 +491,9 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | excluded | `chat-remote-bound-session` | remote-instances | Remote-bound session | This is not a missing credential but a missing second live Kiro Crew instance plus a network tunnel, which the Xvfb+fake-ACP, no-network target cannot provide. Only the flag-gated menu entry is renderable (cover that in… |
 | excluded | `standalone-cloud-launch` | remote-instances | Cloud launch | Kept excluded rather than needs-secret: beyond real AWS credentials it provisions billable infrastructure and exposes Stop/Delete-by-tag lifecycle, so it must not run even with secrets. Only the lane selector and IAM po… |
 | excluded | `kas-auth-chat-error-row-sign-in-link` | auth | An auth-required turn renders a 'Sign in to Kiro' error row deep-linking to the card | Excluded: the fake ACP backend cannot emit the AcpAuthRequired vocabulary (only [[ERROR]]), so the row and its deep link are unreachable on the target. Closing that harness gap (an auth-required sentinel) is the prerequ… |
+| excluded | `standalone-startup-feature-video` | onboarding | Explore feature video card | Excluded: a clip needs dashboard.feature_videos_enabled, its media on disk and a manifest signed with the offline release key, and the built-in list ships no media, so the card never renders on the target. |
 | excluded | `settings-about-check-for-updates` | settings | Check for updates and install | Network-dependent and restarts the application; not pixel-testable. |
-| excluded | `settings-browser-install-cli` | settings | Install playwright-cli and a browser engine from Settings | Network download and host mutation; not pixel-testable deterministically. |
+| excluded | `settings-browser-install-engine` | settings | Install the browser engine from Settings | Network download and host mutation; not pixel-testable deterministically. |
 | excluded | `settings-ui-prefs-backup` | settings | UI preference host backup | Cross-cutting mechanism with no UI of its own; verified through the settings rows it backs, not pixels. |
 | excluded | `settings-voice-stt-model-download` | settings | Download a local STT model | Requires large external download and disk writes; not suitable for pixel tests. |
 

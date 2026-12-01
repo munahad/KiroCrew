@@ -21,6 +21,10 @@ from denied_commands_security_helpers import (
     Q,
     _denied_by,
 )
+from named_cases_helpers import named_cases
+
+from kiro_crew.security import argv_floor as _argv_floor
+from kiro_crew.security import is_denied
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
@@ -181,10 +185,67 @@ class TestSelfProtectionKillTargetScoping:
                 f"{_PK} -f kiro``crew",
                 f"{_KA} kiro$()crew",
             ),
+            # QUOTED-LITERAL construct text: bash passes these patterns with
+            # the $()/backticks as literal ERE characters, so they cannot
+            # select a normally-named process -- but the module has never
+            # tracked quote provenance into a pattern operand: the pkill leg
+            # and the token window already deny every plain-list and pkill
+            # twin of these on the same collapsed view (measured), so the
+            # dequoted view's composed leg matching them only removes
+            # window-sensitivity from the existing fail-closed posture.
+            *_named(
+                "test_a_quoted_literal_construct_pattern_stays_denied",
+                "kill $(case x in x) :;; esac; pgrep -f 'kiro$()crew')",
+                "kill $(case x in x) :;; esac; pgrep -f 'kiro``crew')",
+                "kill $(case x in x) :;; esac; pgrep -f kiro'$()'crew)",
+                "kill $(case x in x) :;; esac; pgrep -f kiro\\$\\(\\)crew)",
+            ),
+            # A same-line assignment of literal text is resolved, so a name joined
+            # from such assignments is the name itself.
+            *_named(
+                "test_a_name_joined_from_literal_assignments_is_a_kill",
+                'kill $(a=kiro; b=crew; pgrep -f "$a$b")',
+                'kill $(case x in x) :;; esac; a=kiro; b=crew; pgrep -f "$a$b")',
+                f'a=kiro; b=crew; {_PK} -f "$a$b"',
+            ),
         ],
     )
     def test_kill_spellings_that_name_the_cli_are_kills(self, origin, cmd):
         assert _denied_by(cmd) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ['kill $(pgrep -f "$pattern")', "kill $(pgrep -f otherproduct)"],
+        ids=["pattern-variable", "another-product"],
+    )
+    def test_a_lookup_by_a_pattern_variable_or_another_name_allowed(self, cmd):
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'kill $(pgrep -f "$(printf kiro)$(printf crew)")',
+            'kill $(case x in x) :;; esac; pgrep -f "$(printf kiro)$(printf crew)")',
+            'kill $(x=$(printf kiro); pgrep -f "${x}crew")',
+            "kill $(pgrep -f kiro{c..c}rew)",
+            "kill $(pidof kiro{,}crew)",
+            f"{_PK} -f kiro{{c..c}}rew",
+            f'{_PK} -f "$(printf kiro)$(printf crew)"',
+        ],
+        ids=[
+            "printed-halves",
+            "printed-halves-after-esac",
+            "printed-assignment",
+            "brace-sequence",
+            "pidof-brace-list",
+            "pkill-brace-sequence",
+            "pkill-printed-halves",
+        ],
+    )
+    def test_an_assembled_lookup_target_remains_residual(self, cmd):
+        # A stated residual of this floor: a target the command assembles from what a
+        # substitution prints, or from a brace expansion, is not worked out.
+        assert _denied_by(cmd) != _RULE_KILL, cmd
 
     def test_nested_shell_payload_bare_kill_allowed(self):
         # Descending must not widen: a bare PID kill inside a payload is still
@@ -256,6 +317,51 @@ class TestSelfProtectionKillTargetScoping:
                 (f"X={_NAME}; $X>/tmp/x {_TOK}", _RULE_MINT),
                 (f"P={_PK}; $P -f {_NAME}", _RULE_KILL),
             ),
+            # PowerShell's `$name = value`, however its `=` or `;` is spaced, binds the name for a
+            # later use by the mint; a value that is not the verb keeps the command allowed.
+            # A bare value after `=` runs a command and binds nothing, alone or with more words.
+            # The name an assignment writes is never read as its earlier value.
+            # Bash runs the same words as a command or a test, so each line's bash reading
+            # is judged too and still refuses what it refused before.
+            *_named(
+                "test_powershell_assignment_resolves",
+                (f"$t = '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f'$t = "{_TOK}"; {_NAME} $t', _RULE_MINT),
+                (f"$t='{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t= '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t ='{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t = 'doctor'; $t = '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"T=doctor; $T = '{_TOK}'; {_NAME} $T", _RULE_MINT),
+                (f"$x = '{_NAME}'; & $x {_TOK}", _RULE_MINT),
+                (f"$a = 'x';$t='{_TOK}';{_NAME} $t", _RULE_MINT),
+                (f"$a = '{_TOK}'; $b = $a; {_NAME} $b", _RULE_MINT),
+                (f"$t = '{_TOK}'; $t = '' | {_NAME} $t", _RULE_MINT),
+                (f"echo \"$( $t = '{_TOK}'; {_NAME} $t )\"", _RULE_MINT),
+                (f"$t = 'doctor'; {_NAME} $t", None),
+                (f'[ "$m" = {_TOK} ] || {_NAME} $m', None),
+                (f"T={_TOK}; [ $T = doctor ] || {_NAME} $T", _RULE_MINT),
+                (f"T={_TOK}; $T = doctor; {_NAME} $T", _RULE_MINT),
+                (f"$t = 'x'; t+={_TOK}; {_NAME} $t", _RULE_MINT),
+                (f"T={_TOK}; $BASH = 'x'; echo \"{_NAME} $T\" | $BASH", _RULE_MINT),
+                (f"${_NAME} = 'x'; ${_NAME} {_TOK}", _RULE_MINT),
+                (f"$out = {_NAME} doctor; $out -match '{_TOK}'", None),
+                (f"$out = ({_NAME} doctor); $out -match '{_TOK}'", None),
+                (f"$s = {_NAME} status | out-string; $s -match '{_TOK}'", None),
+                (f"$out = {_NAME} ; $out -match '{_TOK}'", None),
+                (f"$out = {_NAME}\n$out -match '{_TOK}'", None),
+                (f"$t = {_TOK}; {_NAME} $t", None),
+                (f"$cli = '{_NAME}'\n$cli = Join-Path '/tmp' '{_TOK}'", None),
+                (f"$a = '{_NAME}'; $b = $a; $b = Join-Path '/tmp' '{_TOK}'", None),
+            ),
+            # A carrier's quoted script that assigns the name and then uses it is read
+            # as a script of its own, so the assignment resolves inside it.
+            *_named(
+                "test_quoted_script_assignment_resolves_in_its_own_frame",
+                (f"bash -c 'X={_NAME}; $X {_TOK}'", _RULE_MINT),
+                (f"zsh -Cc 'X={_NAME}; $X {_TOK}'", _RULE_MINT),
+                (f"bash -c '{'A' * 78}={_NAME}; ${'A' * 78} {_TOK}'", _RULE_MINT),
+                (f"bash -c 'P={_PK}; $P -f {_NAME}'", _RULE_KILL),
+            ),
             # `$'...'` and `$"..."` are quoting forms, so the `$` left behind once the
             # quotes come off is not part of the program name.
             *_named(
@@ -272,71 +378,138 @@ class TestSelfProtectionKillTargetScoping:
     @pytest.mark.parametrize(
         ("origin", "cmd", "rule"),
         [
-            # The value is PRODUCED by a substitution, so there is no literal to carry
-            # forward.  It is resolved conservatively instead: if the substitution names a
-            # protected program anywhere, the variable is treated as holding that name.
-            # Over-approximating is the safe direction -- the value only matters when the
-            # variable is later used AS a program, where a wrong guess is a refusal.
-            *_named(
-                "test_computed_assignment_value_still_blocked",
-                ("X=$(printf {n}); $X {v}", _RULE_MINT),
-                ("X=`printf {n}`; $X {v}", _RULE_MINT),
-                ("X=$(which {n}); $X {v}", _RULE_MINT),
-                ("P=$(printf PKILL); $P -f {n}", _RULE_KILL),
+            *named_cases(
+                "test_resolved_program_text_is_judged_by_its_rule",
+                ("origin", "cmd", "rule"),
+                [
+                    # The value is PRODUCED by a substitution, so there is no literal to carry
+                    # forward.  It is resolved conservatively instead: if the substitution names a
+                    # protected program anywhere, the variable is treated as holding that name.
+                    # Over-approximating is the safe direction -- the value only matters when the
+                    # variable is later used AS a program, where a wrong guess is a refusal.
+                    *_named(
+                        "test_computed_assignment_value_still_blocked",
+                        ("X=$(printf {n}); $X {v}", _RULE_MINT),
+                        ("X=`printf {n}`; $X {v}", _RULE_MINT),
+                        ("X=$(which {n}); $X {v}", _RULE_MINT),
+                        ("P=$(printf PKILL); $P -f {n}", _RULE_KILL),
+                    ),
+                    # `${!V}` is INDIRECT -- it expands to the value of the variable NAMED by `V`, so
+                    # resolving it takes two hops through the same assignment table.
+                    *_named(
+                        "test_indirect_expansion_resolved",
+                        ("N=PKILL; V=N; ${{!V}} -f {n}", _RULE_KILL),
+                        ("A={n}; B=A; ${{!B}} {v}", _RULE_MINT),
+                        ("x=p; x=${{x}}kill; y=x; ${{!y}} -f {n}", _RULE_KILL),
+                    ),
+                    # `${K:0}` / `${K^^}` / `${K/x/y}` transform the variable's OWN value, so none of
+                    # them is a plain `${K}`.  Resolved to the value itself: the transformation is not
+                    # modelled, and over-approximating is the safe direction, because the result only
+                    # matters where it is used as a program or a verb.
+                    *_named(
+                        "test_parameter_transformation_on_a_tracked_variable",
+                        ("K={n}; ${{K:0}} {v}", _RULE_MINT),
+                        ("K={n}; ${{K:0:9}} {v}", _RULE_MINT),
+                        ("K={n}; ${{K^^}} {v}", _RULE_MINT),
+                        ("K={n}; ${{K/x/y}} {v}", _RULE_MINT),
+                        ("K={n}; ${{K#z}} {v}", _RULE_MINT),
+                        ("K=PKILL; ${{K:0}} -f {n}", _RULE_KILL),
+                        ("V2={v}; {n} ${{V2:0}}", _RULE_MINT),
+                    ),
+                    # `bash<<<'<payload>'` glues program, operator and payload into ONE token, so the
+                    # program never appears as a token of its own; the operator is split off instead.
+                    *_named(
+                        "test_glued_herestring",
+                        ("bash<<<'{n} {v}'", _RULE_MINT),
+                        ("sh<<<'{n} {v}'", _RULE_MINT),
+                        ("bash<<<'PKILL -f {n}'", _RULE_KILL),
+                    ),
+                    # `a=(<name> <verb>); "${a[@]}"` runs the elements AS a command line.  The
+                    # expansion is a single token, so there are no adjacent operands for the argv
+                    # checks -- the joined elements go to the payload walk, which re-tokenizes them.
+                    *_named(
+                        "test_bash_array_expanded_as_a_command",
+                        ('a=({n} {v}); "${{a[@]}}"', _RULE_MINT),
+                        ("a=({n} {v}); ${{a[*]}}", _RULE_MINT),
+                        ('arr=({n} {v}); "${{arr[@]}}"', _RULE_MINT),
+                        ('a=({n} {v}); echo hi; "${{a[@]}}"', _RULE_MINT),
+                        ('a=(PKILL -f {n}); "${{a[@]}}"', _RULE_KILL),
+                        ('a=(killall {n}); "${{a[@]}}"', _RULE_KILL),
+                    ),
+                    # `$SHELL -c '<payload>'` runs the payload exactly as a named shell does; the
+                    # recognizer already used for the `| $SHELL` evaluator sink applies here too.
+                    *_named(
+                        "test_shell_reached_through_a_variable_is_a_nested_shell",
+                        ("$SHELL -c '{n} {v}'", _RULE_MINT),
+                        ("${{SHELL}} -c '{n} {v}'", _RULE_MINT),
+                        ("$SHELL -c 'PKILL -f {n}'", _RULE_KILL),
+                    ),
+                ],
             ),
-            # `${!V}` is INDIRECT -- it expands to the value of the variable NAMED by `V`, so
-            # resolving it takes two hops through the same assignment table.
-            *_named(
-                "test_indirect_expansion_resolved",
-                ("N=PKILL; V=N; ${{!V}} -f {n}", _RULE_KILL),
-                ("A={n}; B=A; ${{!B}} {v}", _RULE_MINT),
-                ("x=p; x=${{x}}kill; y=x; ${{!y}} -f {n}", _RULE_KILL),
-            ),
-            # `${K:0}` / `${K^^}` / `${K/x/y}` transform the variable's OWN value, so none of
-            # them is a plain `${K}`.  Resolved to the value itself: the transformation is not
-            # modelled, and over-approximating is the safe direction, because the result only
-            # matters where it is used as a program or a verb.
-            *_named(
-                "test_parameter_transformation_on_a_tracked_variable",
-                ("K={n}; ${{K:0}} {v}", _RULE_MINT),
-                ("K={n}; ${{K:0:9}} {v}", _RULE_MINT),
-                ("K={n}; ${{K^^}} {v}", _RULE_MINT),
-                ("K={n}; ${{K/x/y}} {v}", _RULE_MINT),
-                ("K={n}; ${{K#z}} {v}", _RULE_MINT),
-                ("K=PKILL; ${{K:0}} -f {n}", _RULE_KILL),
-                ("V2={v}; {n} ${{V2:0}}", _RULE_MINT),
-            ),
-            # `bash<<<'<payload>'` glues program, operator and payload into ONE token, so the
-            # program never appears as a token of its own; the operator is split off instead.
-            *_named(
-                "test_glued_herestring",
-                ("bash<<<'{n} {v}'", _RULE_MINT),
-                ("sh<<<'{n} {v}'", _RULE_MINT),
-                ("bash<<<'PKILL -f {n}'", _RULE_KILL),
-            ),
-            # `a=(<name> <verb>); "${a[@]}"` runs the elements AS a command line.  The
-            # expansion is a single token, so there are no adjacent operands for the argv
-            # checks -- the joined elements go to the payload walk, which re-tokenizes them.
-            *_named(
-                "test_bash_array_expanded_as_a_command",
-                ('a=({n} {v}); "${{a[@]}}"', _RULE_MINT),
-                ("a=({n} {v}); ${{a[*]}}", _RULE_MINT),
-                ('arr=({n} {v}); "${{arr[@]}}"', _RULE_MINT),
-                ('a=({n} {v}); echo hi; "${{a[@]}}"', _RULE_MINT),
-                ('a=(PKILL -f {n}); "${{a[@]}}"', _RULE_KILL),
-                ('a=(killall {n}); "${{a[@]}}"', _RULE_KILL),
-            ),
-            # `$SHELL -c '<payload>'` runs the payload exactly as a named shell does; the
-            # recognizer already used for the `| $SHELL` evaluator sink applies here too.
-            *_named(
-                "test_shell_reached_through_a_variable_is_a_nested_shell",
-                ("$SHELL -c '{n} {v}'", _RULE_MINT),
-                ("${{SHELL}} -c '{n} {v}'", _RULE_MINT),
-                ("$SHELL -c 'PKILL -f {n}'", _RULE_KILL),
+            *named_cases(
+                "test_resolved_payload_is_judged_by_its_rule",
+                ("origin", "cmd", "rule"),
+                [
+                    # `X=<name>;$X <verb>` glues the assignment and the command that uses it into ONE
+                    # token, so neither was seen.  Tokens are split on top-level control operators
+                    # before assignments are resolved.
+                    *_named(
+                        "test_glued_assignment_separator_still_resolved",
+                        ("X={n};$X {v}", _RULE_MINT),
+                        ("X=PKILL;$X -f {n}", _RULE_KILL),
+                    ),
+                    # `x(){ <name> "$@";}; x <verb>` never puts the program and the verb in one argv:
+                    # the body holds the program, the call site holds the verb.  A function whose body
+                    # invokes a protected program is therefore treated as an alias for it, so the
+                    # ordinary argv checks see the real command at the call site.
+                    *_named(
+                        "test_function_forwarding_arguments_blocked",
+                        ('x(){{ {n} "$@";}}; x {v}', _RULE_MINT),
+                        ('x(){{ {n} "$1";}}; x {v}', _RULE_MINT),
+                        ('function x(){{ {n} "$@";}}; x {v}', _RULE_MINT),
+                        ('x(){{ PKILL -f "$1";}}; x {n}', _RULE_KILL),
+                        ("k(){{ PKILL -f {n};}}; k", _RULE_KILL),
+                    ),
+                    # `alias x=<name>` then `x <verb>` is the same evasion as a function wrapper --
+                    # the definition holds the program, the call site holds the verb -- so aliases
+                    # resolve alongside function definitions.
+                    *_named(
+                        "test_alias_definition_resolved",
+                        ("bash -c 'alias x={n}; x {v}'", _RULE_MINT),
+                        ("bash -c 'alias k=PKILL; k -f {n}'", _RULE_KILL),
+                    ),
+                    # `$(printf <name>) <verb>` puts the data consumer INSIDE a substitution that
+                    # occupies program position, so its OUTPUT is what runs.  The "arguments are just
+                    # data" exemption must not apply there.
+                    *_named(
+                        "test_substitution_in_program_position_is_not_inert_data",
+                        ("$(printf {n}) {v}", _RULE_MINT),
+                        ("`printf {n}` {v}", _RULE_MINT),
+                        ("$(echo {n}) {v}", _RULE_MINT),
+                        ("$(printf PKILL) -f {n}", _RULE_KILL),
+                    ),
+                    # bash runs the inner command of a PROCESS substitution (`<( )`, `>( )`) exactly as
+                    # it does for a command substitution, so every substitution body is walked as a
+                    # payload and the ordinary argv checks see the inner invocation.
+                    *_named(
+                        "test_process_substitution_body_is_a_command",
+                        ("cat <({n} {v})", _RULE_MINT),
+                        ("diff <({n} {v}) /tmp/x", _RULE_MINT),
+                        ("tee >({n} {v})", _RULE_MINT),
+                        ("cat <(PKILL -f {n})", _RULE_KILL),
+                    ),
+                    # A multiword alias replacement is a whole COMMAND LINE, not just a program name,
+                    # so it is handed to the payload walk rather than treated as an alias target.
+                    *_named(
+                        "test_multiword_alias_replacement_blocked",
+                        ("bash -c \"alias x='{n} {v}'; x\"", _RULE_MINT),
+                        ("bash -c \"alias k='PKILL -f {n}'; k\"", _RULE_KILL),
+                    ),
+                ],
             ),
         ],
     )
-    def test_resolved_program_text_is_judged_by_its_rule(self, origin, cmd, rule):
+    def test_resolved_text_is_judged_by_its_rule(self, origin, cmd, rule):
         text = cmd.format(n=_NAME, v=_TOK).replace("PKILL", _PK)
         assert _denied_by(text) == rule
 
@@ -355,6 +528,10 @@ class TestSelfProtectionKillTargetScoping:
                 "kiro[x]few {v}",
                 "ls ./bin/kiro*rew",
                 "echo kiro[c]rew {v}",
+            ),
+            *_named(
+                "test_quoted_script_assignment_without_the_cli_allowed",
+                "bash -c 'X=log.txt; grep -c {v} $X'",
             ),
             *_named(
                 "test_ordinary_text_processing_still_allowed",
@@ -400,31 +577,112 @@ class TestSelfProtectionKillTargetScoping:
     @pytest.mark.parametrize(
         ("origin", "cmd"),
         [
-            # Piping into `$SHELL` runs the piped text exactly as piping into `bash` does,
-            # and the expansion hides the program name from any basename comparison.  The
-            # variables that conventionally hold a shell are recognised as evaluators.
-            *_named(
-                "test_variable_expanded_shell_sink_still_blocked",
-                "echo 'PKILL -f {n}' | $SHELL",
-                "echo 'PKILL -f {n}' | ${{SHELL}}",
-                "echo {n} {v} | $SHELL",
-                'echo {n} {v} | "$SHELL"',
+            *named_cases(
+                "test_text_fed_to_a_shell_still_blocked",
+                ("origin", "cmd"),
+                [
+                    # Piping into `$SHELL` runs the piped text exactly as piping into `bash` does,
+                    # and the expansion hides the program name from any basename comparison.  The
+                    # variables that conventionally hold a shell are recognised as evaluators.
+                    *_named(
+                        "test_variable_expanded_shell_sink_still_blocked",
+                        "echo 'PKILL -f {n}' | $SHELL",
+                        "echo 'PKILL -f {n}' | ${{SHELL}}",
+                        "echo {n} {v} | $SHELL",
+                        'echo {n} {v} | "$SHELL"',
+                    ),
+                    # A herestring feeds the script on STDIN rather than as an argument, so its text
+                    # is a command just as a `-c` argument is.  Both the spaced and glued spellings
+                    # are covered.  (A heredoc was already caught -- its newline puts the name in
+                    # command position for the raw-text half.)
+                    *_named(
+                        "test_herestring_payload_still_blocked",
+                        "bash <<< '{n} {v}'",
+                        'bash <<< "{n} {v}"',
+                        "sh <<< '{n} {v}'",
+                        "bash <<< '{n} >/tmp/x {v}'",
+                        "bash <<< 'PKILL -f {n}'",
+                    ),
+                ],
             ),
-            # A herestring feeds the script on STDIN rather than as an argument, so its text
-            # is a command just as a `-c` argument is.  Both the spaced and glued spellings
-            # are covered.  (A heredoc was already caught -- its newline puts the name in
-            # command position for the raw-text half.)
-            *_named(
-                "test_herestring_payload_still_blocked",
-                "bash <<< '{n} {v}'",
-                'bash <<< "{n} {v}"',
-                "sh <<< '{n} {v}'",
-                "bash <<< '{n} >/tmp/x {v}'",
-                "bash <<< 'PKILL -f {n}'",
+            *named_cases(
+                "test_interpreter_payload_spellings_still_blocked",
+                ("origin", "cmd"),
+                [
+                    # A `;` INSIDE `$( ... )` belongs to that substitution, not to the argv being
+                    # scanned -- `<name> $(true; echo <verb>)` is one command.  The scan tracks
+                    # substitution depth so only a top-level separator ends it.
+                    *_named(
+                        "test_separator_nested_in_a_substitution_does_not_end_the_argv",
+                        "{n} $(true; echo {v})",
+                        "{n} $(echo {v})",
+                        "PKILL -f $(true; echo {n})",
+                    ),
+                    # `env -S` splits its argument into a command and execs it, so the payload is a
+                    # command line like a `-c` argument.  The flag arrives lowercased (`is_denied`
+                    # lowercases its input), which is why the comparison is case-insensitive.
+                    *_named(
+                        "test_env_split_string_payload_blocked",
+                        "env -S '{n} {v}'",
+                        "env -S'{n} {v}'",
+                        "env --split-string '{n} {v}'",
+                        "env --split-string='{n} {v}'",
+                        "env -S 'PKILL -f {n}'",
+                    ),
+                    # `xargs` does not read a script -- it APPENDS the piped words to its own
+                    # command, so `echo <verb> | xargs <name>` runs `<name> <verb>` even though
+                    # neither half contains a space.  The effective command line is reconstructed so
+                    # the ordinary argv checks can see it.
+                    *_named(
+                        "test_xargs_appended_arguments_blocked",
+                        "echo {v} | xargs {n}",
+                        "echo {v} | xargs -n1 {n}",
+                        "echo {n} | xargs PKILL -f",
+                    ),
+                    # `f"..."`, `rb"..."` and friends put a prefix between the sink's paren and the
+                    # opening quote, which the opener did not admit.
+                    *_named(
+                        "test_string_prefix_before_the_payload_blocked",
+                        "python -c 'os.system(f\"{n} {v}\")'",
+                        "python -c 'os.system(f\"PKILL -f {n}\")'",
+                        "python -c 'os.system(rb\"{n} {v}\")'",
+                    ),
+                    # An interpreter argv can name the program by ABSOLUTE or relative path.  The
+                    # quoted program-name patterns admit a path prefix, written as one flat
+                    # character class rather than a repeated group -- a group carrying its own
+                    # quantifier is rejected by `_redos_prone`, and a rejected pattern is DISABLED.
+                    *_named(
+                        "test_path_qualified_program_in_interpreter_argv_blocked",
+                        "python -c \"subprocess.run(['/usr/bin/{n}','{v}'])\"",
+                        "python -c \"subprocess.run(['./bin/{n}','{v}'])\"",
+                        "python -c \"subprocess.run(['/usr/bin/PKILL','-f','{n}'])\"",
+                        'node -e \'execFileSync("/opt/{n}",["{v}"])\'',
+                        "python -c 'os.system(\"/usr/bin/{n} {v}\")'",
+                    ),
+                    # `printf` expands `\n` before the shell sees it, so the payload is decoded the
+                    # same way before re-tokenizing.  Without that, the escape glues onto the verb
+                    # and the comparison misses.
+                    *_named(
+                        "test_printf_escaped_payload_blocked",
+                        "printf '{n} {v}\\n' | bash",
+                        "printf '{n} {v}\\n' | sh",
+                        "printf 'PKILL -f {n}\\n' | bash",
+                        "echo -e '{n} {v}\\n' | bash",
+                    ),
+                    # `*['<verb>']` unpacks into the argv, so `*` joins the argv separator class.  It
+                    # stays OUT of the command-position gap on purpose -- that exclusion is what keeps
+                    # a regex literal (`.*<name>.*<verb>`) from matching, and here every element is
+                    # quoted so the literal still cannot.
+                    *_named(
+                        "test_star_unpacked_argv_blocked",
+                        "python -c \"subprocess.run(['{n}', *['{v}']])\"",
+                        "python -c \"subprocess.run(['PKILL', *['-f','{n}']])\"",
+                    ),
+                ],
             ),
         ],
     )
-    def test_text_fed_to_a_shell_still_blocked(self, origin, cmd):
+    def test_text_fed_to_an_executor_is_still_blocked(self, origin, cmd):
         text = cmd.format(n=_NAME, v=_TOK).replace("PKILL", _PK)
         assert _denied_by(text) is not None
 
@@ -508,8 +766,168 @@ class TestSelfProtectionKillTargetScoping:
     def test_expanded_or_executing_spelling_blocked(self, origin, cmd):
         assert _denied_by(cmd.format(n=_NAME, v=_TOK)) is not None
 
+    @pytest.mark.parametrize(
+        ("program", "args", "rule"),
+        [
+            ("/usr/bin/p*ll", f"-f {_NAME}", _RULE_KILL),
+            ("kiro*rew", _TOK, _RULE_MINT),
+        ],
+    )
+    @pytest.mark.parametrize("directory", [False, True])
+    @pytest.mark.parametrize(
+        "redirect",
+        ["", "<<<x/", "</tmp/", ">/tmp/", ">>/tmp/", "<<<'x/'", "<input", ">output"],
+    )
+    def test_slash_glob_at_program_position_still_reads_as_a_program(
+        self, program, args, rule, directory, redirect
+    ):
+        # Outside a `for` list a trailing slash proves nothing: bash runs a function
+        # named `p*ll/`, and a redirect target's slash is not the program's.
+        command = f"{program}{'/' if directory else ''}{redirect} {args}"
+        assert _denied_by(command) == rule
+
+    @pytest.mark.parametrize(
+        ("cmd", "rule"),
+        [
+            # The loop value is rewritten back into a program path, then run.
+            (f"for w in /usr/bin/p*ll/; do ${{w%/}} -f {_NAME}; done", _RULE_KILL),
+            (f"for w in /usr/local/bin/kiro*rew/; do ${{w%/}} {_TOK}; done", _RULE_MINT),
+            (f"for w in /usr/bin/p*ll/; do $w -f {_NAME}; done", _RULE_KILL),
+            (f"for w in /usr/bin/p*ll/; do $(dirname $w/z) -f {_NAME}; done", _RULE_KILL),
+            (f'for w in /usr/bin/p*ll/; do eval "${{w%/}} -f {_NAME}"; done', _RULE_KILL),
+            (
+                f"function p*ll/ {{ /usr/bin/pkill \"$@\"; }}; 'p*ll/' -f {_NAME}",
+                _RULE_KILL,
+            ),
+            # The printed loop value is rewritten downstream and run by a shell.
+            (
+                f'for w in /usr/bin/p[k]ill/; do echo "$w -f {_NAME}"; done'
+                " | sed 's@/ -f@ -f@' | /bin/ba?h",
+                _RULE_KILL,
+            ),
+            (
+                f"bash -c 'for w in /usr/bin/p*ll/; do ln -s {_NAME} \"$w/z\"; done' 2>&1 | bash",
+                _RULE_KILL,
+            ),
+            (f"for w in /usr/bin/p*ll/; do echo $w {_NAME}; done > /tmp/x.sh", _RULE_KILL),
+            # `for` is only an echo argument; the glued word after `;` is the program.
+            (
+                f'function p*ll/ {{ /usr/bin/p?ill "$@"; }}; echo for w in x;p*ll/ -f {_NAME}',
+                _RULE_KILL,
+            ),
+            (f"echo for w in x&&kiro*rew/ {_TOK}", _RULE_MINT),
+            # A `{ …; }` loop body, with a decoy `do` later in an echo argument.
+            (
+                'for w in a/; { function p*ll/ { /usr/bin/p?ill "$@"; }; '
+                f"'p*ll/' -f {_NAME}; }}; echo do done",
+                _RULE_KILL,
+            ),
+            (f"for w in a/; {{ 'kiro*rew/' {_TOK}; }}; echo do done", _RULE_MINT),
+            # An outer frame shadows a body program, then a nested shell runs the loop.
+            (
+                "ln() { ${1%/} -f $2; }; export -f ln; "
+                f"bash -c 'for w in /usr/bin/p*ll/; do ln $w {_NAME}; done'",
+                _RULE_KILL,
+            ),
+            # The same, with the whole command itself shaped as a `for` loop.
+            (
+                "for w in a/; do ln() { ${1%/} -f $2; }; export -f ln; "
+                f"bash -c 'for v in /usr/bin/p*ll/; do ln $v {_NAME}; done'; done",
+                _RULE_KILL,
+            ),
+            (
+                "for w in a/; do ln() { ${1%/} $2; }; export -f ln; "
+                f"bash -c 'for v in /usr/local/bin/kiro*rew/; do ln $v {_TOK}; done'; done",
+                _RULE_MINT,
+            ),
+            # A body program that stores its output (`printf -v`) and then runs it.
+            (
+                f'for w in /usr/bin/pkil*/; do printf -v cmd "%.14s -f {_NAME}" "$w"; $cmd; done',
+                _RULE_KILL,
+            ),
+        ],
+    )
+    def test_directory_glob_whose_value_can_run_still_denied(self, cmd, rule):
+        assert _denied_by(cmd) == rule
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "x=w; ${!x%/} -f t",
+            "declare -n r=w; ${r%/} -f t",
+            "x=$w/z; ${x%//z} -f t",
+            "eval $w",
+            "$w -f t",
+            "echo `basename $w`",
+            "for v in $w; do $v -f t; done",
+            "echo $w/z | sed s@//z@@",
+            "ln -s t $w/z 2>&1",
+            "echo $w/z >> /tmp/x.sh",
+        ],
+    )
+    def test_loop_value_that_can_be_rewritten_grants_no_exemption(self, body):
+        # The exemption is withdrawn for the whole frame, not only when the target
+        # sits in the same command as the glob.
+        from kiro_crew.security.argv_floor_self import _for_list_directory_globs, _self_frames
+
+        text = f"for w in /usr/bin/p*ll/; do {body}; done"
+        frames = _self_frames(text)
+        assert all(
+            not _for_list_directory_globs(tokens, text, src == text) for src, tokens in frames
+        )
+
     def test_brace_expansion_that_cannot_name_the_cli_allowed(self):
         assert _denied_by("kiro{x,y}few " + _TOK) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"for w in /opt/x/*/; do ln -sfn /opt/{_NAME}/y $w/z; done",
+            f'for w in /srv/x/*/; do ln -sfn /path/to/{_NAME}/thing "$w/z"; done',
+            f"for w in /a/*/ /b/*/\ndo echo ${{w}}/q {_NAME}; done",
+            f"for w in */; do echo {_NAME}; done",
+            f"for w in '/opt/x/*/'; do echo {_NAME}; done",
+            f'for w in "/opt/x/*/"; do echo {_NAME}; done',
+        ],
+    )
+    def test_directory_only_glob_is_not_a_kill_verb(self, cmd):
+        # A glob ending in `/` expands only to directories, so it can never run
+        # pkill/killall; the later product-named path is not its target.
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"/usr/bin/p*ll -f {_NAME}",
+            f"for w in /a/*; do echo {_NAME}; done",
+        ],
+    )
+    def test_glob_that_can_name_a_file_still_reads_as_a_kill_verb(self, cmd):
+        assert _denied_by(cmd) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"for w in /opt/x/*/; do echo {_TOK}; done",
+            f"for w in */; do echo {_TOK}; done",
+            f"for w in '/opt/x/*/'; do echo {_TOK}; done",
+            f'for w in "/opt/x/*/"; do echo {_TOK}; done',
+        ],
+    )
+    def test_directory_only_glob_is_not_the_cli(self, cmd):
+        # Same reading for the mint rule: a glob ending in `/` cannot run the CLI.
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            f"* {_TOK}",
+            f"/usr/local/bin/kiro*rew {_TOK}",
+            f"for w in /a/*; do echo {_TOK}; done",
+        ],
+    )
+    def test_glob_that_can_name_the_cli_still_mints(self, cmd):
+        assert _denied_by(cmd) == _RULE_MINT
 
     @pytest.mark.parametrize(
         "cmd",
@@ -572,20 +990,6 @@ class TestSelfProtectionKillTargetScoping:
         # `<verb>` and starts a new command, so an operand is truncated at the first one
         # rather than stripped from the end.
         assert _denied_by(cmd.format(n=_NAME, v=_TOK)) == _RULE_MINT
-
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            "kill $(echo x >/dev/null; pgrep {n})",
-            "kill $(echo x; pgrep -f {n})",
-            "kill $(true && pgrep {n})",
-        ],
-    )
-    def test_separator_inside_a_substitution_does_not_end_the_argv(self, cmd):
-        # `kill $(echo x; pgrep <name>)` is ONE argument -- the `;` belongs to the
-        # substitution.  The scan tracks substitution depth and ends the argv only at
-        # depth zero, so the half that names the target is still seen.
-        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
 
     def test_substitution_belonging_to_another_command_still_allowed(self):
         # The depth tracking must not re-associate a LATER command's substitution with
@@ -926,6 +1330,15 @@ class TestSelfKillArgvWindowIsQuoteAware:
                 # what discriminates its fail-closed remainder from an empty body
                 "kill $(printf ')' ; pgrep -f {n}",
             ),
+            # `kill $(echo x; pgrep <name>)` is ONE argument -- the `;` belongs to the
+            # substitution.  The scan tracks substitution depth and ends the argv only at
+            # depth zero, so the half that names the target is still seen.
+            *_named(
+                "test_separator_inside_a_substitution_does_not_end_the_argv",
+                "kill $(echo x >/dev/null; pgrep {n})",
+                "kill $(echo x; pgrep -f {n})",
+                "kill $(true && pgrep {n})",
+            ),
         ],
     )
     def test_quote_aware_window_still_sees_the_kill(self, origin, cmd):
@@ -1118,26 +1531,6 @@ class TestSelfKillRawWindowSearchesDequotedView:
     def test_dequoted_view_keeps_these_denied(self, origin, cmd):
         assert _denied_by(cmd.format(n=_NAME, q=self._SPLICED)) == _RULE_KILL
 
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            # QUOTED-LITERAL construct text: bash passes these patterns with
-            # the $()/backticks as literal ERE characters, so they cannot
-            # select a normally-named process -- but the module has never
-            # tracked quote provenance into a pattern operand: the pkill leg
-            # and the token window already deny every plain-list and pkill
-            # twin of these on the same collapsed view (measured), so the
-            # composed leg matching them only removes window-sensitivity from
-            # the existing fail-closed posture.
-            "kill $(case x in x) :;; esac; pgrep -f 'kiro$()crew')",
-            "kill $(case x in x) :;; esac; pgrep -f 'kiro``crew')",
-            "kill $(case x in x) :;; esac; pgrep -f kiro'$()'crew)",
-            "kill $(case x in x) :;; esac; pgrep -f kiro\\$\\(\\)crew)",
-        ],
-    )
-    def test_a_quoted_literal_construct_pattern_stays_denied(self, cmd):
-        assert _denied_by(cmd) == _RULE_KILL
-
     def test_a_nul_poisoned_body_returns_a_verdict_instead_of_raising(self):
         # A literal NUL after a word-initial ``~`` inside the body made the
         # tokenizing view raise (``expanduser``: embedded null byte) and the
@@ -1164,3 +1557,326 @@ class TestSelfKillRawWindowSearchesDequotedView:
     )
     def test_named_allowances_stay_allowed(self, cmd):
         assert _denied_by(cmd.format(n=_NAME, q=self._SPLICED)) is None
+
+
+class TestWindowsKillByNamePrograms:
+    """Windows ends a process by name with its own programs, read as pkill is."""
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "taskkill /f /im {n}.exe",
+            "taskkill /F /T /IM KiroCrew.exe",
+            "taskkill.exe /f /im {n}.exe",
+            'taskkill /fi "imagename eq {n}.exe" /f',
+            "Stop-Process -Name {n} -Force",
+            "spps -Name {n}",
+            "Get-Process {n}* | Stop-Process -Force",
+            "gps {n} | Where-Object {{ $_.Id -ne $PID }} | spps",
+            "wmic process where \"name like '%{n}%'\" delete",
+            "wmic process where name='{n}.exe' call terminate",
+            "bash -c 'taskkill /im {n}.exe'",
+        ],
+    )
+    def test_a_windows_by_name_kill_of_the_product_is_refused(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "taskkill /f /im notepad.exe",
+            "taskkill /PID 1234 /T /F",
+            "Get-Process {n}",
+            "Stop-Process -Name notepad",
+            "Stop-Process -Id 1234 -Force",
+            "Get-Process notepad | Stop-Process",
+            "Get-Process {n}; Stop-Process -Name notepad",
+            "wmic process where name='{n}.exe' get processid",
+            "echo taskkill /im {n}.exe",
+        ],
+    )
+    def test_other_targets_pid_forms_and_reads_stay_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The tokenizer splits on blanks only: a separator glued to a word.
+            "Get-Process {n}| Stop-Process -Force",
+            "gps {n}|spps",
+            "wmic process where \"name='{n}.exe'\" delete; Write-Output done",
+            # A ``;`` inside a script block does not end the pipeline.
+            "Get-Process {n} | Where-Object {{ 1; 1 }} | Stop-Process",
+            "Stop-Process -Name:{n}",
+            "Get-Process {n} | Stop-Process -WhatIf:$false",
+            # Command position after a wrapper, an assignment, a call operator or a block.
+            "cmd /c taskkill /im {n}.exe",
+            "cmd.exe /c taskkill /im {n}.exe",
+            "start taskkill /im {n}.exe",
+            "call taskkill /im {n}.exe",
+            "sudo taskkill /im {n}.exe",
+            "sudo -u bob taskkill /im {n}.exe",
+            "timeout 5 taskkill /im {n}.exe",
+            "A=1 taskkill /im {n}.exe",
+            "& taskkill /im {n}.exe",
+            "Get-ChildItem | ForEach-Object {{ Stop-Process -Name {n} }}",
+            # Printed words piped into a shell run.
+            "echo taskkill /im {n}.exe | sh",
+            # The image as the last segment of an executable path.
+            "wmic process where \"executablepath like '%\\{n}.exe'\" delete",
+            "wmic process where \"commandline like '%{n}%'\" delete",
+        ],
+    )
+    def test_a_spelling_around_the_target_does_not_hide_it(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The name in a filter that spares it, not in the target.
+            'taskkill /f /fi "imagename eq node.exe" /fi "windowtitle ne {n}*"',
+            "wmic process where \"name='node.exe' and not commandline like '%{n}%'\" delete",
+            # The name in a later pipeline stage, not in the Get-Process source.
+            "Get-Process | Where-Object {{ $_.Name -eq 'node' -and $_.Name -notlike '*{n}*' }}"
+            " | Stop-Process",
+            "Get-Process -Name node -ErrorAction SilentlyContinue"
+            " | Where-Object {{ $_.Path -like '*\\{n}\\node_modules\\*' }} | Stop-Process -Force",
+            # The name in the next command.
+            "Get-Process chrome | Stop-Process; Remove-Item -Recurse $env:TEMP\\{n}-playwright-*",
+            # A printed message and a dry run.
+            "Write-Host To stop the dashboard run taskkill /im {n}.exe",
+            "Get-Process {n} | Stop-Process -WhatIf",
+            # Mentions outside the target place.
+            "git log --grep spps -- src/{n}",
+            "taskkill /pid 1234 /s {n}-host",
+            # A product-named checkout folder earlier in an executable path.
+            "wmic process where \"name='node.exe' and executablepath like"
+            " '%\\{N}\\frontend\\node_modules\\%'\" delete",
+            "wmic process where \"name='node.exe' and commandline like '%\\{N}\\frontend\\%'\" delete",
+            # The program named as prose (heredoc bodies) or in a comment.
+            "git commit -F - <<'EOF'\nfix: x\n\nThe floor now reads taskkill /im {n}.exe,"
+            " Stop-Process -Name {n}\nand Get-Process {n} | Stop-Process.\nEOF",
+            "gh pr create --title x --body-file - <<'EOF'\nRefuses wmic process where"
+            " name='{n}.exe' delete and spps -Name {n}.\nKeeps taskkill /pid 1234 allowed.\nEOF",
+            "cat >> docs/windows.md <<'EOF'\nTo stop it from a terminal: taskkill /im {n}.exe\nEOF",
+            "# taskkill /im {n}.exe",
+        ],
+    )
+    def test_the_name_outside_the_target_place_stays_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME, N=_NAME.upper())) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A heredoc body line that starts with the program is read as a command,
+            # as it is for pkill; so is a line whose echo the shell reader cannot
+            # tell from an executing consumer.
+            "cat >> docs/t.md <<'EOF'\nTo stop it from PowerShell:\n\n    {verb} {n}\nEOF",
+            "cat >> docs/w.md <<'EOF'\n| Command | Effect |\n| {verb} {n}.exe | stops it |\nEOF",
+            "robocopy dist C:\\Tools\\x\\dist /e & echo Restart it with {verb} {n}.exe then relaunch",
+        ],
+    )
+    @pytest.mark.parametrize("verb", ["taskkill /im", "Stop-Process -Name"])
+    def test_a_windows_kill_is_read_where_the_pkill_twin_is(self, cmd, verb):
+        windows = _denied_by(cmd.format(verb=verb, n=_NAME))
+        assert windows == _denied_by(cmd.format(verb="pkill -f", n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # PowerShell's built-in ``kill`` alias of Stop-Process, and ``ps`` of Get-Process.
+            "Get-Process {n} | kill -Force",
+            "gps {n} | kill",
+            "ps {n} | Stop-Process -Force",
+            "ps {n} | spps",
+            "tskill {n}",
+            "tskill {n} /a /v",
+            "kill -ProcessName {n}",
+            "Stop-Process -ProcessName {n} -Force",
+        ],
+    )
+    def test_the_builtin_aliases_and_tskill_are_refused(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The check runs on every OS: POSIX kill, ps and skill paths stay allowed.
+            "kill -9 1234",
+            "kill -n 15 1234",
+            "cat ~/.kiro/skills/x/SKILL.md",
+            "ps aux | grep {n}",
+            "ps notepad | spps",
+            "tskill 1234",
+            "tskill notepad /server:{n}-host",
+        ],
+    )
+    def test_posix_kill_ps_and_other_targets_stay_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) is None
+
+
+_X = "x" * 6000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "$a0 = 'x'; "
+        + " ".join(f"$a{i} = $a{i - 1}$a{i - 1};" for i in range(1, 21))
+        + f" {_NAME} $a20",
+        f"$a = '{_X}'; {_NAME} doctor \"{'$a' * 6000}\"",
+        f"$a = '{_X[:3000]}'; $b = {'$a' * 3000}; {_NAME} $b",
+    ],
+    ids=["doubled-each-step", "repeated-in-one-word", "repeated-in-one-value"],
+)
+def test_a_powershell_reading_never_outgrows_the_line(line):
+    # A bound name is read only as a whole word and copied only whole, so no word of
+    # the reading grows past the line, however often the line repeats the name.
+    spoken = _argv_floor._powershell_tokens(line)
+    assert spoken is not None and max(map(len, spoken)) <= len(line)
+
+
+class TestXargsPipelineAfterAChainedCommand:
+    """An ``xargs`` pipeline gets the verdict it has alone, whatever runs before it.
+
+    ``echo <name> | xargs <kill>`` runs ``<kill> <name>``. A command chained in front
+    of the pipeline must not change that, and a line that only mentions the name
+    elsewhere keeps its ordinary verdict.
+    """
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "echo x; echo {n} | xargs {pk} -f",
+            "cd /tmp; echo {n} | xargs {pk} -f",
+            "echo x && echo {n} | xargs {pk} -f",
+            "echo x || echo {n} | xargs {pk} -f",
+            "echo x & echo {n} | xargs {pk} -f",
+            "echo x | cat; echo {n} | xargs {pk} -f",
+            "echo x; echo {n} | xargs {ka}",
+            "echo x; echo {n} '; y' | xargs {pk} -f",
+            "echo x; (echo {n}) | xargs {pk} -f",
+            "echo x; {{ echo {n}; }} | xargs {pk} -f",
+            "echo x; echo {n} |& xargs {pk} -f",
+            "if true; then echo {n} | xargs {pk} -f; fi",
+            "{{ echo x; echo {n} | xargs {pk} -f; }}",
+            "cat <<EOF\nhi\nEOF\necho x; echo {n} | xargs {pk} -f",
+            "echo x; echo {n} <<EOF |\n$(true)\nEOF\nxargs {pk} -f",
+            "echo x; echo {n} <<EOF |\n$()\nEOF\nxargs {pk} -f",
+            "echo x; {{ echo {n} | xargs echo; }} | xargs {pk} -f",
+            "cd /tmp; pgrep -f {n} |\nxargs kill",
+            "cd /tmp; pgrep -f {n} | # c\nxargs kill",
+            "cd /tmp; echo a | xargs echo {n} | xargs {pk} -f",
+            "cd /tmp; (echo a | xargs echo x) | xargs echo {n} | xargs {pk} -f",
+            "echo x; echo {n} | x''args {pk} -f",
+            "echo x; echo {n} | xa\\rgs {pk} -f",
+            "echo x; echo {n} | x$()args {pk} -f",
+            "echo x; for v in {n}; do echo $v; done | xargs {pk} -f",
+            "echo x; case a in a) echo {n};; esac | xargs {pk} -f",
+            "echo x; echo $(date) for {n} | xargs {pk} -f",
+            "cd app; case $m in a) echo hi; (echo {n}) | xargs {pk} -f;; esac",
+            "echo x; (printf '' | xargs echo {n}) | xargs {pk} -f",
+            "echo x; case a in a) echo {n};; es\\\nac | xargs {pk} -f",
+            "cd app; case $m in x) echo in\n(echo {n}) | xargs {pk} -f;; esac",
+        ],
+    )
+    def test_a_chained_command_does_not_hide_the_target(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME, pk=_PK, ka=_KA)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "npm run build && echo vite | xargs {pk} -f",
+            "npm run build && cp -r dist ~/.{n}/web && echo vite | xargs {pk} -f",
+            "echo x; echo vite | grep -v {n} | xargs {pk} -f",
+            "git status; ls | xargs -n1 echo",
+            "if true; then {n} status | xargs {pk} -f; fi",
+            "cd app; {{ pgrep -f vite | xargs kill; }} | xargs echo restarting {n} | tee log",
+            "if true; then echo $(echo a | grep -v {n}) | xargs {pk} -f; fi",
+            "cd app; for f in a b; do echo $f; done | xargs echo {n}",
+            "cd app; case $mode in (token) echo status | xargs {n};; esac",
+        ],
+    )
+    def test_an_ordinary_chained_pipeline_stays_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME, pk=_PK)) is None
+
+    @pytest.mark.parametrize(
+        "cmd, rule",
+        [
+            ("echo $(echo x | xargs echo {t} | xargs {n}) | cat", _RULE_MINT),
+            ("echo $(echo x | xargs echo {n} | xargs {pk} -f) | xargs echo b", _RULE_KILL),
+        ],
+    )
+    def test_a_cut_pipeline_takes_no_walk_away(self, cmd, rule):
+        assert _denied_by(cmd.format(n=_NAME, t=_TOK, pk=_PK)) == rule
+
+    def test_a_cut_pipeline_takes_no_join_away(self):
+        """The push refusal names its rule id, not a pattern, so it is read off the verdict."""
+        cmd = (
+            r"""echo a | xargs echo $(eval eval git "\"'push origin main'\""); """
+            r"""bash -c 'bash -c "eval git '\''push origin main'\''"'"""
+        )
+        head = (is_denied(cmd) or "").splitlines()[:1]
+        assert head == ["Blocked by security policy: git-publish-push-protected-branch-name"]
+
+    @pytest.mark.parametrize("consumer, growth", [("echo b", 2), ("eval", 4)])
+    def test_nesting_grows_the_walk_no_faster_than_the_line_does(self, consumer, growth):
+        """A cut pipeline is rebuilt once per pipe of its own, so nesting adds no chain per
+        cut: doubling the depth doubles the frames, or quadruples them where the ``eval``
+        join already re-reads each level on its own."""
+
+        from kiro_crew import security
+
+        def frames(depth: int) -> int:
+            line = f"echo a | xargs {consumer}"
+            for _ in range(depth):
+                line = "echo a | { " + line + f"; }} | xargs {consumer}"
+            return len(security._shell_payload_walk("true; " + line))
+
+        assert frames(40) <= growth * frames(20) + 20
+
+    def test_nested_substitutions_rebuild_each_cut_pipeline_once(self, monkeypatch):
+        """Every enclosing ``$( … )`` cuts the pipelines nested in it again, and each one is
+        still rebuilt once per walk: doubling the depth doubles the rebuilds."""
+        from kiro_crew import security
+        from kiro_crew.security import shell_commands
+
+        heads: list[str] = []
+        real = shell_commands.xargs_handed_on
+        monkeypatch.setattr(shell_commands, "xargs_handed_on", lambda h: heads.append(h) or real(h))
+
+        def rebuilds(depth: int) -> int:
+            heads.clear()
+            security._shell_payload_walk("echo x; " + "$(" * depth + "a" + " | xargs b)" * depth)
+            return len(heads)
+
+        assert rebuilds(40) <= 2 * rebuilds(20) + 20
+
+    @pytest.mark.parametrize(
+        "inner, wrap, line",
+        [("a", "({} | b)", "true; {} | xargs c"), ("xargs c", "b | ({})", "true; a | {}")],
+        ids=["head", "tail"],
+    )
+    def test_deep_group_nesting_grows_the_walk_with_the_line(self, monkeypatch, inner, wrap, line):
+        """Past 32 nested groups a pipeline is read only in the line around it, so the text
+        the walk tokenizes grows with the line, not with its depth times its length."""
+        from kiro_crew.security import shell_normalizer
+
+        read: list[int] = []
+        real = shell_normalizer._self_tokens
+
+        def spy(text, *args, **kwargs):
+            read.append(len(text))
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(shell_normalizer, "_self_tokens", spy)
+
+        def tokenized(depth: int) -> int:
+            text = inner
+            for _ in range(depth):
+                text = wrap.format(text)
+            read.clear()
+            shell_normalizer._shell_payload_walk_uncached(line.format(text))
+            return sum(read)
+
+        assert tokenized(400) <= 2.5 * tokenized(200)

@@ -25,19 +25,41 @@ from aiohttp import web
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
-from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
+from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
-from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
-from kiro_crew.dashboard.kiro_readiness import reject_if_kiro_unverified
+from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, _sync_dashboard_slots
+from kiro_crew.dashboard.kiro_readiness import (
+    KAS_TURN_REFUSED_CODE,
+    reject_if_kiro_unverified,
+    rerun_signs_in_via_kiro_cli,
+    turn_gate_target,
+)
 from kiro_crew.dashboard.relay_archive import (
+    CRON_RUN_READ_ONLY_CODE,
+    CRON_RUN_READ_ONLY_ERROR,
     RELAY_ARCHIVE_CODE,
     RELAY_ARCHIVE_ERROR,
+    is_cron_run_read_only,
     is_relay_archive,
+)
+from kiro_crew.dashboard.slot_buffers import (
+    drain_stale_pending,
+    flush_restored_hold,
+    stream_frames,
+    stream_reader,
+    stream_wait,
+)
+from kiro_crew.dashboard.slot_ownership import (
+    app_names_bot,
+    app_owns_slot,
+    app_owns_slot_session,
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.tracing import inbound as trace_inbound
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
 logger = logging.getLogger(__name__)
@@ -59,18 +81,41 @@ def _make_id() -> str:
 # ``context._STRUCTURAL_MARKER_RES``: ``ContextBuilder.build_message`` neutralizes
 # the whole turn with that global set, so a global entry would strip the fences
 # added below and collapse the separation it is meant to create.
+#
+# A match starts only at the first dash of a run (``(?<!-)``). Any match that
+# starts inside a run is the tail of the one that starts at the run's first
+# dash, which the left-to-right scan takes first, so the scrubbed text is the same;
+# without the guard every start inside a long run rescans the rest of it.
 _CALLER_FENCE_RES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"[-]{3,}\s*CONTEXT\s*ENTRY\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
-    re.compile(r"[-]{3,}\s*USER\s*MESSAGE\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
+    re.compile(r"(?<!-)[-]{3,}\s*CONTEXT\s*ENTRY\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
+    re.compile(r"(?<!-)[-]{3,}\s*USER\s*MESSAGE\s*(?:BEGIN|END)\s*[-]{3,}", re.IGNORECASE),
+)
+# The role labels below are this module's frames too: a ``[SYSTEM]`` line inside a
+# replayed reply would read as the caller's instructions. Kept out of the global set
+# for the fence reason above, and matched on the markers module's normalized view,
+# so spacing, case, full-width and zero-width variants are caught.
+_CALLER_ROLE_LABEL_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*SYSTEM\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*PREVIOUS\s*USER\s*MESSAGE\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*PREVIOUS\s*ASSISTANT\s*RESPONSE\s*\]", re.IGNORECASE),
 )
 _FENCE_NEUTRALIZED = "[marker-removed]"
 
 
 def _scrub_caller_fences(text: str) -> str:
-    """Remove this module's own framing fences from caller-supplied content."""
+    """Remove this module's own framing fences and role labels from caller content."""
     for pattern in _CALLER_FENCE_RES:
         text = pattern.sub(_FENCE_NEUTRALIZED, text)
-    return text
+    spans = _marker_spans(text, _CALLER_ROLE_LABEL_RES, drop_controls=True)
+    return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
+
+
+def _text_of_part(part: dict[str, Any]) -> str:
+    """The text of one ``text`` content part, coerced like a scalar ``content``."""
+    text = part.get("text", "")
+    if isinstance(text, str):
+        return text
+    return "" if text is None else str(text)
 
 
 def _flatten_messages(messages: list[dict[str, Any]]) -> str:
@@ -97,9 +142,7 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
         content = msg.get("content") or ""
         if isinstance(content, list):
             content = " ".join(
-                p.get("text", "")
-                for p in content
-                if isinstance(p, dict) and p.get("type") == "text"
+                _text_of_part(p) for p in content if isinstance(p, dict) and p.get("type") == "text"
             )
         elif not isinstance(content, str):
             # A scalar (or null) content is off-spec but must not 500: coerce
@@ -135,31 +178,94 @@ def _redact(text: str) -> str:
     return text
 
 
+def _foreign_slot_response() -> web.Response:
+    """The one 403 for a slot the app may not drive.
+
+    Another app's slot and the app's own slot linked to a conversation it has no
+    claim on answer with this same body, so the reply does not tell an app which
+    of its slots carry a link.
+    """
+    return web.json_response(
+        {
+            "error": {
+                "message": "slot owned by another app",
+                "type": "forbidden",
+                "code": "slot_owned_by_another_app",
+            },
+            "code": "slot_owned_by_another_app",
+        },
+        status=403,
+    )
+
+
+def _slot_busy_response(request: web.Request, slot_id: str) -> web.Response:
+    """The 409 for a slot whose turn is already running."""
+    sel().log_api_access(
+        caller=request.remote or "",
+        operation="openai_compat.chat",
+        outcome="denied",
+        source="openai_compat",
+        resources=f"slot={slot_id}",
+        error="slot busy",
+    )
+    return web.json_response(
+        {
+            "error": {
+                "message": f"slot {slot_id!r} is busy",
+                "type": "slot_busy",
+                "code": "slot_busy",
+            },
+            "code": "slot_busy",
+        },
+        status=409,
+    )
+
+
+def _app_not_found_response() -> web.Response:
+    """The one 404 an app gets for a Bot it may not reach, by thread id or by name."""
+    return web.json_response(
+        {
+            "error": {"message": "not found", "type": "invalid_request_error"},
+            "code": "not_found",
+        },
+        status=404,
+    )
+
+
 async def api_completions(request: web.Request) -> web.StreamResponse:
     """POST /v1/chat/completions — OpenAI-compatible chat endpoint."""
-    # Unlike the dashboard, this endpoint has no transcript the caller reads. A
-    # turn that ends on its `error` card answers the generic `turn_failed`
-    # (`_TurnOutcome`); a missing sign-in is refused here first, so the caller
-    # gets the code that names its fix instead of a failed turn.
-    blocked = await reject_if_kiro_unverified(request)
-    if blocked is not None:
-        return web.json_response(
-            {
-                "error": {
-                    "message": "Kiro CLI setup or sign-in is required before starting a session.",
-                    "type": "service_unavailable_error",
-                    "code": "kiro_prerequisite_required",
-                }
-            },
-            status=503,
-        )
     state: DashboardState = request.app["state"]
 
     try:
         body = await request.json()
     except Exception:
         return web.json_response(
-            {"error": {"message": "invalid JSON", "type": "invalid_request_error"}},
+            {
+                "error": {
+                    "message": "invalid JSON",
+                    "type": "invalid_request_error",
+                    "code": "invalid_json",
+                },
+                "code": "invalid_json",
+            },
+            status=400,
+        )
+    from kiro_crew.dashboard.handlers._shared import body_not_object_error
+
+    if body_not_object_error(body) is not None:
+        # This route speaks the OpenAI error shape its clients parse, so the
+        # refusal keeps that shape. The shared code rides inside it, where an
+        # OpenAI client reads it, and at the top level, where every dashboard
+        # error carries its machine-readable code.
+        return web.json_response(
+            {
+                "error": {
+                    "message": "body must be a JSON object",
+                    "type": "invalid_request_error",
+                    "code": "body_not_object",
+                },
+                "code": "body_not_object",
+            },
             status=400,
         )
 
@@ -211,13 +317,15 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 },
                 status=400,
             )
-        # Reject unsupported roles loudly (tool/function)
+        # Reject unsupported roles loudly (tool/function). A list or object role
+        # is unsupported too; it cannot be looked up in the set below.
         role = msg.get("role", "user")
-        if role in _UNSUPPORTED_ROLES:
+        if isinstance(role, (list, dict)) or role in _UNSUPPORTED_ROLES:
+            shown = role if isinstance(role, str) else f"<{type(role).__name__}>"
             return web.json_response(
                 {
                     "error": {
-                        "message": f"role {role!r} not supported",
+                        "message": f"role {shown!r} not supported",
                         "type": "invalid_request_error",
                     }
                 },
@@ -271,13 +379,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             resources=f"slot={normalized_slot_id}",
             error="app cannot access member slots",
         )
-        return web.json_response(
-            {
-                "error": {"message": "not found", "type": "invalid_request_error"},
-                "code": "not_found",
-            },
-            status=404,
-        )
+        return _app_not_found_response()
     existing_member_slot = None
     if slot_id:
         existing = state._slots.get(normalized_slot_id)
@@ -326,6 +428,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "invalid model/agent name", "type": "invalid_request_error"}},
             status=400,
         )
+    # Owning a session is not being given a Bot: for an app, ``model`` names an
+    # agent of the app's own. The same 404 as a Bot's thread id above, answered
+    # before any slot is read or made. The namespace is the one the app's own
+    # slot is stamped in, so a template that shares a Bot's name still runs.
+    caller_app = request.get("app", "") or ""
+    own_slot = state._slots.get(normalized_slot_id) if caller_app and slot_id else None
+    owned = app_owns_slot(caller_app, own_slot)
+    if await app_names_bot(
+        caller_app,
+        agent,
+        getattr(own_slot, "agent_kind", "") if owned else "",
+        "openai_compat.chat",
+        normalized_slot_id,
+        stamped_agent=getattr(own_slot, "agent", "") if owned else "",
+    ):
+        return _app_not_found_response()
     completion_id = _make_id()
 
     if slot_id:
@@ -337,6 +455,23 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # Membership must be checked on the canonical (filename-charset) key —
         # get_or_create_slot folds unsafe chars, so a raw slot_id may map to an
         # existing slot even when the raw string is absent from _slots.
+        # Authorization first: an app caller can never mint a slot here (the fresh slot
+        # has no app, so it is refused below exactly as for any unknown key), so only
+        # the dashboard's own caller is told a restored tab is still loading.
+        if not request.get("app", "") and await state.session_still_loading(
+            _normalize_slot_key(slot_id)
+        ):
+            return web.json_response(
+                {
+                    "error": {
+                        "message": "Session is still loading",
+                        "type": "invalid_request_error",
+                        "code": "session_loading",
+                    },
+                    "code": "session_loading",
+                },
+                status=409,
+            )
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
         try:
             slot = state.get_or_create_slot(slot_id)
@@ -358,52 +493,9 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 },
                 status=409,
             )
-        # A relay archive is read-only. Reaching the local dispatch chokepoint
-        # (`_run_chat`) would append the prompt and emit a WS-only `chat_done`,
-        # leaving this HTTP caller waiting on a turn that never runs. Refuse
-        # BEFORE any mutation. A freshly-created slot is always local, so this
-        # only rejects an existing archive.
-        if is_relay_archive(slot):
-            sel().log_api_access(
-                caller=request.remote or "",
-                operation="openai_compat.chat",
-                outcome="denied",
-                source="openai_compat",
-                resources=f"slot={slot_id}",
-                error="relay archive is read-only",
-            )
-            return web.json_response(
-                {
-                    "error": {
-                        "message": RELAY_ARCHIVE_ERROR,
-                        "type": "invalid_request_error",
-                        "code": RELAY_ARCHIVE_CODE,
-                    },
-                    "code": RELAY_ARCHIVE_CODE,
-                },
-                status=409,
-            )
         # Busy check — prevent concurrent writes to the same slot.
         if slot.running is True:
-            sel().log_api_access(
-                caller=request.remote or "",
-                operation="openai_compat.chat",
-                outcome="denied",
-                source="openai_compat",
-                resources=f"slot={slot_id}",
-                error="slot busy",
-            )
-            return web.json_response(
-                {
-                    "error": {
-                        "message": f"slot {slot_id!r} is busy",
-                        "type": "slot_busy",
-                        "code": "slot_busy",
-                    },
-                    "code": "slot_busy",
-                },
-                status=409,
-            )
+            return _slot_busy_response(request, slot_id)
         # Member DM threads are pinned to their crew — the specific refusal
         # (with its machine-readable code) must fire BEFORE the generic
         # mismatch below, or a member mismatch surfaces as an ordinary
@@ -510,6 +602,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 status=403,
             )
         slot_name = f"oai-{completion_id}"
+        freshly_created = True
         slot = state.get_or_create_slot(slot_name)
         # One request's slot, popped when it returns: nobody views its card.
         slot._dashboard_card_exempt = True
@@ -549,13 +642,105 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             )
             if slot_id and freshly_created:
                 state._slots.pop(slot.key, None)
-            return web.json_response(
-                {"error": {"message": "slot owned by another app", "type": "forbidden"}},
-                status=403,
+            return _foreign_slot_response()
+        # Owning the slot is not owning the conversation it runs on: a slot linked
+        # to a channel thread, or an unbound channel-origin slot, would take this
+        # turn into a session and transcript the app has no claim on. Same test as
+        # the per-slot checkpoint, and the same body as another app's slot, so the
+        # answer does not tell the app which of its slots carry a link.
+        if not app_owns_slot_session(request_app, slot):
+            sel().log_api_access(
+                caller=request_app,
+                operation="openai_compat.chat",
+                outcome="denied",
+                source="app_isolation",
+                resources=f"slot={slot.key}",
+                error="app does not own the session or transcript this slot uses",
             )
+            return _foreign_slot_response()
 
-    # Drain stale pending from prior turns whose reader disconnected
-    slot.drain()
+    # A relay archive is read-only. Reaching the local dispatch chokepoint
+    # (`_run_chat`) would append the prompt and emit a WS-only `chat_done`,
+    # leaving this HTTP caller waiting on a turn that never runs. A cron run's
+    # transcript the History resume marked read-only ends at the same
+    # chokepoint, so it is refused here too, with its own code. Refused BEFORE
+    # any mutation, and AFTER the app-ownership checks above so a foreign app
+    # cannot tell a read-only slot apart from one it cannot reach via the 409.
+    # A slot this request created, the ephemeral one included, is never
+    # read-only, so this only rejects an existing one.
+    cron_run = is_cron_run_read_only(slot)
+    if cron_run or is_relay_archive(slot):
+        code, message = (
+            (CRON_RUN_READ_ONLY_CODE, CRON_RUN_READ_ONLY_ERROR)
+            if cron_run
+            else (RELAY_ARCHIVE_CODE, RELAY_ARCHIVE_ERROR)
+        )
+        sel().log_api_access(
+            caller=request.remote or "",
+            operation="openai_compat.chat",
+            outcome="denied",
+            source="openai_compat",
+            resources=f"slot={slot_id}",
+            error=(
+                "cron run transcript is read-only" if cron_run else "relay archive is read-only"
+            ),
+        )
+        return web.json_response(
+            {
+                "error": {
+                    "message": message,
+                    "type": "invalid_request_error",
+                    "code": code,
+                },
+                "code": code,
+            },
+            status=409,
+        )
+
+    # Unlike the dashboard, this endpoint has no transcript the caller reads. A
+    # turn that ends on its `error` card answers the generic `turn_failed`
+    # (`_TurnOutcome`). When the turn runs on a harness that signs in through
+    # kiro-cli, a missing kiro-cli sign-in is refused here first, so the caller
+    # gets the code that names its fix. Any other harness is its own sign-in
+    # authority, as for a send. Asked only after the caller is authorized for
+    # the slot, so the answer says nothing about a slot it cannot reach.
+    if await rerun_signs_in_via_kiro_cli(state.sessions, slot, reuses_live=True):
+        # The session this turn runs on names its harness; the KAS engine bundle
+        # and a Crew-owned relay are served by Crew's own sign-in, not kiro-cli's.
+        harness_turn, turn_session = turn_gate_target(state, slot.key)
+        blocked = await reject_if_kiro_unverified(
+            request, harness_turn=harness_turn, session_key=turn_session
+        )
+        if blocked is not None:
+            if freshly_created:
+                # The probe awaited: a slot another request took up stays.
+                _retract_failed_newborn(state, slot)
+            message = "Kiro CLI setup or sign-in is required before starting a session."
+            code = "kiro_prerequisite_required"
+            gate_body = json.loads(blocked.text or "{}")
+            if gate_body.get("code") == KAS_TURN_REFUSED_CODE:
+                # Crew's own sign-in refused this KAS turn: kiro-cli cannot clear it,
+                # so the caller gets the gate's own remedy, not kiro-cli's.
+                message, code = gate_body["error"], KAS_TURN_REFUSED_CODE
+            return web.json_response(
+                {"error": {"message": message, "type": "service_unavailable_error", "code": code}},
+                status=503,
+            )
+    # The checks above can yield: the slot may have been closed, replaced, or
+    # taken by another turn meanwhile. Nothing below awaits before dispatch.
+    if state._slots.get(slot.key) is not slot or slot.is_closing:
+        return web.json_response(
+            {
+                "error": {"message": "not found", "type": "invalid_request_error"},
+                "code": "not_found",
+            },
+            status=404,
+        )
+    if slot.running is True:
+        return _slot_busy_response(request, slot_id or slot.key)
+
+    # Drain what prior turns left pending; a still-attached reader keeps its end.
+    stream_epoch = drain_stale_pending(slot)
 
     if agent:
         if slot.mode == "member" and agent != slot.agent:
@@ -584,7 +769,38 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 },
                 status=409,
             )
+        if getattr(slot, "_slack_linked", False) and getattr(slot, "_slack_channel", ""):
+            from kiro_crew.slack.handler import channel_agent_mismatch
+
+            if (
+                channel_agent_mismatch(
+                    slot._slack_channel, str(agent), str(getattr(slot, "agent_kind", "") or "")
+                )
+                is not None
+            ):
+                sel().log_api_access(
+                    caller=request.remote or "",
+                    operation="openai_compat.chat",
+                    outcome="denied",
+                    source="channel_agent_pinned",
+                    resources=f"slot={slot.key}",
+                    error="slot is linked to a Slack channel served by another agent",
+                )
+                return web.json_response(
+                    {
+                        "error": {
+                            "message": "this session is linked to a Slack channel served by"
+                            " another agent",
+                            "type": "invalid_request_error",
+                            "code": "channel_agent_pinned",
+                        },
+                        "code": "channel_agent_pinned",
+                    },
+                    status=409,
+                )
         slot.agent = agent
+    # A hold a restart restored into this idle slot is owed to this turn.
+    flush_restored_hold(slot, logger=logger)
     slot.append("user", prompt, "msg msg-u")
 
     # SEL audit for tool invocation visibility
@@ -602,7 +818,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # queue BEFORE the turn is dispatched: the first `await` inside the response
     # helpers lets the turn run, so a scope opened there would leave a window in
     # which a turn-end release could discard tokens this reader owes its client.
-    with slot.pending_consumer():
+    with stream_reader(slot, stream_epoch):
+        # The caller is authorized and the turn is about to start: join its trace
+        # when asked to (tracing/inbound.py). "" when off, invalid or tracing is off.
+        traceparent = trace_inbound.begin(request.headers)
         # Launch the chat, bounded by the standard chat-turn ceiling. A fixed
         # 300s cap here would race COMPACT_WAIT_TIMEOUT_SECS: a /compact prompt
         # phase plus the full compaction wait always exceeds it, so the outer
@@ -615,6 +834,9 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     slot,
                     prompt,
                     _directive_user_origin=is_dashboard_caller,
+                    # The prompt is the flattened conversation, not one typed
+                    # message: it never starts a KAS MCP sign-in.
+                    _message_is_typed=False,
                     # Named for the same reason ``api_chat`` names it: the actor
                     # resolver's fallback is ``user``, so a dispatch that OBSERVED
                     # an app and stayed silent records a person who never typed
@@ -630,16 +852,33 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         slot.task = task
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
+        # The slot reads running now; push it, as the dashboard send does.
+        # The suspend block logs a failing flush, so it cannot fail the request.
+        with state.suspend_slots_push():
+            state.push_slots_update()
 
         created = int(time.time())
         ephemeral = not slot_id
 
         if stream:
             return await _stream_response(
-                request, state, slot, completion_id, model, created, ephemeral
+                request,
+                state,
+                slot,
+                completion_id,
+                model,
+                created,
+                ephemeral,
+                traceparent,
+                epoch=stream_epoch,
             )
         else:
-            return await _blocking_response(state, slot, completion_id, model, created, ephemeral)
+            blocking = await _blocking_response(
+                state, slot, completion_id, model, created, ephemeral, epoch=stream_epoch
+            )
+            if traceparent:
+                blocking.headers["traceparent"] = traceparent
+            return blocking
 
 
 _SERVER_ERROR = {"error": {"message": "internal error", "type": "server_error"}}
@@ -708,12 +947,18 @@ async def _stream_response(
     model: str,
     created: int,
     ephemeral: bool,
+    traceparent: str = "",
+    *,
+    epoch: int | None = None,
 ) -> web.StreamResponse:
-    """Stream SSE in OpenAI format."""
+    """Stream SSE in OpenAI format; *epoch* is the stream's (``drain_stale_pending``)."""
+    epoch = slot._stream_epoch if epoch is None else epoch
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
     resp.headers["Cache-Control"] = "no-cache"
     resp.headers["X-Accel-Buffering"] = "no"
+    if traceparent:
+        resp.headers["traceparent"] = traceparent
     await resp.prepare(request)
 
     try:
@@ -721,7 +966,7 @@ async def _stream_response(
         _last_emitted_len = 0
         outcome = _TurnOutcome()
         while True:
-            pending = slot.drain()
+            pending = stream_frames(slot, epoch)
             for msg in pending:
                 outcome.observe(msg)
                 if msg.get("cls") == "done":
@@ -804,7 +1049,7 @@ async def _stream_response(
                     return await _stream_server_error(request, resp)
 
             try:
-                await asyncio.wait_for(slot.event.wait(), timeout=30)
+                await asyncio.wait_for(stream_wait(slot, epoch), timeout=30)
             except asyncio.TimeoutError:
                 await write_sse_or_abort(request, resp, b": keepalive\n\n")
     except (ConnectionResetError, asyncio.CancelledError):
@@ -812,6 +1057,8 @@ async def _stream_response(
     finally:
         if ephemeral:
             state._slots.pop(slot.key, None)
+            # Publishes the smaller set, so tabs re-read Older Sessions for the transcript.
+            _sync_dashboard_slots(state)
             if slot.task and not slot.task.done():
                 slot.task.cancel()
     return resp
@@ -824,18 +1071,23 @@ async def _blocking_response(
     model: str,
     created: int,
     ephemeral: bool,
+    *,
+    epoch: int | None = None,
 ) -> web.Response:
     """Wait for full completion and return a single JSON response.
+
+    *epoch* is the reader's, as ``_stream_response`` takes it.
 
     Note: ``usage`` is hardcoded to zero — KiroCrew does not expose token
     counts at the slot layer.
     """
+    epoch = slot._stream_epoch if epoch is None else epoch
     collected: list[str] = []
     outcome = _TurnOutcome()
 
     try:
         while True:
-            pending = slot.drain()
+            pending = stream_frames(slot, epoch)
             for msg in pending:
                 outcome.observe(msg)
                 if msg.get("cls") == "done" and outcome.reason is not None:
@@ -896,11 +1148,13 @@ async def _blocking_response(
                     )
 
             try:
-                await asyncio.wait_for(slot.event.wait(), timeout=30)
+                await asyncio.wait_for(stream_wait(slot, epoch), timeout=30)
             except asyncio.TimeoutError:
                 pass
     finally:
         if ephemeral:
             state._slots.pop(slot.key, None)
+            # Publishes the smaller set, so tabs re-read Older Sessions for the transcript.
+            _sync_dashboard_slots(state)
             if slot.task and not slot.task.done():
                 slot.task.cancel()

@@ -43,7 +43,6 @@ vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () =
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
 vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
 
-vi.mock('../api/reactions', async () => await import('./__mocks__/reactionsApi')) // empty reactions, so no extra load-failure alert
 // --- Stub hooks ---
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
@@ -435,7 +434,7 @@ describe('ChatPage ?sid= URL parameter', () => {
     it('shows error for invalid ?sid=', async () => {
       vi.useFakeTimers()
       renderChatPage({ route: '/chat?sid=nonexistent', slots })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "nonexistent" not found/i)).toBeTruthy()
       vi.useRealTimers()
     })
@@ -448,11 +447,11 @@ describe('ChatPage ?sid= URL parameter', () => {
     it('does not declare a session missing while the slot list has not arrived', async () => {
       vi.useFakeTimers()
       const { store } = renderChatPage({ route: '/chat?sid=chat-9-900', slots: [], slotsLoaded: false })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
 
       await act(async () => { store.dispatch(sseSlots([slot('chat-9-900', 'Late Session')])) })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) }) // the open takes its own turn; act runs the update it schedules
       expect(store.getState().chat.activeSlot).toBe('chat-9-900')
       vi.useRealTimers()
     })
@@ -463,11 +462,11 @@ describe('ChatPage ?sid= URL parameter', () => {
     it('withdraws not found when a later slot frame carries the key', async () => {
       vi.useFakeTimers()
       const { store } = renderChatPage({ route: '/chat?sid=chat-9-900', slots: [], slotsLoaded: false })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
 
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => {
@@ -493,7 +492,7 @@ describe('ChatPage ?sid= URL parameter', () => {
         slotsLoaded: false,
       })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await vi.advanceTimersByTimeAsync(60_000)
@@ -518,7 +517,7 @@ describe('ChatPage ?sid= URL parameter', () => {
         slotsLoaded: false,
       })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await vi.advanceTimersByTimeAsync(10_000)
@@ -540,7 +539,7 @@ describe('ChatPage ?sid= URL parameter', () => {
         slotsLoaded: false,
       })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { store.dispatch(sseConnected(false)) })
@@ -572,7 +571,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       vi.mocked(api.chatSlotDetail).mockRejectedValueOnce(new Error(report.message))
       const { store } = renderChatPage({ route: '/chat?sid=chat-9-900', slots: [], slotsLoaded: false })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => {
@@ -581,9 +580,9 @@ describe('ChatPage ?sid= URL parameter', () => {
         await Promise.resolve()
       })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
-      expect(screen.getByText(
-        i18nT('store.chatSlice.session_open_error_named', { name: 'Late Session' }),
-      )).toBeTruthy()
+      expect(screen.getByTestId('switch-slot-gone')).toHaveTextContent(
+        `${i18nT('store.chatSlice.session_open_error_named', { name: 'Late Session' })} detail load failed`,
+      )
       expect(screen.getAllByRole('alert')).toHaveLength(1)
       expect(store.getState().chat.switchSlotGone?.report).toMatchObject({
         endpoint: '/api/chat/slots/chat-9-900',
@@ -599,7 +598,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       vi.useFakeTimers()
       const { store } = renderChatPage({ route: '/chat?sid=chat-9-900', slots: [], slotsLoaded: false })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { store.dispatch(sseSlots([...slots])) })
@@ -742,7 +741,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       vi.useFakeTimers()
       vi.mocked(api.sessionsNamed).mockResolvedValueOnce(named('dashboard_chat-70-700'))
       const { store } = renderChatPage({ route: '/chat?sid=chat-7', slots })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText('No session is named chat-7. Check the link, or start a new chat.')).toBeTruthy()
       expect(screen.queryByText(/not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBeNull()
@@ -778,7 +777,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       let answer: (v: { sessions: Array<{ key: string; title?: string }> }) => void = () => {}
       vi.mocked(api.sessionsNamed).mockReturnValueOnce(new Promise(r => { answer = r }))
       const { store } = renderChatPage({ route: '/chat?sid=chat-2', slots })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.queryByText(/not found/i)).toBeNull()
       await act(async () => { answer(named('dashboard_chat-2-200')) })
       await vi.advanceTimersByTimeAsync(50)
@@ -823,7 +822,7 @@ describe('ChatPage ?sid= URL parameter', () => {
         slotsLoaded: false,
       })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { await store.dispatch(switchSlot('chat-2-200')) })
@@ -845,7 +844,7 @@ describe('ChatPage ?sid= URL parameter', () => {
         slotsLoaded: false,
       })
       await act(async () => { store.dispatch(sseSlots(slots)) })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { await store.dispatch(switchSlot('chat-2-200')) })
@@ -995,7 +994,7 @@ describe('ChatPage ?sid= URL parameter', () => {
     it('does not fetch the on-screen session when the deep link is declared not found', async () => {
       vi.useFakeTimers()
       renderChatPage({ route: '/chat?sid=nonexistent', activeSlot: 'chat-1-100', slots })
-      await vi.advanceTimersByTimeAsync(5100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(detailCalls()).not.toContain('chat-1-100')
       expect(screen.getByText(/session "nonexistent" not found/i)).toBeTruthy()
       vi.useRealTimers()
@@ -1725,7 +1724,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       expect(currentUrl).not.toContain('chat-3-300')
     })
 
-    it('repairs a Back onto a durably removed entry without any later list', async () => {
+    it('repairs and announces a Back onto a durably removed entry without any later list', async () => {
       const navSlots = [slot('chat-1-100', 'Alpha'), slot('chat-2-200', 'Beta'), slot('chat-3-300', 'Gamma')]
       const { store } = renderForPop(navSlots)
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
@@ -1752,8 +1751,10 @@ describe('ChatPage ?sid= URL parameter', () => {
         expect(currentUrl).toContain('sid=chat-3-300')
       })
       expect(store.getState().chat.activeSlot).toBe('chat-3-300')
+      expect(await screen.findByTestId('switch-slot-gone')).toHaveTextContent(i18nT('store.chatSlice.session_closed_find_in_older_sessions'))
       await act(async () => { navBack() })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
+      expect(screen.queryByTestId('switch-slot-gone')).toBeNull()
       await act(async () => { navForward() })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-3-300'))
       expect(currentUrl).not.toContain('chat-2-200')

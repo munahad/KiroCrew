@@ -38,6 +38,7 @@ def _clean(_floor_monkeypatch, tmp_path):
     _floor_monkeypatch.setattr(_mig, "_failed", {})
     _floor_monkeypatch.setattr(_mig, "_lock", None)
     _floor_monkeypatch.setattr(_mig, "_usable", lambda name: "")
+    _floor_monkeypatch.setattr(_mig, "_unreadable_logged", False, raising=False)
     yield
 
 
@@ -63,6 +64,7 @@ class _State:
     def __init__(self, *slots: Any) -> None:
         self._slots = {s.key: s for s in slots}
         self.notices: list[tuple[str, str, str]] = []
+        self.copies: list[Any] = []
         self.conversation_log = None
         self._background_tasks: set[Any] = set()
         # The dashboard's start-up restore ran and finished.
@@ -72,8 +74,9 @@ class _State:
     def push_slots_update(self) -> None:
         pass
 
-    def notify(self, category: str, title: str, body: str) -> None:
+    def notify(self, category: str, title: str, body: str, *, i18n: Any = None) -> None:
         self.notices.append((category, title, body))
+        self.copies.append(i18n)
 
 
 def _answer(code: str | None, status: int = 409):
@@ -159,6 +162,14 @@ async def test_E1_a_permanent_refusal_never_advances_the_name_and_tells_the_pers
     assert switch.mig._failed == {"bad": "agent_choice_unavailable"}
     assert switch.mig.read_applied() == "kirocrew-conductor"
     assert len(state.notices) == 1 and "bad (agent_choice_unavailable)" in state.notices[0][2]
+    assert state.notices[0][1] == _mig.NOTE_COPY["crew_mode_chats_not_moved"][0]
+    # The bell renders the note in the dashboard's language from its copy id.
+    assert state.copies == [
+        {
+            "id": "crew_mode_chats_not_moved",
+            "params": {"target": "better-conductor", "names": "bad (agent_choice_unavailable)"},
+        }
+    ]
     # The idle loop does not hammer a permanent refusal, nor repeat the notice.
     n = len(switch.calls)
     await switch.mig.reconcile(state, retry_failed=False)
@@ -346,6 +357,17 @@ async def test_F3_a_template_installed_later_heals_without_a_config_edit(switch,
     state = _State(root)
     assert await switch.mig.reconcile(state) is None
     assert "until it is installed" in state.notices[0][2]
+    assert state.notices[0][1] == _mig.NOTE_COPY["crew_mode_agent_unusable"][0]
+    assert state.copies == [
+        {
+            "id": "crew_mode_agent_unusable",
+            "params": {
+                "configured": "new-conductor",
+                "why": "agent_not_found",
+                "fallback": "kirocrew-conductor",
+            },
+        }
+    ]
     # Installed now; the next idle tick checks the name again and moves the root.
     verdict["why"] = ""
     await switch.mig.reconcile(state, retry_failed=False)
@@ -377,6 +399,22 @@ def test_E6_usable_asks_the_template_namespace_and_refuses_an_unknown_template(m
     assert mig._usable("kirocrew-conductor") == ""
     assert asked and set(asked) == {"template"}
     assert mig._usable("../x") == "invalid_agent_name"
+
+
+@pytest.mark.parametrize("copy_id", sorted(_mig.NOTE_COPY))
+def test_the_stored_english_is_the_catalog_english(copy_id):
+    """The bell renders the copy id; the OS banner and the feed read the stored text."""
+    import json
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "website" / "src" / "i18n" / "locales"
+    copy = json.loads((root / "en.manual.json").read_text(encoding="utf-8"))
+    note = copy["components"]["notifications"]["systemNote"]
+    title, body = _mig.NOTE_COPY[copy_id]
+    assert note[f"{copy_id}_title"] == title
+    catalog = re.sub(r"\{\{(\w+)\}\}", r"{\1}", note[f"{copy_id}_body"])
+    assert catalog.replace("{productName}", "Kiro Crew") == body
 
 
 def test_E10_a_migration_switch_counts_no_turned_on():
@@ -500,3 +538,78 @@ async def test_E13_the_reconcile_defers_while_the_restore_runs_and_on_a_headless
     out = await switch.mig.reconcile(still)
     assert out == {"moved": ["r"], "pending": []}
     assert switch.mig.read_applied() == "better-conductor"
+
+
+# ── E14: an unreadable state file is not a first start ──
+
+
+@pytest.mark.asyncio
+async def test_E14_a_state_file_with_a_utf8_bom_still_migrates(switch, monkeypatch):
+    """A hand edit saved with a byte-order mark names the same conductor."""
+    path = switch.mig._state_path()
+    path.write_bytes(b'\xef\xbb\xbf{"applied": "kirocrew-conductor"}\n')
+    _target(monkeypatch)
+    root = _slot("r")
+    out = await switch.mig.reconcile(_State(root))
+    assert out == {"moved": ["r"], "pending": []}
+    assert root.agent == "better-conductor"
+    assert switch.mig.read_applied() == "better-conductor"
+
+
+@pytest.mark.asyncio
+async def test_E14_a_failed_read_records_nothing_and_a_later_pass_migrates(switch, monkeypatch):
+    switch.mig.write_applied("kirocrew-conductor")
+    path = switch.mig._state_path()
+    before = path.read_bytes()
+    _target(monkeypatch)
+    root = _slot("r")
+    state = _State(root)
+    real_read_text = type(path).read_text
+
+    def held(self, *a, **k):
+        if self == path:
+            raise PermissionError(13, "being used by another process")
+        return real_read_text(self, *a, **k)
+
+    with patch.object(type(path), "read_text", held):
+        assert await switch.mig.reconcile(state) is None
+    assert path.read_bytes() == before
+    assert switch.calls == [] and root.agent == "kirocrew-conductor"
+    # The handle is gone by the retry loop's next pass.
+    out = await switch.mig.reconcile(state, retry_failed=False)
+    assert out == {"moved": ["r"], "pending": []}
+    assert switch.mig.read_applied() == "better-conductor"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [b"{not json", b"{}\n", b'{"applied": ""}\n', b"[]\n"])
+async def test_E14_an_unparseable_state_file_stays_unmoved_with_one_warning(
+    switch, monkeypatch, caplog, content
+):
+    path = switch.mig._state_path()
+    path.write_bytes(content)
+    _target(monkeypatch)
+    root = _slot("r")
+    state = _State(root)
+    with caplog.at_level("WARNING", logger=switch.mig.__name__):
+        assert await switch.mig.reconcile(state) is None
+        assert await switch.mig.reconcile(state, retry_failed=False) is None
+    assert path.read_bytes() == content
+    assert switch.calls == [] and root.agent == "kirocrew-conductor"
+    warned = [r for r in caplog.records if switch.mig.STATE_FILENAME in r.getMessage()]
+    assert len(warned) == 1
+
+
+@pytest.mark.asyncio
+async def test_E14_a_dangling_state_symlink_is_not_a_first_start(switch, monkeypatch, tmp_path):
+    import os
+
+    # Listed in ``test/requires-real-symlinks.txt``: the root conftest skips it
+    # only on a host without symlink support.
+    path = switch.mig._state_path()
+    os.symlink(tmp_path / "gone.json", path)
+    _target(monkeypatch)
+    root = _slot("r")
+    assert await switch.mig.reconcile(_State(root)) is None
+    assert path.is_symlink() and not path.exists()
+    assert switch.calls == [] and root.agent == "kirocrew-conductor"

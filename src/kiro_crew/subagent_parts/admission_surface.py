@@ -7,8 +7,8 @@ Each function takes the manager as ``self`` and is bound as the ``SubagentManage
 attribute of the same name in :mod:`kiro_crew.subagent_parts.manager`.
 
 Manager fields read: ``_admission``, ``_admitting_waiting``, ``_agents``,
-``_batch_progress_ts``, ``_batch_submitted``, ``_floor_deferred_ids``, ``_floor_waits``,
-``_held_approval_modes``, ``_max_concurrent``, ``_memory_mode_for_session``, ``_monitor``,
+``_batch_owner``, ``_batch_progress_ts``, ``_batch_submitted``, ``_floor_deferred_ids``,
+``_floor_waits``, ``_held_approval_modes``, ``_learned_settled_gb``, ``_max_concurrent``, ``_memory_mode_for_session``, ``_monitor``,
 ``_run_events``, ``_session_start_concurrency``, ``_session_start_configured``,
 ``_sessions``, ``_startup_reservations``.
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     import time
 
     from kiro_crew.subagent import (
+        _QUEUED_SPAWN_ATTEMPT_LIMIT,
         _RUN_ID_HEX_CHARS,
         _STARTUP_CAP_GATE_ROUNDS,
         AgentCheck,
@@ -42,13 +43,15 @@ if TYPE_CHECKING:
         _host_memory_reading_off_loop,
         _inherited_member_agent,
         _redact,
+        _settled_runtime_hold_gb,
         _validate_agent,
         _validate_app_agent_ownership,
         asyncio,
         cached_session_start_concurrency,
         logger,
+        parent_project_dirs,
         parent_spawn_policy,
-        parent_template_allowlists,
+        parent_template_spawn_policy,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -119,10 +122,16 @@ def _in_startup(info: SubagentInfo) -> bool:
     stagger and in-startup checks a fresh spawn passes, so ``_startup_cap``
     holds through the flood without the parked agents ever counting.
     """
+    # A shared start counts before ``_exec_started`` once it is handed to its run
+    # (``_startup_before_exec``: at registration, or at its approval release): it
+    # does not stamp the stagger clock, so nothing else covers the step before its
+    # run begins, and a burst admitted in one pass would otherwise all pass the
+    # bound. One still parked at, or waiting for release from, the prompt does not.
+    begun = info._exec_started is not None or getattr(info, "_startup_before_exec", False)
     return (
         not info.done
         and not info._reap_started
-        and info._exec_started is not None
+        and begun
         and info.turns == 0
         and info._pid is None
         and info._first_stream_started is None
@@ -261,6 +270,19 @@ def task_memory_rows(self: SubagentManager) -> list[dict[str, object]]:
     return self._monitor.task_memory_rows_impl()
 
 
+def settled_runtime_hold_gb(self: SubagentManager, cost_gb: float) -> float:
+    """What this manager's settled runtimes hold outside the free-memory reading (GiB).
+
+    0.0 except on macOS (:func:`_settled_runtime_hold_gb`). Host memory sizing
+    (``_host_mem_term``) subtracts it, so the TaskRunner's memory-sized value
+    and the auto cap with the floor at 0 count our runtimes as the floor does.
+    Reads no config and takes no lock, so any thread may call it.
+    """
+    return _settled_runtime_hold_gb(
+        list(self._agents.values()), cost_gb=cost_gb, settled_gb=self._learned_settled_gb
+    )
+
+
 def spawn(
     self: SubagentManager,
     task: str,
@@ -286,7 +308,7 @@ def spawn(
     _agent_prevalidated: bool = False,
     _from_queue: bool = False,
     _preassigned_id: str = "",
-    _crew_log_asked: "tuple[str, int] | None" = None,
+    _crew_log_asked: "tuple[str, int, int] | None" = None,
     _memory_mode: str | None = None,
     _store_accepted: bool = False,
     _stop_before_claim: bool = False,
@@ -297,14 +319,23 @@ def spawn(
     crew: str = "",
     target_member: str | None = None,
     delegation: dict[str, str] | None = None,
+    memory_shadow: bool = False,
     backend: str | None = None,
+    failover_from: str | None = None,
     label: str = "",
+    isolate: str = "",
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
+    _parent_project_dirs: "list[str] | None" = None,
+    _parent_held_spawn: "tuple[str, ...] | None" = None,
+    _parent_live_agent: str = "",
     _agent_check: "AgentCheck | None" = None,
     _recovering_row: bool = False,
     _stop_before_memory_read: bool = False,
     _memory_reading: "tuple[float, str] | None" = None,
+    _depth: int | None = None,
+    _root_session_key: str | None = None,
+    _card_turn: bool = False,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -340,14 +371,23 @@ def spawn(
         crew=crew,
         target_member=target_member,
         delegation=delegation,
+        memory_shadow=memory_shadow,
         backend=backend,
+        failover_from=failover_from,
         label=label,
+        isolate=isolate,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
+        _parent_project_dirs=_parent_project_dirs,
+        _parent_held_spawn=_parent_held_spawn,
+        _parent_live_agent=_parent_live_agent,
         _agent_check=_agent_check,
         _recovering_row=_recovering_row,
         _stop_before_memory_read=_stop_before_memory_read,
         _memory_reading=_memory_reading,
+        _depth=_depth,
+        _root_session_key=_root_session_key,
+        _card_turn=_card_turn,
     )
     assert not isinstance(result, PreparedSpawn)
     # Every synchronous gate return (started, queued, or refused) receives
@@ -474,6 +514,13 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         or getattr(self._sessions, "admission_closed", False) is True
     ):
         return self.spawn(task, **kwargs)
+    if kwargs.get("_parent_project_dirs") is None:
+        # The parent's project scope, read before the first await (dict reads
+        # only), so the policy reads below and the queued row all use the scope
+        # the parent had when it asked, even if its session ends meanwhile.
+        kwargs["_parent_project_dirs"] = list(
+            parent_project_dirs(str(kwargs.get("parent_session_key") or ""))
+        )
     if kwargs.get("_execution_context") is None:
         from kiro_crew.execution_context import read_session_execution
         from kiro_crew.subagent_persistence import read_run_execution
@@ -514,12 +561,14 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
                 # record read.
                 template = record.template_id if record is not None else ""
                 kwargs["_parent_spawn_policy"] = (
-                    template,
-                    (
-                        await asyncio.to_thread(parent_template_allowlists, parent, template)
-                        if template
-                        else ()
-                    ),
+                    await asyncio.to_thread(
+                        parent_template_spawn_policy,
+                        parent,
+                        template,
+                        kwargs.get("_parent_project_dirs"),
+                    )
+                    if template
+                    else (template, (), ())
                 )
             execution = self._admission.resolve_spawn_execution(
                 parent_session_key=parent,
@@ -538,10 +587,33 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         except (OSError, ValueError) as exc:
             batch_id = str(kwargs.get("batch_id") or "")
             batch_total = max(0, int(kwargs.get("batch_total") or 0))
+            error = f"memory_unavailable: {exc}"
             if batch_id and not kwargs.get("_from_queue") and not kwargs.get("_store_accepted"):
-                submitted = self._batch_submitted.setdefault(batch_id, [0, batch_total])
-                submitted[0] += 1
-                self._batch_progress_ts[batch_id] = time.monotonic()
+                owner = (str(kwargs.get("app") or ""), parent)
+                recorded_owner = self._batch_owner.get(batch_id, owner)
+                if recorded_owner != owner and (
+                    owner[0] or (recorded_owner is not None and recorded_owner[0])
+                ):
+                    try:
+                        sel().log_tool_invocation(
+                            session_key=parent,
+                            source="subagent",
+                            tool_name="spawn_run",
+                            outcome="rejected_batch_owner",
+                            metadata={"agent": str(kwargs.get("agent") or "")},
+                        )
+                    except Exception:
+                        logger.debug("SEL audit failed for batch-owner rejection", exc_info=True)
+                    # As at the gate, this refusal belongs to no batch. Do not
+                    # count it or announce its task into another owner's wave.
+                    batch_id, batch_total = "", 0
+                    error = "spawn refused: batch belongs to another app or session"
+                else:
+                    submitted = self._batch_submitted.setdefault(batch_id, [0, batch_total])
+                    submitted[0] += 1
+                    self._batch_progress_ts[batch_id] = time.monotonic()
+                    if self._batch_owner.setdefault(batch_id, owner) != owner:
+                        self._batch_owner[batch_id] = None
             return self._announce_rejection(
                 SubagentInfo(
                     id=kwargs.get("_preassigned_id") or self._mint_agent_id(),
@@ -550,7 +622,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
                     agent=str(kwargs.get("agent") or ""),
                     memory_mode=mode if isinstance(mode, str) else "persistent",
                     done=True,
-                    error=f"memory_unavailable: {exc}",
+                    error=error,
                     batch_id=batch_id,
                     batch_total=batch_total,
                 )
@@ -561,7 +633,18 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         # parent's declaration is read OFF the loop here, like the record
         # above, so the gate below consumes it without a directory scan.
         kwargs["_parent_spawn_policy"] = await asyncio.to_thread(
-            parent_spawn_policy, str(kwargs.get("parent_session_key") or "")
+            parent_spawn_policy,
+            str(kwargs.get("parent_session_key") or ""),
+            kwargs.get("_parent_project_dirs"),
+        )
+    if kwargs.get("_parent_held_spawn") is None and kwargs.get("parent_session_key"):
+        from kiro_crew.mate_held_rules import held_spawn_limits
+
+        # The moved Bot's held sub-agent limits, read off the loop like the
+        # declaration above, so the gate never reads them on the loop.
+        parent = str(kwargs["parent_session_key"])
+        kwargs["_parent_held_spawn"] = tuple(
+            await asyncio.to_thread(held_spawn_limits, parent, self._sessions.get_agent(parent))
         )
     if kwargs.get("_agent_check") is None:
         # The agent-directory scan, off the loop: the gate consumes this
@@ -582,6 +665,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     # durable path does (taskq.waits, W3).
     policy = {
         "_parent_spawn_policy": kwargs.get("_parent_spawn_policy"),
+        "_parent_held_spawn": kwargs.get("_parent_held_spawn"),
         "_agent_check": kwargs.get("_agent_check"),
         "_child_registration": False,
     }
@@ -674,6 +758,7 @@ async def _spawn_async_accepted(
         _window_hint=window_hint,
         _child_registration=False,  # the W3 branch runs awaited, below
         _agent_check=kwargs.get("_agent_check"),
+        _parent_held_spawn=kwargs.get("_parent_held_spawn"),
     )
     # The read's re-entry re-runs the policy gates on this committed row
     # (a refusal there fails it); the parent's declaration ``spawn_async``
@@ -720,8 +805,10 @@ def _announce_rejection(self: SubagentManager, info: SubagentInfo) -> SubagentIn
     return self._admission._announce_rejection_impl(info)
 
 
-def _should_stagger_queue(self: SubagentManager, now: float) -> tuple[bool, bool]:
-    return self._admission._should_stagger_queue_impl(now)
+def _should_stagger_queue(
+    self: SubagentManager, now: float, *, shared: bool = False
+) -> tuple[bool, bool]:
+    return self._admission._should_stagger_queue_impl(now, shared=shared)
 
 
 def _memory_pressure_hold(self: SubagentManager, *, floor_gb: float | None = None) -> int | None:
@@ -769,9 +856,42 @@ def _forget_pressure_clock(self: SubagentManager, agent_id: str) -> None:
     self._admission._forget_pressure_clock_impl(agent_id)
 
 
+def carry_spawn_attempt(self: SubagentManager, agent_id: str, token: Any) -> None:
+    """Hand the parent turn attempt that spawned a queued member to its real record.
+
+    ``POST /api/spawn`` gets back a stand-in record for a member the admission
+    gate queued (a stagger, capacity or memory wait); the pump builds the real
+    one, with the same id, when the member starts. A member already started gets
+    the attempt on its live record at once; otherwise it is kept in memory, by
+    id, until the start takes it (``_take_spawn_attempt``) or the row ends
+    unstarted (``_forget_pending_start``). Bounded to
+    ``_QUEUED_SPAWN_ATTEMPT_LIMIT``, oldest dropped first: a dropped member holds
+    nothing, so its completion is delivered.
+    """
+    live = self._agents.get(agent_id)
+    if live is not None:
+        if getattr(live, "_spawned_under", None) is None:
+            live._spawned_under = token
+        return
+    carried = self.__dict__.setdefault("_queued_spawn_attempts", {})
+    carried.pop(agent_id, None)
+    carried[agent_id] = token
+    while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+        del carried[next(iter(carried))]
+
+
+def _take_spawn_attempt(self: SubagentManager, agent_id: str) -> Any:
+    """The spawning attempt carried for ``agent_id``, removed; None when none is."""
+    carried = self.__dict__.get("_queued_spawn_attempts")
+    return carried.pop(agent_id, None) if carried else None
+
+
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
+    carried = self.__dict__.get("_queued_spawn_attempts")
+    if carried:
+        carried.pop(agent_id, None)
     self._floor_waits.pop(agent_id, None)
     self._held_approval_modes.pop(agent_id, None)
     self._floor_deferred_ids.discard(agent_id)
@@ -821,8 +941,10 @@ def _after_dispatch(
     return self._admission._after_dispatch_impl(params, drained, refill=refill)
 
 
-async def _spawn_with_approval(self: SubagentManager, info: SubagentInfo) -> None:
-    return await self._admission._spawn_with_approval_impl(info)
+async def _spawn_with_approval(
+    self: SubagentManager, info: SubagentInfo, held: tuple[str, ...] = ()
+) -> None:
+    return await self._admission._spawn_with_approval_impl(info, held)
 
 
 def _log_spawned(self: SubagentManager, info: SubagentInfo) -> None:

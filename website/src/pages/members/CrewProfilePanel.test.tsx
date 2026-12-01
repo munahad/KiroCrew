@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { unregisteredMarkers } from '../../test/guideTargets'
-import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import type { MemberRosterRow } from '../../api/client'
 import type { CronJob } from '../../types'
 
@@ -24,9 +24,13 @@ vi.mock('../../components/crew/CrewMonitoredAvatar', () => ({
   ),
 }))
 
+vi.mock('./CrewHeldLimits', () => ({
+  default: ({ member }: { member: { name: string } }) => <section data-testid="held-limits-stub">{member.name}</section>,
+}))
+
 vi.mock('./CrewExportView', () => ({
-  default: ({ slug, member, onDirtyChange }: { slug: string; member: string; onDirtyChange?: (d: boolean) => void }) => (
-    <div data-testid="export-view-stub">
+  default: ({ slug, member, name, mode, onDirtyChange }: { slug: string; member: string; name?: string; mode?: string; onDirtyChange?: (d: boolean) => void }) => (
+    <div data-testid="export-view-stub" data-mode={mode ?? 'export'} data-name={name ?? ''}>
       {slug}/{member}
       <button type="button" data-testid="export-stub-type" onClick={() => onDirtyChange?.(true)}>type</button>
     </div>
@@ -35,6 +39,7 @@ vi.mock('./CrewExportView', () => ({
 
 import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
@@ -74,7 +79,7 @@ function setup(overrides: Partial<Parameters<typeof CrewProfilePanel>[0]> = {}):
       running={false}
       automation={null}
       description="Watches the on-call queue and files what it finds. Escalates only when a page has gone unanswered."
-      memoryLabel="Private to this mate"
+      memoryLabel="Private to this bot"
       schedules={JOBS}
       schedulesLoading={false}
       nowTs={NOW}
@@ -149,9 +154,9 @@ describe('CrewProfilePanel Profile tab', () => {
     const h = setup()
     expect(screen.getByTestId('crew-profile-name')).toHaveTextContent('oncall')
     expect(screen.getByTestId('crew-profile-description')).toHaveTextContent(/Watches the on-call queue/)
-    expect(screen.getByTestId('crew-profile-memory')).toHaveTextContent('Private to this mate')
-    // The workspace tile names the configured workspace as-is: the value is a
-    // NAME, not a path, so nothing is taken off it.
+    expect(screen.getByTestId('crew-profile-memory')).toHaveTextContent('Private to this bot')
+    // The workspace tile names a named workspace as-is: the value is a NAME,
+    // not a path, so nothing is taken off it.
     expect(screen.getByTestId('crew-profile-workspace')).toHaveTextContent('oncall-desk')
     expect(within(screen.getByTestId('crew-profile-workspace')).getByTitle('oncall-desk')).toBeInTheDocument()
 
@@ -168,8 +173,22 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(workspace).not.toHaveClass('border-dashed')
     fireEvent.click(workspace)
     expect(h.onOpenFiles).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Edit mate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit bot' }))
     expect(h.onEdit).toHaveBeenCalledTimes(1)
+  })
+
+  // A renamed bot keeps the `member-<slug>` workspace it was made with, so the
+  // tile names exactly that one by the bot's current name. The key differs
+  // from the slug here, so a key-based or prefix match would fail a row.
+  it.each([
+    ['its own workspace, by its current name', 'member-research-writer', 'Blog Writer'],
+    ['a numbered copy of its own, as stored', 'member-research-writer-2', 'member-research-writer-2'],
+    ["another bot's workspace, as stored", 'member-atlas', 'member-atlas'],
+    ['default, as stored', 'default', 'default'],
+  ])('the Workspace tile names %s', (_case, workspace, shown) => {
+    setup({ member: member({ name: 'Research Writer', slug: 'research-writer', display_name: 'Blog Writer', workspace }) })
+    const tile = screen.getByTestId('crew-profile-workspace')
+    expect(within(tile).getByTitle(workspace)).toHaveTextContent(new RegExp(`^${shown}$`))
   })
 
   it('the Memory tile is a door, by click and by keyboard, once the host hands it one', () => {
@@ -195,20 +214,28 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(screen.queryByTestId('crew-profile-model')).toBeNull()
   })
 
-  it('carries a guide marker on its Schedules, Goals and Profile tabs and nowhere else', () => {
+  it('carries a guide marker on its Sessions, Schedules, Goals and Profile tabs and nowhere else', () => {
     // Schedules and Goals are where a mate's welcome tour points; Profile is also
-    // the step a guide to the Settings row takes first. The permission picker the
+    // the step a guide to the Settings row takes first, and Sessions the step to
+    // the bot's own Sessions-list switch. The permission picker the
     // card holds is answered in words, not guided (it is a trust root); the
     // settings body is a slot here, so its row is absent.
     setup()
     const marked = Array.from(document.querySelectorAll('[data-ui-location]'))
     expect(marked.map(el => el.getAttribute('data-ui-location'))).toEqual([
+      'members.sessions-tab',
       'members.schedule-tab',
       'members.goals-tab',
       'members.profile-tab',
     ])
     for (const el of marked) expect(el).toHaveAttribute('role', 'tab')
-    expect(marked[2]).toBe(screen.getByRole('tab', { name: 'Profile' }))
+    expect(marked[3]).toBe(screen.getByRole('tab', { name: 'Profile' }))
+  })
+
+  it('puts the bot\'s held limits directly under About', () => {
+    setup()
+    const held = screen.getByTestId('held-limits-stub')
+    expect(screen.getByTestId('crew-profile-about').nextElementSibling).toBe(held)
   })
 
   it('says there is no description instead of rendering an empty card', () => {
@@ -294,6 +321,41 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })).toHaveTextContent('oncall/oncall')
     expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Export as file')
     expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('Make a copy sits directly under Export as file and pushes the view in its copy mode', async () => {
+    setup({ canCopy: true, member: member({ display_name: 'On-call desk' }) })
+    const exportRow = screen.getByTestId('crew-profile-export')
+    const copyRow = screen.getByTestId('crew-profile-copy')
+    expect(exportRow.nextElementSibling).toBe(copyRow)
+    expect(copyRow).toHaveTextContent('Make a copy')
+    expect(copyRow).toHaveTextContent('A new bot set up like this one')
+    fireEvent.click(copyRow)
+    expect(screen.getByTestId('crew-profile-page-copy')).toBeInTheDocument()
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-mode', 'copy')
+    expect(stub).toHaveTextContent('oncall/oncall')
+    // The name the file carries is the display name, for the too-long line.
+    expect(stub).toHaveAttribute('data-name', 'On-call desk')
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Make a copy')
+    expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('hands the copy view the first Bot by the name the roster shows, not its key', async () => {
+    setup({ canCopy: true, member: member({ name: 'mate', slug: 'mate', slot_key: 'member-mate' }) })
+    fireEvent.click(screen.getByTestId('crew-profile-copy'))
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-name', i18nT('components.assistantWelcome.default_name'))
+  })
+
+  it('shows Make a copy only where the host passes the copy door', () => {
+    setup({ canCopy: true })
+    expect(screen.getByTestId('crew-profile-copy')).toBeInTheDocument()
+    cleanup()
+    // Held (a teammate, a failed owner check, a held create): Export stays, Make a copy goes.
+    setup({ canCopy: false })
+    expect(screen.getByTestId('crew-profile-export')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-profile-copy')).toBeNull()
   })
 
   it('hands the Export view\'s typed lessons to the host, whose guard asks on every exit', async () => {

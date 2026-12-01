@@ -17,7 +17,7 @@ import sys as _sys
 from typing import TYPE_CHECKING
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import agent_state, hooks  # noqa: F401
+from kiro_crew import agent_state, hooks, platform_compat  # noqa: F401
 from kiro_crew.agent_files import (  # noqa: F401
     AGENT_FILENAME,
     GUEST_AGENT_FILENAME,
@@ -35,6 +35,7 @@ from kiro_crew.agent_spec_format import (  # noqa: F401
     shadowed_markdown_specs,
     spec_stem,
 )
+from kiro_crew.atomic_write import retry_read_sharing_window  # noqa: F401
 from kiro_crew.config.paths import (  # noqa: F401
     kiro_agents_dir,
     project_agents_dir,
@@ -63,12 +64,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         list_agents,
     )
     from kiro_crew.agent_discovery_parts.dir_revision import (  # noqa: F401
+        _AGENTS_DIR_ALL_ENTRIES_MAX_DIGEST_BYTES,
         _AGENTS_DIR_MEMO_MAX_KEYS,
         _AGENTS_DIR_RACY_MAX_DIGEST_BYTES,
         _AGENTS_DIR_RACY_MAX_DIGESTS,
         _AGENTS_DIR_RACY_WINDOW_NS,
+        _AGENTS_DIR_UNHASHABLE_LOGGED,
         _DIGEST_CHUNK_BYTES,
         _NO_DIGEST,
+        _PIN_EVERY_ENTRY_ON_BYTES,
         AGENTS_DIR_MEMO_ENABLED,
         AgentsDirMemo,
         AgentsDirRevision,
@@ -92,14 +96,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         warm_project_agent_names,
     )
     from kiro_crew.agent_discovery_parts.skill_scope import (  # noqa: F401
+        _COMPANION_SKILLS,
+        MATE_CONDUCTOR_INHERITS_USER_SKILLS,
         WHOLE_CATALOG_TEMPLATES,
         SkillScopeResolutionError,
         agent_skill_globs,
         can_inherit_skills,
+        child_skill_globs,
         inherited_skill_globs,
+        mate_conductor_scope,
         served_provider_label,
         session_skill_globs,
         skill_search_refusal,
+        with_companion_skills,
     )
     from kiro_crew.agent_discovery_parts.spec_fields import (  # noqa: F401
         _DEFER_MODEL,
@@ -117,6 +126,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_internal_agent_spec,
         skill_resource_uris,
         skill_uri_for_path,
+        spec_is_toolless,
         spec_model,
         spec_str,
         spec_welcome_message,
@@ -124,12 +134,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.agent_discovery_parts.spec_reads import (  # noqa: F401
         _APPLE_DOUBLE_MAGICS,
         _FENCE_PROBE_BYTES,
+        _HARDLINK_REFUSAL,
+        _HARDLINK_WARNED,
+        _HARDLINK_WARNED_LOCK,
+        _HARDLINK_WARNED_MAX,
         _KIRO_AGENTS_DIR,
         _WINDOWS,
+        AgentSpecPinError,
         AmbiguousAgentSpecError,
+        DeclaredSpecClaim,
         SensitiveAgentSpecPathError,
         _audit_denied,
         _fence_refuses,
+        _first_hardlink_refusal,
         _kiro_agents_dir,
         _probe_spec_head,
         _read_agent_spec,
@@ -140,6 +157,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_on_systematic_scan_failure,
         agent_spec_stems,
         apple_double_sidecar,
+        declared_spec_claim,
+        declared_spec_entry,
+        held_spec_refusal,
+        iter_declared_specs,
         plain_markdown_document,
         read_agent_spec_strict,
         spec_by_declared_name,
@@ -174,7 +195,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import time  # noqa: F401
     from dataclasses import asdict, dataclass, field  # noqa: F401
     from pathlib import Path  # noqa: F401
-    from typing import Any, Callable, Generic, Iterator, Sequence, TypeVar  # noqa: F401
+    from typing import Any, Callable, Generic, Iterator, Mapping, Sequence, TypeVar  # noqa: F401
+
+    from kiro_crew.agent_files import (  # noqa: F401
+        KIROCREW_DEFAULT_AGENT_NAMES,
+        WORKER_AGENT_FILENAME,
+    )
 # This module is the facade of the agent-discovery owners in
 # ``kiro_crew.agent_discovery_parts``, and every name is reached through it as
 # ``kiro_crew.agent_discovery.<name>``: a read is served by the owner that binds the name,

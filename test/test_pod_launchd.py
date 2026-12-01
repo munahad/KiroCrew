@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import launchd
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -550,9 +551,14 @@ def test_pod_mutex_is_reentrant_within_a_thread(cfg):
     """The CLI holds the mutex across a transaction while start_pod/stop_pod
     re-acquire it inside; flock is per open-file-description, so without
     reentrancy that inner acquisition would deadlock against our own lock."""
+    key = f"{cfg.unit_prefix}@smoke"
     with rt.pod_name_mutex(cfg, "smoke"):
         with rt.pod_name_mutex(cfg, "smoke"):  # must not block
-            pass
+            assert rt._MUTEX_STATE.held[key] == 2
+        # The inner exit must leave the outer hold counted, or a third entry would
+        # take the OS lock again and deadlock.
+        assert rt._MUTEX_STATE.held[key] == 1
+    assert rt._MUTEX_STATE.held[key] == 0
 
 
 def test_down_fails_on_macos_when_stop_cannot_confirm_even_if_not_active(cfg, monkeypatch):
@@ -705,3 +711,23 @@ def test_ls_translates_orphan_probe_failures_to_the_documented_error(cfg, monkey
     monkeypatch.setattr(launchd, "launchctl", lambda *a, **k: _cp(returncode=5, stderr="EIO"))
     with pytest.raises(rt.PodError):
         pod_cli._ls(cfg, argparse.Namespace(json=False))
+
+
+def test_launchctl_never_runs_a_path_launchctl(tmp_path, monkeypatch):
+    impostor_dir = tmp_path / "bin"
+    impostor_dir.mkdir()
+    marker = tmp_path / "impostor-ran"
+    impostor = impostor_dir / "launchctl"
+    impostor.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+    impostor.chmod(0o755)
+    monkeypatch.setenv("PATH", str(impostor_dir))
+    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+
+    raised: launchd.LaunchdError | None = None
+    try:
+        launchd.launchctl("print", "gui/1/x")
+    except launchd.LaunchdError as exc:
+        raised = exc
+
+    assert not marker.exists(), "a launchctl found on PATH was run"
+    assert raised is not None and "trusted system directories" in str(raised)

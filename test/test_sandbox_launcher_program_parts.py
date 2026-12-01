@@ -52,6 +52,13 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_launcher_program_parts")
 
+SHARED_FACADE_CHECKS = (
+    "the_sweep_reports_a_global_the_namespace_does_not_bind",
+    "the_package_init_defines_nothing",
+    "the_value_check_can_fail",
+)
+
+
 #: The stages run against real files with a stand-in libc, which only Linux launches.
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the namespace launcher is Linux-only"
@@ -64,7 +71,7 @@ _SRC = Path(program.__file__).resolve().parent
 _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "STORE_GLOBAL", "DELETE_GLOBAL"})
 
 #: The parts, by module stem, in the order their text runs in the program.
-_PART_STEMS = ("pinned_mounts", "mask_stages", "exec_lockdown")
+_PART_STEMS = ("pinned_mounts", "mask_stages", "sealed_roots", "exec_lockdown")
 #: The line in a part that its program text starts below.
 _TEXT_STARTS = "# -- the launcher program continues below this line --\n"
 #: Text that marks where the program's pieces join, none of which the program may carry.
@@ -199,6 +206,10 @@ def _code_shape(code: types.CodeType) -> tuple:
     """Everything about *code* that decides what it does: its bytecode, names, argument
     layout, flags and constants, nested code compared the same way. Not its file or line
     numbers, which differ between the one program text and the file a part lives in."""
+    consts = code.co_consts
+    if "__firstlineno__" in code.co_names:
+        # A class body records its own first line as a constant from CPython 3.13.
+        consts = tuple(c for c in consts if not (type(c) is int and c == code.co_firstlineno))
     return (
         code.co_name,
         code.co_qualname,
@@ -214,7 +225,7 @@ def _code_shape(code: types.CodeType) -> tuple:
         code.co_flags,
         tuple(
             _code_shape(c) if isinstance(c, types.CodeType) else (type(c).__name__, c)
-            for c in code.co_consts
+            for c in consts
         ),
     )
 
@@ -368,15 +379,6 @@ def test_every_part_function_runs_on_the_facade_globals_as_the_facade_binds_it()
         or vars(program).get(fn.__name__) is not fn
     ]
     assert wrong == []
-
-
-def test_the_sweep_reports_a_global_the_namespace_does_not_bind() -> None:
-    module_code = compile(
-        "def f():\n    def g():\n        return absent\n    return present, g\n", "probe", "exec"
-    )
-    code = next(c for c in module_code.co_consts if isinstance(c, types.CodeType))
-    probe = types.FunctionType(code, {"__name__": "probe", "present": 1})
-    assert _unbound_globals(probe) == ["absent"]
 
 
 def test_every_global_a_part_function_reads_is_bound_on_the_facade() -> None:
@@ -635,13 +637,6 @@ def _module_values(tree: ast.Module) -> list[str]:
     return found
 
 
-def test_the_value_check_can_fail() -> None:
-    assert _module_values(ast.parse('"""doc"""\nimport os\nLIMIT = 3\nclass K: ...\n')) == [
-        "3: Assign",
-        "4: ClassDef",
-    ]
-
-
 def test_no_part_defines_a_module_level_value() -> None:
     """The program's constants stay on the facade: a test that rebinds one there rebinds
     what every composed stage reads, and a part copy would read stale."""
@@ -651,12 +646,6 @@ def test_no_part_defines_a_module_level_value() -> None:
         if (values := _module_values(_tree(path)))
     }
     assert found == {}
-
-
-def test_the_package_init_defines_nothing() -> None:
-    init = _PARTS_DIR / "__init__.py"
-    assert _facade_mirror._defined_names(_tree(init)) == set()
-    assert [n for n in _tree(init).body if not isinstance(n, ast.Expr)] == []
 
 
 def _imports_a_part(source: str) -> bool:

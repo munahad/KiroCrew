@@ -188,8 +188,15 @@ class TestNotifyNudgeExpired:
             )
             state = MagicMock()
             GatewayOrchestrator._notify_nudge_expired(self._orch(state), loop)
-            _args, _kwargs = state.notify.call_args
-            body = _args[2]
+            if expect_no_action:
+                # A merge needs nothing from the user: a passive payload on the bus.
+                state.notify.assert_not_called()
+                payload = state.notification_bus.push.call_args.args[0]
+                assert payload.priority == "passive"
+                body = payload.body
+            else:
+                state.notification_bus.push.assert_not_called()
+                body = state.notify.call_args.args[2]
             assert ("No action needed" in body) is expect_no_action, (outcome, body)
             if not expect_no_action:
                 assert "reopen" in body.lower(), body
@@ -216,7 +223,7 @@ class TestNotifyNudgeExpired:
         for key in ("slack:1700000000.123456", "discord:kirocrew:direct:42"):
             state = MagicMock()
             loop = self._loop(slot_key=key)
-            GatewayOrchestrator._notify_nudge_expired(self._orch(state), loop)
+            assert GatewayOrchestrator._notify_nudge_expired(self._orch(state), loop) is True, key
             state.notify.assert_called_once()
             assert state.notify.call_args.kwargs["meta"] is None, key
 
@@ -458,12 +465,8 @@ class TestAutonudgeFire:
     async def test_fire_slot_missing(self):
         """Fire with missing slot → removes loop.
 
-        The rehydrate fallback is stubbed to a miss because that is what "slot
-        missing" means here. It is stubbed explicitly rather than relying on the
-        mock dashboard state's MagicMock metadata reading as ``closed`` and the
-        rehydrate helper's closed-guard bailing: the fire path passes
-        ``adopt_closed=True`` (idle archival must not destroy a loop), so that
-        accident does not stop the walk.
+        The rehydrate fallback is stubbed to a miss explicitly: the fire path passes
+        ``adopt_closed=True``, so MagicMock metadata reading as ``closed`` would not stop it.
         """
         orch = _make_orchestrator()
         ds = _mock_dashboard_state()

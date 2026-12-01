@@ -8,8 +8,10 @@ from typing import Any
 import pytest
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import crewmate_prompts
 from kiro_crew.dashboard import goal_setup
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 SNAP = {
     "exists": True,
@@ -113,6 +115,20 @@ GOAL_A = {"id": "g00000001", "text": "Keep the release notes current"}
 GOAL_B = {"id": "g00000002", "text": "Cut the build time in half"}
 
 
+def test_with_the_ledger_the_kickoff_tracks_the_research_worker_as_an_item() -> None:
+    rec = {"goals": [GOAL_A], "key_results": [], "schedules": {}}
+    text = goal_setup.kickoff_prompt(rec, GOAL_A["id"], ledger=True)
+    assert text is not None
+    # Create, session_create, bind, then seed; no goal for a single item.
+    order = [
+        text.index(w) for w in ("create the item", "session_create", "bind it", "session_send")
+    ]
+    assert order == sorted(order)
+    assert "no goal recorded" in text and "Close the item" in text
+    assert "`message`" not in text
+    assert "[Worker report]" in text
+
+
 def test_the_kickoff_hands_the_research_to_a_worker_then_proposes() -> None:
     rec = {
         "goals": [GOAL_A],
@@ -122,8 +138,10 @@ def test_the_kickoff_hands_the_research_to_a_worker_then_proposes() -> None:
     text = goal_setup.kickoff_prompt(rec, GOAL_A["id"])
     assert text is not None
     assert "Keep the release notes current" in text
-    # A crewmate's chat starts no sub-agents: the research goes to a worker session.
-    assert "session_create" in text and "session_send" in text
+    # A crewmate's chat starts no sub-agents: the research goes to a worker session,
+    # seeded through session_create's `message` in the same call.
+    assert "session_create" in text and "`message`" in text
+    assert "session_send" not in text
     # It dispatches and ends the turn; the worker's report wakes it, so nothing polls.
     assert "end this turn" in text and "[Worker report]" in text
     assert "session_read_message" not in text and "call wait" not in text
@@ -196,14 +214,19 @@ def test_a_saved_goal_asks_about_the_heartbeat_in_plain_words(has_mate_tools: bo
     text = goal_setup.kickoff_prompt(rec, GOAL_A["id"], has_mate_tools=has_mate_tools)
     assert text is not None
     step1 = text.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
-    ask = step1.index("keep track of this goal on your own")
-    assert ask < step1.index("Heartbeat")
-    assert "spends credits" in step1 and "keeps the work moving while they are away" in step1
+    # Structure only; the wording lives in crewmate_prompts.json.
+    asks = (
+        crewmate_prompts.text("goal_setup.kickoff_heartbeat_tools"),
+        crewmate_prompts.text("goal_setup.kickoff_heartbeat_no_tools"),
+    )
+    ask = asks[0] if has_mate_tools else asks[1]
+    assert ask in step1
     assert ("set_check_ins" in step1) is has_mate_tools
     on = goal_setup.kickoff_prompt(
         {**rec, "schedules": {"heartbeat": True}}, GOAL_A["id"], has_mate_tools=has_mate_tools
     )
-    assert on is not None and "Heartbeat" not in on and "Ask nothing else yet." in on
+    assert on is not None and not any(a in on for a in asks)
+    assert crewmate_prompts.text("goal_setup.kickoff_ask_nothing") in on
 
 
 @pytest.mark.parametrize("has_mate_tools", [True, False])
@@ -254,11 +277,12 @@ def test_the_removed_nudge_names_the_goal_and_its_orphaned_milestones() -> None:
 
 
 def test_every_goal_nudge_quotes_goals_and_milestones_scrubbed() -> None:
-    secret = "AKIAIOSFODNN7EXAMPLE"
-    goal = {"id": "g00000001", "text": f"Rotate {secret} weekly"}
-    other = {"id": "g00000002", "text": f"Audit {secret} usage"}
-    gone = {"id": "g00000003", "text": f"Drop {secret} keys"}
-    kr = {"id": "k1", "text": f"key {secret} gone", "target": f"no {secret}", "goal_ids": []}
+    secret = SAMPLE_AWS_SECRET.replace("/", "+")
+    labelled = f"aws_secret_access_key={secret}"
+    goal = {"id": "g00000001", "text": f"Rotate {labelled} weekly"}
+    other = {"id": "g00000002", "text": f"Audit {labelled} usage"}
+    gone = {"id": "g00000003", "text": f"Drop {labelled} keys"}
+    kr = {"id": "k1", "text": f"key {labelled} gone", "target": f"no {labelled}", "goal_ids": []}
     rec = {
         "goals": [goal, other],
         "key_results": [kr],
@@ -345,6 +369,101 @@ def test_the_nudge_waits_for_a_busy_thread_then_sends_once(monkeypatch) -> None:
     assert args[1] is slot and "[Goal set]" in args[2]
     assert "set goal 2" in args[2]
     assert kwargs == {"human_seen": True}
+
+
+def test_after_a_persons_stop_the_nudge_waits_for_the_hold_to_end(monkeypatch) -> None:
+    from kiro_crew import member_goals
+    from kiro_crew import members as members_mod
+    from kiro_crew.dashboard import goal_reminder, mate_thread_wakes, mate_welcome
+
+    slot = _Slot()
+    slot.running = False
+    state = _State(slot)
+    sent: list[tuple] = []
+    idle_checks: list[str] = []
+    monkeypatch.setattr(goal_setup, "POLL_SECS", 0)
+    # The deadline set as the wait starts is already spent.
+    monkeypatch.setattr(goal_setup, "WAIT_SECS", 0.0)
+    real_idle_thread = goal_reminder._idle_thread
+
+    def idle_thread(*args):
+        idle_checks.append("checked")
+        # The bound is back only for a deadline a held pass re-arms.
+        monkeypatch.setattr(goal_setup, "WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+        return real_idle_thread(*args)
+
+    monkeypatch.setattr(goal_reminder, "_idle_thread", idle_thread)
+    monkeypatch.setattr(
+        members_mod, "read_dm_binding", lambda _slug: {"member": "scout", "slot_key": slot.key}
+    )
+    monkeypatch.setattr(
+        member_goals,
+        "read_goals",
+        lambda _s, _m: {"goals": [GOAL_A], "key_results": [], "schedules": {}},
+    )
+    monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k)))
+
+    async def go() -> None:
+        mate_thread_wakes.hold_after_stop(state, slot)
+        goal_setup.schedule_nudge(state, "scout", "scout", GOAL_A["id"])
+        task = state._goal_setup_tasks["scout"]
+        # The thread is idle, yet two passes of the wait start nothing.
+        await async_wait_until(lambda: len(idle_checks) >= 2)
+        assert sent == []
+        mate_thread_wakes.release_stop_hold(state, slot.key)
+        await asyncio.wait_for(task, timeout=30)
+
+    asyncio.run(go())
+    assert len(sent) == 1 and "[Goal set]" in sent[0][0][2]
+
+
+def test_a_stop_during_the_goal_read_holds_the_nudge_until_the_hold_ends(monkeypatch) -> None:
+    from kiro_crew import member_goals
+    from kiro_crew import members as members_mod
+    from kiro_crew.dashboard import goal_reminder, mate_thread_wakes, mate_welcome
+
+    slot = _Slot()
+    slot.running = False
+    state = _State(slot)
+    sent: list[tuple] = []
+    idle_checks: list[str] = []
+    reads: list[str] = []
+    monkeypatch.setattr(goal_setup, "POLL_SECS", 0)
+    # The deadline set as the wait starts is already spent.
+    monkeypatch.setattr(goal_setup, "WAIT_SECS", 0.0)
+    real_idle_thread = goal_reminder._idle_thread
+
+    def idle_thread(*args):
+        idle_checks.append("checked")
+        # The bound is back only for a deadline a held pass re-arms.
+        monkeypatch.setattr(goal_setup, "WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+        return real_idle_thread(*args)
+
+    def read_goals(_s, _m):
+        if not reads:
+            # The person presses Stop while the goal record is read off the loop.
+            mate_thread_wakes.hold_after_stop(state, slot)
+        reads.append("read")
+        return {"goals": [GOAL_A], "key_results": [], "schedules": {}}
+
+    monkeypatch.setattr(goal_reminder, "_idle_thread", idle_thread)
+    monkeypatch.setattr(
+        members_mod, "read_dm_binding", lambda _slug: {"member": "scout", "slot_key": slot.key}
+    )
+    monkeypatch.setattr(member_goals, "read_goals", read_goals)
+    monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k)))
+
+    async def go() -> None:
+        goal_setup.schedule_nudge(state, "scout", "scout", GOAL_A["id"])
+        task = state._goal_setup_tasks["scout"]
+        # A pass after the read's own starts nothing while the hold lasts.
+        await async_wait_until(lambda: len(idle_checks) >= 3 or task.done())
+        assert sent == [] and not task.done()
+        mate_thread_wakes.release_stop_hold(state, slot.key)
+        await asyncio.wait_for(task, timeout=30)
+
+    asyncio.run(go())
+    assert len(sent) == 1 and "[Goal set]" in sent[0][0][2]
 
 
 def test_an_applied_capabilities_card_wakes_its_crewmate_to_use_it(monkeypatch) -> None:

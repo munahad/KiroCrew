@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import dataclasses
 import shutil
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
     from kiro_crew.platform.interfaces import (
+        BrowserCredentialTarget,
+        CredentialFreshness,
         ImportSource,
         InboundToken,
         McpScope,
@@ -42,6 +45,8 @@ from kiro_crew.platform.interfaces import (
     MobileConnectMethod,
     OtlpDestination,
     RemoteProvisioner,
+    SessionMasks,
+    SpawnIdentity,
 )
 
 # ``agent``, ``sandbox``, ``embeddings``, ``apps.registry`` and ``slack.enterprise``
@@ -138,7 +143,7 @@ class DefaultGatewayLifecycleProvider:
 
 
 class DefaultAgentRuntime:
-    """Today's managed MCP servers + first-run setup."""
+    """Today's managed MCP servers + first-run setup; no repository is worked in place."""
 
     def managed_mcp_servers(self) -> Dict[str, dict]:
         # RESERVED (see context.RESERVED_METHODS['agent_runtime']): no core call
@@ -162,6 +167,10 @@ class DefaultAgentRuntime:
 
         agent.run_first_run_setup()
 
+    def works_in_place(self, repo: str) -> bool:
+        # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
+        return False
+
 
 class DefaultAgentExecutableResolver:
     """Use the executable selected by the public installation unchanged."""
@@ -182,6 +191,10 @@ class DefaultSandboxPolicy:
         from kiro_crew import sandbox  # circular import: sandbox imports platform
 
         return list(sandbox._CC_DIRS)
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        # Nothing per session: every spawn keeps exactly the harness's own mask.
+        return SessionMasks()
 
 
 class DefaultCredentialPolicy:
@@ -277,6 +290,11 @@ class DefaultIdentityProvider:
         # rotated-credential file path(s) here.
         return []
 
+    def credential_freshness(self) -> Optional[CredentialFreshness]:
+        # The public edition's tools sign in on their own, so no host sign-in
+        # can hold a scheduled run. A companion reads its host credential here.
+        return None
+
 
 class DefaultAgentIdentityProvider:
     """Disabled agent-identity seam — standalone has no workload or Gateway.
@@ -352,6 +370,15 @@ class DefaultMcpToolingProvider:
         return []
 
     def kas_relayed_env_references(self) -> FrozenSet[str]:
+        return frozenset()
+
+    def custom_agent_servers(self) -> Tuple[str, ...]:
+        return ()
+
+    def launch_token_normalizer(self, token: str) -> str:
+        return token
+
+    def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
 
@@ -494,8 +521,10 @@ class DefaultAppsLoader:
     """The open-source ``apps/builtins/`` set."""
 
     def bundled_app_names(self) -> List[str]:
-        # auto_research + file_explorer ship in the public core.
-        return ["auto_research", "file_explorer"]
+        # The public core names no app: its builtins are found by scanning
+        # ``apps/builtins/`` (``discover_builtin_apps``), which orphan detection
+        # already reads. A companion declares the feature apps it bundles here.
+        return []
 
     def manifest_sources(self) -> List[Path]:
         return []
@@ -578,22 +607,20 @@ class DefaultTelemetryProvider:
         return None
 
     def otlp_destinations(self, cfg: Any) -> "tuple[OtlpDestination, ...]":
-        # Byte-identical to the endpoint-only OTLP exporter this seam replaced:
-        # ONE destination when telemetry.otlp_endpoint is a non-empty string,
-        # NONE otherwise — so egress stays off by default and the standalone
-        # build reaches exactly the collector it reached before. Read with
-        # getattr so any telemetry-config shape works, and never logged here:
-        # the value can carry credentials in userinfo or query parameters.
-        endpoint = str(getattr(cfg, "otlp_endpoint", "") or "").strip()
-        if not endpoint:
-            return ()
-        return (
-            OtlpDestination(
-                name="telemetry.otlp_endpoint",
-                endpoint=endpoint,
-                signals=frozenset({"metrics"}),
-            ),
-        )
+        # One destination per configured entry, then the Kiro telemetry
+        # destination this build ships (metrics/kiro_export.py). Nothing is sent
+        # to any of them until the core's consent gate allows export.
+        # telemetry.otlp_endpoint, when it is a non-empty string, is the FIRST
+        # entry and is byte-identical to the one destination this method
+        # returned before the list existed (no narrowing). Each enabled
+        # telemetry.otlp_endpoints entry follows. Read with getattr so any
+        # telemetry-config shape works, and never logged here: an endpoint can
+        # carry credentials in userinfo or query parameters.
+        # circular import: this module loads during ``platform`` package init,
+        # and the parser reaches ``metrics`` (which imports ``platform``).
+        from kiro_crew.metrics import kiro_export, otlp_endpoints
+
+        return (*otlp_endpoints.config_destinations(cfg), *kiro_export.destinations())
 
 
 class DefaultMemoryFilesProvider:
@@ -637,6 +664,14 @@ class DefaultDashboardContributor:
     def sso_login_handler(self) -> Optional[Callable[..., Any]]:
         # None → the dashboard keeps its built-in /api/sso-login stub handler.
         return None
+
+    def company_sign_in_defaults(self) -> Dict[str, str]:
+        # The public edition knows no company portal: the form starts empty.
+        return {}
+
+    def idc_sign_in_profiles(self) -> Dict[str, Dict[str, Any]]:
+        # No start URL has an edition form: every IdC sign-in is the public one.
+        return {}
 
     def mixed_internal_api_paths(self) -> "frozenset[str]":
         # The public edition mounts no routes, so it has none to make reachable
@@ -768,6 +803,40 @@ class DefaultFeedbackTrackerProvider:
         self, bundle: "BundleResult", note: str, *, prefill: bool
     ) -> Optional[str]:
         return None
+
+
+class DefaultAcceptanceCheckProvider:
+    """No edition checks: every name answers exit 2, no installed edition provides it."""
+
+    def run_acceptance_check(self, check: str, ref: str) -> int:
+        print(f"no installed edition provides the acceptance check {check!r}", file=sys.stderr)
+        return 2
+
+
+class DefaultBrowserCredentialProvider:
+    """No edition credentials: Kiro's Chromium starts with an empty profile.
+
+    ``name()`` answers ``None``, which tells the supervisor not to call the others,
+    so the public browser is unchanged by the seam's existence.
+    """
+
+    def name(self) -> Optional[str]:
+        return None
+
+    def domains(self) -> Sequence[str]:
+        return ()
+
+    def cookies(self, target: "BrowserCredentialTarget") -> Sequence[Dict[str, Any]]:
+        return []
+
+    def fingerprint(self) -> Optional[str]:
+        return None
+
+    def status(self) -> Optional[Dict[str, Any]]:
+        return None
+
+    def default_settings(self) -> Dict[str, Any]:
+        return {}
 
 
 class DefaultSpeechProviderRegistry:

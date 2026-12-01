@@ -1,10 +1,7 @@
 """Who may read a persisted run, and the record each decision leaves.
 
-Ownership and visibility both bound a rebuilt record before the row cap: the pre-cap
-decision and both of its readings, the caller's filter, the saturated scan window, an app
-token that cannot read another app's runs, the recheck on the loop and a lazily hydrated
-slot that is not a breach. Redaction runs before clamping, and every grant and refusal on
-the persisted listing leaves a SEL record. The shared helpers live in
+Ownership and visibility both bound a rebuilt record before the row cap. Redaction runs
+before clamping, and every grant and refusal leaves a SEL record. Shared helpers are in
 ``subagent_panel_durable_replay_helpers.py``.
 """
 
@@ -16,6 +13,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from redaction_structured_cases import github_classic
 from subagent_panel_durable_replay_helpers import (  # noqa: F401 -- the fixture is requested by name
     DAY,
     TRUNC,
@@ -58,7 +56,11 @@ class TestAGrantIsAuditedNotOnlyARefusal:
         return calls
 
     def request(self, state, caller: str, app: str = "", *, internal: bool = True):
-        values: dict[str, object] = {"app": app, "internal_auth": internal}
+        # Token auth leaves the app claim ABSENT for an internal caller acting as
+        # the person and publishes it only when an app owns the calling session.
+        values: dict[str, object] = {"internal_auth": internal}
+        if app or not internal:
+            values["app"] = app
         return SimpleNamespace(
             app={"state": state},
             headers={"X-Session-Key": caller},
@@ -107,11 +109,8 @@ class TestAGrantIsAuditedNotOnlyARefusal:
 class TestVisibilityBoundsTheCapNotOnlyOwnership:
     """Ownership and visibility are independent, and both belong before the cap.
 
-    A record can name a slot the caller owns while carrying an event the caller
-    never declared, and it can be visible under a declaration while belonging to
-    another app. Sizing the cap on ownership alone lets a burst of records this
-    socket may not see spend the slots its own visible runs need, and the cut count
-    is then computed over records that were never its to receive.
+    Sizing the cap on ownership alone would let records this socket may not see spend the
+    slots its visible runs need, and skew the cut count.
     """
 
     def slot(self, app: str, origin: str = ""):
@@ -291,6 +290,19 @@ class TestPersistedListingDenialsAreAudited:
         )
         return lines
 
+    def reports(self, monkeypatch) -> list[tuple[str, str]]:
+        """Collect the handler's WARNING, INFO and DEBUG lines, with their level."""
+        lines: list[tuple[str, str]] = []
+        for level in ("warning", "info", "debug"):
+            monkeypatch.setattr(
+                messaging.logger,
+                level,
+                lambda msg, *a, _level=level, **k: lines.append(
+                    (_level, str(msg) % a if a else str(msg))
+                ),
+            )
+        return lines
+
     def request(self, state, caller: str, app: str = "", *, internal: bool = True):
         headers = {"X-Session-Key": caller}
         values: dict[str, object] = {"internal_auth": internal}
@@ -335,11 +347,8 @@ class TestPersistedListingDenialsAreAudited:
     def test_a_stale_snapshot_is_overruled_by_the_loop_recheck(self, agent_root, monkeypatch):
         """The REST listing decides ownership on the loop, not in the worker thread.
 
-        The snapshot is taken before the scan and can be out of date by the time
-        the records come back, because slot keys are caller-supplied and another
-        app can reclaim one mid-scan. Here the snapshot still says the caller owns
-        the slot while live state says another app does, which is the shape of that
-        race; the record must be withheld and audited on the live answer.
+        Another app can reclaim a slot key mid-scan, so the record is withheld and audited on
+        the live answer, not the stale snapshot.
         """
         write_record(agent_root, "stale11", app="appA", parent_session="dashboard:chat-1")
         monkeypatch.setattr(messaging, "slot_owner_snapshot", lambda _state: {"chat-1": "appA"})
@@ -411,12 +420,8 @@ class TestPersistedListingDenialsAreAudited:
     def test_an_internal_caller_on_the_default_store_is_still_bound(self, agent_root, monkeypatch):
         """The empty store is the COMMON internal case, not an exemption.
 
-        ``internal_memory_scope`` answers ``scope.store or None``, so a verified
-        internal caller whose execution record names the default store resolves
-        the same ``None`` the dashboard owner does. Gating the session bound on
-        that value therefore lifted it for nearly every attested caller, handing a
-        subagent another session's persisted ``task``, ``parent`` and full
-        ``result`` text -- which the live half of the same response withholds.
+        ``internal_memory_scope`` answers ``scope.store or None``, so the default store looks
+        like the dashboard owner's ``None``; gating on it would leak another session's ``result``.
         """
         write_record(agent_root, "dflt11", parent_session="dashboard:chat-1")
         calls, body = self.run_listing(
@@ -538,6 +543,116 @@ class TestPersistedListingDenialsAreAudited:
         assert calls == []
         assert warned == []
 
+    def test_a_truncation_is_reported_once_per_change_not_per_listing(
+        self, agent_root, monkeypatch
+    ):
+        """The dashboard polls this listing; a steady cut tail is one report, not one a poll."""
+        moment = time.time()
+        for index in range(3):
+            write_record(
+                agent_root,
+                f"rp{index:04d}",
+                parent_session="dashboard:chat-1",
+                mtime=moment - index,
+            )
+        monkeypatch.setattr(messaging, "PERSISTED_SUBAGENT_REPLAY_KEEP", 2)
+        said = self.reports(monkeypatch)
+
+        def listing():
+            # The dashboard owner: its listing depends on the app claim alone.
+            return self.run_listing(
+                monkeypatch,
+                agent_root,
+                slot_app="",
+                caller="dashboard:owner-tab",
+                scope=None,
+                internal=False,
+            )[1]
+
+        first, second = listing(), listing()
+        truncated = [(level, line) for level, line in said if "truncated" in line]
+        assert [level for level, _line in truncated] == ["warning", "debug"]
+        assert all("1 eligible" in line for _level, line in truncated)
+        assert not any("scan window saturated" in line for _level, line in truncated)
+        # The cadence is the log's alone: the client reads the same listing.
+        assert first == second
+        # Twelve records against keep=2: the candidate window (8) fills, so the
+        # still-truncated listing becomes saturated, which is a change to report.
+        for index in range(3, 12):
+            write_record(
+                agent_root,
+                f"rp{index:04d}",
+                parent_session="dashboard:chat-1",
+                mtime=moment - index,
+            )
+        said.clear()
+        third, fourth = listing(), listing()
+        assert [level for level, _line in said] == ["warning", "debug"]
+        assert all(
+            "truncated: at least" in line and "scan window saturated" in line
+            for _level, line in said
+        )
+        assert third == fourth
+        monkeypatch.setattr(messaging, "PERSISTED_SUBAGENT_REPLAY_KEEP", 12)
+        said.clear()
+        listing()
+        assert said == [("info", "persisted spawn listing complete again")]
+        said.clear()
+        listing()
+        assert said == []
+
+    def test_another_caller_identity_neither_ends_nor_restarts_the_report(
+        self, agent_root, monkeypatch
+    ):
+        """An internal caller's listing is its own session's, so it is not remembered.
+
+        It neither ends nor restarts the owner's report, and two internal sessions
+        cannot end each other's: each truncated internal listing warns.
+        """
+        moment = time.time()
+        for index in range(3):
+            write_record(
+                agent_root,
+                f"cl{index:04d}",
+                parent_session="dashboard:chat-1",
+                mtime=moment - index,
+            )
+        monkeypatch.setattr(messaging, "PERSISTED_SUBAGENT_REPLAY_KEEP", 2)
+        said = self.reports(monkeypatch)
+
+        def owner():
+            self.run_listing(
+                monkeypatch,
+                agent_root,
+                slot_app="",
+                caller="dashboard:owner-tab",
+                scope=None,
+                internal=False,
+            )
+
+        def listing_as(caller: str):
+            # An internal session sees only its own runs.
+            self.run_listing(
+                monkeypatch,
+                agent_root,
+                slot_app="",
+                caller=caller,
+                scope=None,
+                internal=True,
+            )
+
+        owner()
+        listing_as("subagent:unrelated-run")  # session B: owns none, complete
+        listing_as("dashboard:chat-1")  # session A: its own three, truncated
+        listing_as("subagent:unrelated-run")
+        owner()
+        assert [level for level, line in said if "persisted spawn listing" in line] == [
+            "warning",
+            "warning",
+            "debug",
+        ]
+        assert not [line for level, line in said if level == "info"]
+
 
 class TestRedactionRunsBeforeClamping:
     """Clamping first cuts a credential's tail off and defeats the match.
@@ -548,24 +663,26 @@ class TestRedactionRunsBeforeClamping:
     """
 
     #: A value the redactors do match, so the ordering is testable at all.
-    SECRET = "AKIAIOSFODNN7EXAMPLE"
+    SECRET = github_classic(seed=1)
 
     def straddling_task(self, cap: int) -> str:
-        """A task whose credential starts before the cap and ends after it."""
-        return "a" * (cap - 12) + self.SECRET + "b" * 50
+        """A task whose credential starts before the cap and ends after it.
+
+        Blanks around it: a token glued to a letter is no token by its format."""
+        return "a" * (cap - 13) + " " + self.SECRET + " " + "b" * 49
 
     def test_a_credential_straddling_the_task_cap_is_redacted(self, agent_root):
         write_record(agent_root, "sec111", task=self.straddling_task(_PANEL_TASK_CAP))
         (record,) = panel(keep=10, max_age_secs=DAY)
         assert self.SECRET not in record["task"]
         # A clamp-first ordering would leave this recognizable head behind.
-        assert "AKIA" not in record["task"]
+        assert self.SECRET[:12] not in record["task"]
 
     def test_a_credential_straddling_the_result_cap_is_redacted(self, agent_root):
         write_record(agent_root, "sec222", result=self.straddling_task(_PANEL_RESULT_CAP))
         (record,) = panel(keep=10, max_age_secs=DAY, include_result=True)
         assert self.SECRET not in record["result"]
-        assert "AKIA" not in record["result"]
+        assert self.SECRET[:12] not in record["result"]
 
     def test_a_credential_in_the_error_detail_is_redacted(self, agent_root):
         write_record(
@@ -731,17 +848,9 @@ class TestASaturatedScanWindowIsReportedOnItsOwn:
 class TestAnAppTokenCannotReadAnotherAppsRuns:
     """An app caller and the dashboard owner both arrive with ``scope is None``.
 
-    ``internal_memory_scope`` answers that for a non-internal caller AND for a
-    verified session whose execution record is empty, so scope alone cannot tell
-    an app token from the owner. The app CLAIM can: every transport publishes it
-    only for a positively resolved app and leaves it absent for the person, so
-    its presence is the positive signal and the app bound hangs off that.
-
-    A transport flag cannot carry this, which is what these cases pin. The
-    internal-secret arm is one of four arms that publish an app claim; the other
-    three are the ordinary cookie and token transports, which set the claim and
-    no flag. An app bound keyed to the flag is therefore absent on exactly the
-    transport an installed app normally arrives over.
+    The app claim tells them apart: every transport publishes it only for a resolved app.
+    A transport flag cannot: only the internal-secret arm sets it, and installed apps
+    usually arrive over the cookie and token transports.
     """
 
     def audited(self, monkeypatch) -> list[tuple[str, str, str]]:
@@ -754,14 +863,20 @@ class TestAnAppTokenCannotReadAnotherAppsRuns:
         return calls
 
     def request(self, state, *, internal: bool, app: str):
-        return SimpleNamespace(
-            app={"state": state},
-            headers={"X-Session-Key": "dashboard:chat-1"},
-            query={},
-            get=lambda key, default=None: (
-                True if key == "internal_auth" and internal else (app if key == "app" else default)
-            ),
-        )
+        class _Request(dict):
+            """The claims token auth publishes, readable with ``in`` and ``[]``."""
+
+        claims: dict[str, object] = {"app": app}
+        if internal:
+            claims["internal_auth"] = True
+        elif app == "":
+            # The owner's own dashboard session: the local owner, no owner set.
+            claims.update(user="local-app", is_dashboard_user=True)
+        request = _Request(claims)
+        request.app = {"state": state}  # type: ignore[attr-defined]
+        request.headers = {"X-Session-Key": "dashboard:chat-1"}  # type: ignore[attr-defined]
+        request.query = {}  # type: ignore[attr-defined]
+        return request
 
     def state(self, slot_app: str = ""):
         manager = SimpleNamespace(all_agents=[])
@@ -853,14 +968,9 @@ class TestAnAppTokenCannotReadAnotherAppsRuns:
 class TestOwnershipIsRecheckedOnTheLoop:
     """The snapshot sizes the cap; the loop decides delivery.
 
-    Slot keys are caller-supplied and are not namespaced by app, so another app
-    can reclaim one WHILE the off-loop scan runs. A decision taken inside the
-    worker thread would then be read from state the socket does not describe,
-    so the admission the scan uses is a snapshot taken on the loop beforehand and
-    every surviving record is checked again on the loop before its frame is kept.
-
-    This exercises the two real functions in the order the replay calls them,
-    with the owner changing in between.
+    Another app can reclaim a slot key while the off-loop scan runs, so every surviving
+    record is checked again on the loop. The two real functions run in replay order, with
+    the owner changing in between.
     """
 
     def snapshot(self, state) -> dict:

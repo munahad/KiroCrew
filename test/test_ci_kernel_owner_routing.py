@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from coverage import CoverageData
-from test_ci_ipv6_routing import _env, _run, _shell, _step
+from test_ci_ipv6_routing import _combine_body, _env, _run, _shell, _step
 from test_gateway_lock_diagnosis import _STRICT_ENV
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +46,14 @@ def _junit_check(run_body):
 
 def test_the_lane_is_a_hosted_vm_running_exactly_the_two_strict_cases(jobs, run_body):
     job = jobs[JOB]
-    assert job["runs-on"] == "ubuntu-latest"
+    # A hosted VM is the contract; which hosted pool is not. The organization's
+    # larger-runner group is the same uncontainerized image, and a fork, which
+    # cannot reach an organization group, keeps the standard one. Both branches
+    # are pinned: dropping the fork one leaves fork runs queued forever.
+    assert job["runs-on"] == (
+        "${{ github.repository == 'kirodotdev/KiroCrew' "
+        "&& 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
+    )
     assert job["needs"] == ["changes", "await-fast-gate", "lint-gate"]
     # Skipped on a frontend-only diff: backend flock tests cannot be affected
     # by frontend-only changes.
@@ -120,7 +127,7 @@ def test_the_coverage_artifact_is_required_by_combine_and_gate(jobs):
     assert (
         JOB in gate["needs"]
         and gate["if"]
-        == "${{ !cancelled() && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true') }}"
+        == "${{ !cancelled() && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]') }}"
     )
     guard = _step(jobs, "coverage-gate", "Require upstream")
     assert guard["env"]["KERNEL_LOCK_OWNER"] == f"${{{{ needs.{JOB}.result }}}}"
@@ -248,7 +255,7 @@ def test_combine_requires_the_strict_lane_data_before_producing_a_report(jobs, c
         data.write()
     env = _env(coverage_root)
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
-    body = _step(jobs, "coverage-combine", "Combine into")["run"]
+    body = _combine_body(jobs, coverage_root)
     for name in (".coverage.1", ".coverage.ipv6"):
         shutil.copyfile(staged / name, coverage_root / name)
     result = _shell(body, coverage_root, env)

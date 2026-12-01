@@ -14,6 +14,7 @@ import {
   __resetAuthRecoveryStateForTests,
 } from '../api/client'
 import { STALE_OWNER_SESSION_CODE, __resetStaleOwnerHandlerForTests, installStaleOwnerHandler } from '../api/staleOwnerSignal'
+import { SHOW_HIDDEN_FILES_KEY } from '../api/client/files'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { copyToClipboard } from '../utils/clipboard'
 import { resizeImageForModel } from '../utils/resizeImage'
@@ -218,6 +219,10 @@ describe('query-string builders', () => {
     expect(call(2).url).toBe('/api/mcp/active')
     await api.mcpActive('kirocrew')
     expect(call(3).url).toBe('/api/mcp/active?agent=kirocrew')
+    await api.mcpActive('kirocrew', 'chat 1')
+    expect(call(4).url).toBe('/api/mcp/active?agent=kirocrew&slot=chat+1')
+    await api.mcpActive(undefined, 'chat-1')
+    expect(call(5).url).toBe('/api/mcp/active?slot=chat-1')
   })
 
   it('browse/project helpers encode the path they were handed', async () => {
@@ -231,6 +236,25 @@ describe('query-string builders', () => {
     expect(call(3).url).toBe('/api/project/git?path=%2Frepo%20x')
     await api.fileDiff('/repo/a b.ts')
     expect(call(4).url).toBe('/api/file-diff?path=%2Frepo%2Fa%20b.ts')
+  })
+
+  it('the two Files listings ask for hidden files only while the toggle is on', async () => {
+    localStorage.removeItem(SHOW_HIDDEN_FILES_KEY)
+    try {
+      await api.browseFiles('/a b')
+      expect(call().url).toBe('/api/browse-files?path=%2Fa%20b')
+      await api.projectTree('/r', 'src')
+      expect(call(1).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src')
+      localStorage.setItem(SHOW_HIDDEN_FILES_KEY, '1')
+      await api.browseFiles('/a b')
+      expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&hidden=1')
+      await api.browseFiles()
+      expect(call(3).url).toBe('/api/browse-files?hidden=1')
+      await api.projectTree('/r', 'src')
+      expect(call(4).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src&hidden=1')
+    } finally {
+      localStorage.removeItem(SHOW_HIDDEN_FILES_KEY)
+    }
   })
 
   it('scopes fileSearch to a project and relays the abort signal under its deadline', async () => {
@@ -412,6 +436,8 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ at_message_index: 0, prompt: 'why', mode: 'plan', direction: 'down' })
     await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', 'row-42')
     expect(call(2).body).toEqual({ at_message_index: 7, at_message_id: 'row-42', direction: 'head' })
+    await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', undefined, 'incognito')
+    expect(call(3).body).toEqual({ at_message_index: 7, direction: 'head', memory_mode: 'incognito' })
   })
 
   it('slackLink sends no body at all when it is only asking for the existing link', async () => {
@@ -419,6 +445,11 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call().init?.body).toBeUndefined()
     await api.slackLink('chat-1', 'C123', '1699.1')
     expect(call(1).body).toEqual({ channel: 'C123', thread_ts: '1699.1' })
+    await api.slackLink('chat-1', 'C123', '1699.1', '1699.2')
+    expect(call(2).body).toEqual({ channel: 'C123', thread_ts: '1699.1', msg_ts: '1699.2' })
+    // msg_ts means nothing without the thread it is a reply in.
+    await api.slackLink('chat-1', 'C123', undefined, '1699.2')
+    expect(call(3).body).toEqual({ channel: 'C123' })
   })
 
   it('channelClearContext narrows to one agent only in agent scope', async () => {
@@ -534,6 +565,10 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash' })
     await api.mcpGatewaySetStubMany(['fs', 'git'], false)
     expect(call(2).body).toEqual({ names: ['fs', 'git'], stub: false })
+    await api.mcpGatewaySetStub('fs', true, 'command-hash:env-hash', true, undefined, false, true)
+    expect(call(3).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash', resolve_eligibility: true, defer_apply: true })
+    await api.mcpGatewayApplyStubs()
+    expect(call(4).body).toEqual({ apply: true })
   })
 
   it('createTagColumn/updateTagColumn pass the filter mode straight through', async () => {

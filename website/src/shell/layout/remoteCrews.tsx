@@ -24,10 +24,11 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Check, ChevronDown, Home, Plus, Server, Settings2 } from 'lucide-react'
+import { Check, ChevronDown, Home, Plus, Server } from 'lucide-react'
 
 import { api, type InstanceView } from '../../api/client'
 import { visibleInstanceTabs } from '../../components/InstanceTabBar'
+import { CrewMenuActions } from '../../components/crewSwitcherActions'
 import { settingsPath } from '../../components/settingsPath'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -36,9 +37,7 @@ import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { i18nT } from '../../i18n/t'
 import { isEmbeddedPane } from '../../lib/embedded'
 import { useAppSelector } from '../../store'
-import { surfaceLabel } from '../../surfaces/registry'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
-import { NAV_ITEMS } from '../nav/navItems'
 
 interface CrewRow { id: string | null; name: string; detail: string; state?: string; pinned?: boolean }
 
@@ -108,9 +107,6 @@ function CrewIcon({ row }: { row: CrewRow }) {
 
 /** The menu's rows: every Crew, then main's two actions (#41822). */
 function CrewMenuItems({ rows, activeId, onSelect }: { rows: CrewRow[]; activeId: string | null; onSelect: (id: string | null) => void }) {
-  const navigate = useNavigate()
-  const settings = NAV_ITEMS.find(n => n.id === 'settings')
-  const openRemoteSettings = () => navigate(settingsPath({ tab: 'instances' }))
   return (
     <>
       {rows.map((r, i) => (
@@ -127,15 +123,8 @@ function CrewMenuItems({ rows, activeId, onSelect }: { rows: CrewRow[]; activeId
           </DropdownMenuItem>
         </div>
       ))}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={openRemoteSettings} className="flex items-center gap-2">
-        <span className="w-4 flex items-center justify-center shrink-0 text-muted"><Plus size={14} aria-hidden="true" /></span>
-        <span className="text-[13px]">{i18nT('pages.settings.instancesPanel.add_remote_crew')}</span>
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={openRemoteSettings} className="flex items-center gap-2">
-        <span className="w-4 flex items-center justify-center shrink-0 text-muted"><Settings2 size={14} aria-hidden="true" /></span>
-        <span className="text-[13px]">{settings ? surfaceLabel(settings) : ''}</span>
-      </DropdownMenuItem>
+      {/* Checkpoint 68: main's own last group (#41822), which opens its Remote Crews window. */}
+      <CrewMenuActions />
     </>
   )
 }

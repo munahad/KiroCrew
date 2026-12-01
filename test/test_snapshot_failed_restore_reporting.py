@@ -8,6 +8,8 @@ that has nothing to do with the bundle.
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
 import tarfile
 from pathlib import Path
@@ -74,15 +76,9 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
     ):
         """Recovery must not delete what the phase never reached.
 
-        A file is saved by MOVING it aside at the moment of its own mutation, so when the
-        phase dies partway through, later targets have no saved copy AND still hold the
-        operator's original. Reading "no saved copy" as "did not exist" deletes them.
-
-        The failure is injected on the copy of `memory.db` -- the FIRST core file the
-        phase mutates -- so `crons` is a genuinely later target the loop never reaches.
-        (The move-aside now goes through pinned descriptors rather than `shutil.move`, so
-        the `shutil.move` hook does not intercept it; failing the copy of an earlier
-        target is the current-shape way to leave a later one untouched.)
+        A file is moved aside only at its own mutation, so a later target has no saved copy
+        AND still holds the original. The copy of `memory.db`, the first core file mutated,
+        fails, so `crons` is never reached.
         """
         original = _real_db(tmp_path / "live.db")
         (home / "memory.db").write_bytes(original)
@@ -100,15 +96,9 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
         with tarfile.open(bundle, "w:gz") as tf:
             tf.add(str(payload), arcname=payload.name)
 
-        # Fail the phase during memory (its first mutation), before crons is touched at
-        # all. copy_file_pinned is the copy step on BOTH the pinned and by-name paths, so
-        # this fires regardless of platform.
-        #
-        # Scoped to copies OUT OF THE BUNDLE: recovery now uses the same pinned primitive
-        # (a bare copy2 there followed a link planted at the target name), so an unscoped
-        # stub would also break the put-back and the test would be asserting that recovery
-        # fails rather than that it works. A copy whose source is under `pre-restore-` is
-        # the recovery leg and passes through.
+        # copy_file_pinned is the copy step on both the pinned and by-name paths. Scoped to
+        # copies out of the bundle: recovery uses the same primitive, and a source under
+        # `pre-restore-` is the put-back leg, which must pass through.
         real_copy = snap.pinned_fs.copy_file_pinned
 
         def fail_on_memory_db(src, *a, **k):
@@ -130,6 +120,83 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
             encoding="utf-8"
         ), "the operator's own crons were replaced or lost"
         assert (home / "memory.db").read_bytes() == original
+
+    @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "by_name"])
+    def test_a_core_file_whose_move_aside_fails_is_left_in_place(
+        self, home, tmp_path, monkeypatch, capsys, pinned
+    ):
+        """A move that raised saved nothing, so recovery must not delete the live file.
+
+        A program holding the file (a scanner, a sync client) makes the move raise; the
+        live file is then the only copy of the operator's crons.
+        """
+        if pinned and unpinnable_argv():
+            pytest.skip("no pinned staging on this platform")
+        live = b'{"jobs": [{"id": "LIVE"}]}'
+        (home / "crons.json").write_bytes(live)
+        payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
+        payload.mkdir(parents=True)
+        (payload / "crons.json").write_text('{"jobs": [{"id": "ARCHIVE"}]}', encoding="utf-8")
+        (payload / "MANIFEST.json").write_text(
+            '{"version": 3, "components": {"crons": "unresolved"}}', encoding="utf-8"
+        )
+        bundle = tmp_path / "held.tar.gz"
+        with tarfile.open(bundle, "w:gz") as tf:
+            tf.add(str(payload), arcname=payload.name)
+
+        if pinned:
+            real_rename = os.rename
+
+            def rename(src, dst, *a, **k):
+                if src == "crons.json" and k.get("dst_dir_fd") is not None:
+                    raise PermissionError(13, "The process cannot access the file")
+                return real_rename(src, dst, *a, **k)
+
+            monkeypatch.setattr(os, "rename", rename)
+        else:
+            monkeypatch.setattr(snap, "_staging_is_pinned", lambda **_k: False)
+            real_move = shutil.move
+
+            def move(src, dst, *a, **k):
+                if Path(src) == home / "crons.json":
+                    raise PermissionError(13, "The process cannot access the file")
+                return real_move(src, dst, *a, **k)
+
+            monkeypatch.setattr(shutil, "move", move)
+
+        rc = snap.restore_main(
+            [str(bundle), "--mode", "replace", "--force", "--components", "crons"]
+            + unpinnable_argv()
+        )
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert (home / "crons.json").is_file(), "recovery deleted a live file it never saved"
+        assert (home / "crons.json").read_bytes() == live, out
+
+    def test_a_derived_index_whose_move_aside_fails_is_left_in_place(
+        self, home, tmp_path, monkeypatch, capsys
+    ):
+        """The same rule for the live index a bundle lacks, which is moved aside too."""
+        (home / "memory.db").write_bytes(_real_db(tmp_path / "live.db"))
+        index = _real_db(tmp_path / "index.db")
+        (home / "memory_index.db").write_bytes(index)
+        real_move = shutil.move
+
+        def move(src, dst, *a, **k):
+            if Path(src) == home / "memory_index.db":
+                raise PermissionError(13, "The process cannot access the file")
+            return real_move(src, dst, *a, **k)
+
+        monkeypatch.setattr(shutil, "move", move)
+
+        rc = snap.restore_main(
+            [str(_bundle(tmp_path)), "--mode", "replace", "--force", "--components", "memory"]
+            + unpinnable_argv()
+        )
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert (home / "memory_index.db").is_file(), "recovery deleted an index it never saved"
+        assert (home / "memory_index.db").read_bytes() == index, out
 
 
 class TestTheIntegrityCheckLeavesNoOpenHandle:
@@ -178,16 +245,9 @@ class TestTheIntegrityCheckLeavesNoOpenHandle:
         with tarfile.open(bundle, "w:gz") as tf:
             tf.add(str(payload), arcname=payload.name)
 
-        # crons installs first and is a creation; config then fails before being saved.
-        # The move-aside is descriptor-pinned, so the `shutil.move` hook does not
-        # intercept the restore; failing the copy of `config.json` is the current-shape
-        # way to make config fail AFTER crons was fully created. copy_file_pinned is the
-        # copy on both platforms.
-        #
-        # Scoped to copies OUT OF THE BUNDLE, because recovery uses the same primitive now:
-        # a copy whose source is under `pre-restore-` is the put-back leg and must succeed,
-        # or this test would assert recovery fails instead of asserting it undoes the
-        # creation.
+        # crons installs first and is a creation; the copy of config.json then fails.
+        # Scoped to copies out of the bundle: a source under `pre-restore-` is the
+        # put-back leg and must succeed.
         real_copy = snap.pinned_fs.copy_file_pinned
 
         def fail_on_config(src, *a, **k):

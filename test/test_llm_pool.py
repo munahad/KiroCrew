@@ -21,9 +21,12 @@ from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by
     FakeWorker,
     _config_dir_tracks_patched_home,
     _make_pool_with_fake_workers,
+    _real_client_without_io,
     _zero_tool_client,
 )
 
+from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -329,12 +332,41 @@ class TestProviderDetection:
         with patch("pathlib.Path.home", return_value=tmp_path):
             assert _get_provider_type() == "acp"
 
-    def test_reads_claude_code_from_config(self, tmp_path):
+    def test_a_hand_edited_claude_code_reads_as_acp(self, tmp_path):
+        """The schema admits only ``acp``, so the loader turns any other value into
+        ``acp``; the pool reads the raw file and must agree with it."""
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text('{"agent": {"provider": "claude_code"}}')
         with patch("pathlib.Path.home", return_value=tmp_path):
-            assert _get_provider_type() == "claude_code"
+            assert _get_provider_type() == "acp"
+
+    @pytest.mark.asyncio
+    async def test_a_hand_edited_claude_code_still_builds_the_acp_worker(self, tmp_path):
+        config = tmp_path / ".kirocrew" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"agent": {"provider": "claude_code"}}')
+        built: list[str] = []
+
+        def _fake(kind: str):
+            def _make(**_kwargs):
+                built.append(kind)
+                return FakeWorker()
+
+            return _make
+
+        with (
+            patch("pathlib.Path.home", return_value=tmp_path),
+            patch("kiro_crew.knowledge.llm_pool.AcpWorker", side_effect=_fake("acp")),
+            patch("kiro_crew.knowledge.llm_pool.CCWorker", side_effect=_fake("claude_code")),
+            patch("kiro_crew.knowledge.llm_pool._get_acp_backend", return_value=ACP_BACKEND_KIRO),
+        ):
+            pool = LLMPool(pool_size=1)
+            await pool.start()
+            await pool.shutdown()
+
+        assert pool.provider_type == "acp"
+        assert built == ["acp"]
 
     def test_reads_acp_from_config(self, tmp_path):
         config = tmp_path / ".kirocrew" / "config.json"
@@ -443,11 +475,8 @@ class TestReadConfig:
 
     def test_parsers_accept_config_dict(self):
         """provider parser reads the passed dict, no disk access."""
-        data = {
-            "agent": {"provider": "claude_code"},
-            "knowledge": {},
-        }
-        assert _get_provider_type(data) == "claude_code"
+        assert _get_provider_type({"agent": {"provider": "acp"}, "knowledge": {}}) == "acp"
+        assert _get_provider_type({"agent": {"provider": "claude_code"}}) == "acp"
 
     @pytest.mark.parametrize(
         "bad",
@@ -485,30 +514,20 @@ class TestReadConfig:
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text('{"agent": {"sandbox": "off"}}')
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["sandbox_mode"] == "off"
+        assert worker._client._sandbox_mode == "off"
 
     @pytest.mark.asyncio
     async def test_start_defaults_sandbox_to_auto(self, tmp_path):
         # With no config, the sandbox mode defaults to "auto" — engaging
         # OS-level isolation (namespace on Linux, seatbelt on macOS) and
         # automatically deferring to kiro-cli's internal sandbox when enabled.
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["sandbox_mode"] == "auto"
+        assert worker._client._sandbox_mode == "auto"
 
     @pytest.mark.parametrize(
         ("persisted", "expected"),
@@ -517,11 +536,10 @@ class TestReadConfig:
             (None, ACP_BACKEND_KIRO),
             ("no-such-harness", ACP_BACKEND_KIRO),
             (42, ACP_BACKEND_KIRO),
-            # claude's routing (SEEDED_SETTINGS) is declared but not enforced by
-            # this core -- an inherited ~/.claude pre-approval can skip
-            # session/request_permission entirely, so honors_zero_tool_ban answers
-            # False and it degrades to kiro.
-            (ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO),
+            # claude's zero-tool session mounts no tool at all (empty
+            # options.tools, strictMcpConfig, an empty wire array), so an
+            # inherited ~/.claude pre-approval has nothing to run -- passes through.
+            (ACP_BACKEND_CLAUDE, ACP_BACKEND_CLAUDE),
             # Selectable through the gate but outside this pool's zero-tool
             # allowlist -- codex is served by AcpRuntime, which carries no
             # zero-tool refusal -- so it degrades to kiro the same as an
@@ -551,15 +569,17 @@ class TestReadConfig:
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"agent": {"acp_backend": ACP_BACKEND_KIRO}}))
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
         with (
             patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
+            _real_client_without_io(),
+            patch("kiro_crew.knowledge.llm_pool.AcpClient", wraps=AcpClient) as mk,
         ):
             worker = AcpWorker()
             await worker.start()
+        # ACP_BACKEND_KIRO is also the client's default, so only the call shows
+        # that the value was passed rather than inherited.
         assert mk.call_args.kwargs["acp_backend"] == ACP_BACKEND_KIRO
+        assert worker._client.backend == ACP_BACKEND_KIRO
 
     @pytest.mark.asyncio
     async def test_start_passes_a_zero_tool_enforced_opencode_backend(self, tmp_path):
@@ -572,15 +592,10 @@ class TestReadConfig:
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"agent": {"acp_backend": ACP_BACKEND_OPENCODE}}))
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["acp_backend"] == ACP_BACKEND_OPENCODE
+        assert worker._client.backend == ACP_BACKEND_OPENCODE
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -590,37 +605,33 @@ class TestReadConfig:
         """None of these harnesses reads a spec of Crew's, so the knowledge model pin
         reaches the client explicitly, the model kiro-cli reads from the spec;
         without it extraction silently ran on the harness default."""
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
         with (
             patch("kiro_crew.knowledge.llm_pool._get_acp_backend", return_value=backend),
             patch(
                 "kiro_crew.knowledge.llm_pool._knowledge_spec_model",
                 return_value="local/extract-small",
             ),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
+            _real_client_without_io(),
         ):
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["acp_backend"] == backend
-        assert mk.call_args.kwargs["model"] == "local/extract-small"
+        assert worker._client.backend == backend
+        assert worker._client._model == "local/extract-small"
 
     @pytest.mark.asyncio
     async def test_a_kiro_worker_reads_the_pin_from_its_spec(self, tmp_path):
         """kiro-cli reads the spec's own model, so its construction is unchanged."""
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
         with (
             patch("kiro_crew.knowledge.llm_pool._get_acp_backend", return_value=ACP_BACKEND_KIRO),
             patch(
                 "kiro_crew.knowledge.llm_pool._knowledge_spec_model",
                 side_effect=AssertionError("kiro must not read the pin here"),
             ),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
+            _real_client_without_io(),
         ):
             worker = AcpWorker()
             await worker.start()
-        assert "model" not in mk.call_args.kwargs
+        assert worker._client._model == DEFAULT_MODEL
 
     @pytest.mark.parametrize(
         ("pin", "expected"),
@@ -652,15 +663,10 @@ class TestReadConfig:
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"agent": {"acp_backend": ACP_BACKEND_CODEX}}))
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["acp_backend"] == ACP_BACKEND_KIRO
+        assert worker._client.backend == ACP_BACKEND_KIRO
 
     def test_unsafe_backend_fallback_warns_once_naming_the_capability(self, caplog):
         """A configured backend that fails a capability check logs a warning
@@ -703,7 +709,11 @@ class TestReadConfig:
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": agent}) == ACP_BACKEND_KIRO
             assert _get_acp_backend({}) == ACP_BACKEND_KIRO
-        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.knowledge.llm_pool" and r.levelname == "WARNING"
+        ] == []
 
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_KAS}}) == (
@@ -721,31 +731,22 @@ class TestReadConfig:
 
     @pytest.mark.asyncio
     async def test_start_defaults_backend_to_kiro(self, tmp_path):
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             worker = AcpWorker()
             await worker.start()
-        assert mk.call_args.kwargs["acp_backend"] == ACP_BACKEND_KIRO
+        assert worker._client.backend == ACP_BACKEND_KIRO
 
     @pytest.mark.asyncio
     async def test_pool_worker_resolves_backend_through_get_acp_backend(self, tmp_path):
         config = tmp_path / ".kirocrew" / "config.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"agent": {"acp_backend": ACP_BACKEND_KIRO}}))
-        mock_client = _zero_tool_client()
-        mock_client.is_ready = True
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=mock_client) as mk,
-        ):
+        with patch("pathlib.Path.home", return_value=tmp_path), _real_client_without_io():
             pool = LLMPool(pool_size=1)
             await pool.start()
+            backends = [w._client.backend for w in pool._workers]
             await pool.shutdown()
-        assert mk.call_args.kwargs["acp_backend"] == ACP_BACKEND_KIRO
+        assert backends == [ACP_BACKEND_KIRO]
 
 
 # ---------------------------------------------------------------------------

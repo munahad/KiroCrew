@@ -57,15 +57,16 @@ from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
 from . import (
     argv_floor,
+    argv_rules,
     denied_rules,
     diagnostics,
     exfil,
     helpers,
     inline_payload,
     paths,
-    perm_verb_mention,
     redaction,
     rm_floor,
+    s3_direction,
     shell_normalizer,
     stream_aws_anchor,
     vocabulary,
@@ -163,6 +164,7 @@ _EXPORTS: dict[str, str] = {
     "_is_kill_by_name_program": "argv_floor",
     "_is_push_to_protected_branch": "argv_floor",
     "_is_self_cloud_destructive": "argv_floor",
+    "_is_self_cron_remove": "argv_floor",
     "_is_self_gateway_restart": "argv_floor",
     "_is_self_kill": "argv_floor",
     "_is_self_module_flag": "argv_floor",
@@ -170,6 +172,7 @@ _EXPORTS: dict[str, str] = {
     "_is_self_restart": "argv_floor",
     "_is_self_skills_authority_retire": "argv_floor",
     "_is_self_update": "argv_floor",
+    "_is_git_tar_to_self": "argv_floor",
     "_is_ssh_to_self": "argv_floor",
     "_kill_prefix_keeps_anchor": "argv_floor",
     "_mask_quoted_separators": "argv_floor",
@@ -189,6 +192,7 @@ _EXPORTS: dict[str, str] = {
     "_routing_option_value_targets_self": "argv_floor",
     "_self_cli_operands": "argv_floor",
     "_self_floor_can_fire": "argv_floor",
+    "_self_kill_span": "argv_floor",
     "_self_module_flag_scan": "argv_floor",
     "_self_module_name_index": "argv_floor",
     "_self_program_index": "argv_floor",
@@ -234,7 +238,6 @@ _EXPORTS: dict[str, str] = {
     "_LEGACY_RULE_ID_BY_PATTERN": "denied_rules",
     "_LINEARIZED_AWS_FLAG_RUN": "denied_rules",
     "_LITERAL_CONCAT_RE": "denied_rules",
-    "_PERM_VERB_MENTION_PATTERNS": "denied_rules",
     "_PRINTENV_AWS_SECRET_PATTERN": "denied_rules",
     "_RULES_BY_ID": "denied_rules",
     "_RULE_ID_BY_PATTERN": "denied_rules",
@@ -272,7 +275,6 @@ _EXPORTS: dict[str, str] = {
     "_INTERP_BINDING_RE": "deny_gate",
     "_INTERP_IDENT_RE": "deny_gate",
     "_PERCENT_FORMAT_RE": "deny_gate",
-    "_PERM_VERB_MENTION_MECHANISM": "deny_gate",
     "_QUOTED_FRAGMENT_RE": "deny_gate",
     "_collapse_percent_format": "deny_gate",
     "_deny_pattern_passes": "deny_gate",
@@ -281,8 +283,6 @@ _EXPORTS: dict[str, str] = {
     "_emit_deny_exception_event": "deny_gate",
     "_emit_push_allow_event": "deny_gate",
     "_inline_interpreter_bindings": "deny_gate",
-    "_perm_verb_mechanism_for": "deny_gate",
-    "_perm_verb_mention_narrows": "deny_gate",
     "_schedule_push_allow_audit": "deny_gate",
     "_split_segments": "deny_gate",
     "audit_injection_dropped": "deny_gate",
@@ -305,7 +305,6 @@ _EXPORTS: dict[str, str] = {
     "sanitized_oauth_endpoint": "display_safety",
     "sanitized_oauth_endpoint_display": "display_safety",
     # exfil
-    "EXFILTRATION_REDACTION_TAG_PREFIX": "exfil",
     "OAuthUrlCredentialDiagnostic": "exfil",
     "OAuthUrlShapeProfile": "exfil",
     "_BASH_EXFIL_PATTERNS": "exfil",
@@ -367,7 +366,6 @@ _EXPORTS: dict[str, str] = {
     "_valid_oauth_extension_path": "exfil",
     "_validate_operator_oauth_entries": "exfil",
     "audit_bash_exfiltration": "exfil",
-    "bounded_blocked_links": "exfil",
     "canonicalize_ip": "exfil",
     "diagnose_oauth_url_credential": "exfil",
     "exfil_query_min_len": "exfil",
@@ -375,7 +373,7 @@ _EXPORTS: dict[str, str] = {
     "oauth_url_contains_credential": "exfil",
     "record_discovered_oauth_endpoint": "exfil",
     "redact_exfiltration_urls": "exfil",
-    "redact_exfiltration_urls_with_records": "exfil",
+    "refuses": "exfil",
     "scan_exfiltration_urls": "exfil",
     # helpers
     "_RLIMIT_DEFAULTS": "helpers",
@@ -460,6 +458,7 @@ _EXPORTS: dict[str, str] = {
     "_resolved_spellings": "paths",
     "_run_resolution_bounded": "paths",
     "_stall_prefix": "paths",
+    "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
     "crew_home_prefixes": "paths",
     "is_sensitive_bash_command": "paths",
@@ -474,8 +473,6 @@ _EXPORTS: dict[str, str] = {
     "sensitive_path_refusal": "paths",
     "sensitive_write_path_refusal": "paths",
     "write_protected_home_paths": "paths",
-    # perm_verb_mention
-    "_perm_verb_mention_only": "perm_verb_mention",
     # redaction
     "CREDENTIAL_REDACTION_TAGS": "redaction",
     "REDACTED_CREDENTIAL_TAG": "redaction",
@@ -519,6 +516,7 @@ _EXPORTS: dict[str, str] = {
     "_text_contains_bare_secret": "redaction",
     "_vowel_ratio": "redaction",
     "get_credential_patterns": "redaction",
+    "iter_credential_matches": "redaction",
     "redact_credentials": "redaction",
     "redact_local_paths": "redaction",
     "redact_path_segments": "redaction",
@@ -688,14 +686,17 @@ def _submodule(module: str) -> ModuleType:
     otherwise reroute every read of every security gate here to that patch for as
     long as it is installed.
 
+    An owner whose spec is still ``_initializing`` goes to ``import_module`` too: on
+    another thread its names may be unbound, and the import system waits that out.
+
     A mapping of resolved owners kept in this module would be the second storage
     location this package exists to remove.
     """
     module_name = f"{__name__}.{module}"
-    try:
-        return sys.modules[module_name]
-    except KeyError:
+    stored = sys.modules.get(module_name)
+    if stored is None or getattr(getattr(stored, "__spec__", None), "_initializing", False):
         return importlib.import_module(module_name)
+    return stored
 
 
 def _owner(name: str) -> ModuleType:
@@ -821,9 +822,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _is_dev_mode_out_of_root_confirm,
         _is_git_publish,
         _is_git_push_via_normalizer,
+        _is_git_tar_to_self,
         _is_kill_by_name_program,
         _is_push_to_protected_branch,
         _is_self_cloud_destructive,
+        _is_self_cron_remove,
         _is_self_gateway_restart,
         _is_self_kill,
         _is_self_module_flag,
@@ -850,6 +853,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _routing_option_value_targets_self,
         _self_cli_operands,
         _self_floor_can_fire,
+        _self_kill_span,
         _self_module_flag_scan,
         _self_module_name_index,
         _self_program_index,
@@ -890,7 +894,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _LEGACY_RULE_ID_BY_PATTERN,
         _LINEARIZED_AWS_FLAG_RUN,
         _LITERAL_CONCAT_RE,
-        _PERM_VERB_MENTION_PATTERNS,
         _PRINTENV_AWS_SECRET_PATTERN,
         _RULE_ID_BY_PATTERN,
         _RULES_BY_ID,
@@ -935,7 +938,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _INTERP_BINDING_RE,
         _INTERP_IDENT_RE,
         _PERCENT_FORMAT_RE,
-        _PERM_VERB_MENTION_MECHANISM,
         _QUOTED_FRAGMENT_RE,
         SecurityEventLog,
         _collapse_percent_format,
@@ -945,8 +947,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _emit_deny_exception_event,
         _emit_push_allow_event,
         _inline_interpreter_bindings,
-        _perm_verb_mechanism_for,
-        _perm_verb_mention_narrows,
         _schedule_push_allow_audit,
         _split_segments,
         audit_injection_dropped,
@@ -1007,7 +1007,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _STRUCTURAL_VALIDATORS,
         _STS_TOKEN_RE,
         _URL_RE,
-        EXFILTRATION_REDACTION_TAG_PREFIX,
         OAuthUrlCredentialDiagnostic,
         OAuthUrlShapeProfile,
         _approved_oauth_authorization_endpoint,
@@ -1034,7 +1033,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _valid_oauth_extension_path,
         _validate_operator_oauth_entries,
         audit_bash_exfiltration,
-        bounded_blocked_links,
         canonicalize_ip,
         diagnose_oauth_url_credential,
         exfil_query_min_len,
@@ -1042,7 +1040,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         oauth_url_contains_credential,
         record_discovered_oauth_endpoint,
         redact_exfiltration_urls,
-        redact_exfiltration_urls_with_records,
+        refuses,
         scan_exfiltration_urls,
     )
     from kiro_crew.security.helpers import (  # noqa: F401
@@ -1131,6 +1129,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _ResolvedRoots,
         _run_resolution_bounded,
         _stall_prefix,
+        caller_canonicalised,
         canonical_path_refusal,
         crew_home_prefixes,
         is_sensitive_bash_command,
@@ -1145,9 +1144,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         sensitive_path_refusal,
         sensitive_write_path_refusal,
         write_protected_home_paths,
-    )
-    from kiro_crew.security.perm_verb_mention import (  # noqa: F401
-        _perm_verb_mention_only,
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
@@ -1192,6 +1188,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _text_contains_bare_secret,
         _vowel_ratio,
         get_credential_patterns,
+        iter_credential_matches,
         redact_credentials,
         redact_local_paths,
         redact_path_segments,

@@ -35,11 +35,8 @@ class TestSharedPrivacyDelegation:
     """The Slack names are wrappers over ``messaging.privacy_mode``, and the two
     LRU dicts are the SAME objects.
 
-    Identity is what the ~45 enforcement sites in this package, the dashboard
-    predicates, and the autouse ``_clean_slack_thread_state`` conftest fixture all
-    rely on: each reaches the tracker through the Slack spelling while the shared
-    module reads its own name. A copy would leave a session restricted on one side
-    and not the other, silently.
+    Enforcement sites read the tracker by the Slack name and the shared module by its
+    own, so a copy would silently restrict a session on one side only.
     """
 
     def test_the_trackers_are_the_shared_objects(self):
@@ -258,6 +255,20 @@ class TestRouteLinkedThread:
         assert await h.maybe_route_linked_thread("!yolo on", "t1", "U1", "C1", slack, "t1") is False
 
     @pytest.mark.asyncio
+    async def test_bot_command_falls_through_to_its_refusal(self, slack, owner, monkeypatch):
+        # ``!bot`` has no slash equivalent, but a linked thread must still answer it
+        # natively (it refuses there) instead of delivering it to the chat as a message.
+        slot = MagicMock(key="slot-1", running=True)
+        state = MagicMock()
+        state.get_linked_slot.return_value = slot
+        monkeypatch.setattr(h, "_dashboard_state", state)
+        for command in ("!bot x", "!BOT x"):
+            assert (
+                await h.maybe_route_linked_thread(command, "t1", "U1", "C1", slack, "t1") is False
+            )
+        slot.queue_append.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_running_slot_queues_message(self, slack, owner, monkeypatch):
         slot = MagicMock(key="slot-1", running=True)
         state = MagicMock()
@@ -270,6 +281,7 @@ class TestRouteLinkedThread:
             meta=ANY,
             directive_user_origin=True,
             directive_channel_origin=True,
+            source_channels=("C1",),
         )
         slot.append.assert_called_once()
         state.push_slots_update.assert_called_once()

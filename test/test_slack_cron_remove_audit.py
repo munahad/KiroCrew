@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 
 import kiro_crew.cron as cron_mod
 import kiro_crew.messaging.commands as mc
@@ -336,6 +337,7 @@ def _make_gw():
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._running_script_ids = set()
     gw._no_crons = False
     gw.cron_svc = MagicMock()
@@ -381,6 +383,7 @@ async def _run_done_callback(
             return_value={"status": "done", "message": "all done"},
         ),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel", return_value=recorder),
     ):
 

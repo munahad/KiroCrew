@@ -29,8 +29,10 @@ vi.mock('../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/FolderPanel', () => ({ default: () => null }))
 vi.mock('../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -219,7 +221,7 @@ describe('side panel browser-tab strip', () => {
       renderPanel()
       expect(document.querySelector('.side-panel-strip')!.className).not.toContain('focus-caption-reserve')
     } finally {
-      setSidePanelDock('right')
+      act(() => { setSidePanelDock('right') })
     }
   })
 })

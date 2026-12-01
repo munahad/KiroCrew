@@ -1,11 +1,12 @@
 """A run's record off the event loop: ``state.json``, ``result.txt`` and the cleanup identity.
 
-``_write_state_off_loop_impl``, ``_write_finished_result_off_loop_impl`` and
-``_start_result_file_impl`` run a run's off-loop ``state.json`` merges, the start of each
-attempt's ``result.txt`` and its ending's rewrite in a worker thread (later streamed chunks
-are appended on the loop) and drain each through ``_drain_state_writer_impl``, which holds
-the run's conversation through ``_hold_for_detached_writer_impl`` for a worker it stops
-awaiting. ``_cap_unclaimed_result_impl`` caps ``result.txt`` for every ending but a claim.
+``_write_state_off_loop_impl``, ``_write_finished_result_off_loop_impl``,
+``_start_result_file_impl`` and ``_append_result_chunk_impl`` run a run's off-loop
+``state.json`` merges, the start of each attempt's ``result.txt``, the appends after it while
+the run streams and the ending's rewrite in a worker thread and drain each through
+``_drain_state_writer_impl``, which holds the run's conversation through
+``_hold_for_detached_writer_impl`` for a worker it stops awaiting.
+``_cap_unclaimed_result_impl`` caps ``result.txt`` for every ending but a claim.
 ``_remember_identity_off_loop`` and ``_await_identity_write`` persist the protected cleanup
 identity, and ``_forget_finished_live_state`` drops a settled run's transient payload. New
 work on how a run's record reaches the disk goes here.
@@ -170,6 +171,20 @@ async def _start_result_file_impl(self: RunEventCoordinator, info: SubagentInfo,
     return await self._drain_state_writer_impl(info, "result start", writer)
 
 
+async def _append_result_chunk_impl(
+    self: RunEventCoordinator, info: SubagentInfo, text: str
+) -> bool:
+    """Append *text* to this attempt's started ``result.txt``, off the event loop.
+
+    Each append resolves the run folder and opens the file, so with many runs
+    streaming it would stall the loop once per chunk. Drained like the start
+    write, and each caller awaits it, so the writes land in call order. False
+    when the disk refused it: the next chunk then starts the file over.
+    """
+    writer = asyncio.ensure_future(asyncio.to_thread(write_result_chunk, info.id, text))
+    return await self._drain_state_writer_impl(info, "result chunk", writer)
+
+
 async def _drain_state_writer_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -181,7 +196,8 @@ async def _drain_state_writer_impl(
     """Await a state-writing worker, drained and bounded on cancellation.
 
     Called by :meth:`_write_state_off_loop_impl`, whose docstring carries
-    the rationale, :meth:`_start_result_file_impl`, and
+    the rationale, :meth:`_start_result_file_impl`,
+    :meth:`_append_result_chunk_impl`, and
     :meth:`_write_finished_result_off_loop_impl`, the one caller that
     passes *bound*: a limit on the UNCANCELLED wait too, past which the
     worker is left to finish detached and False is returned. The
@@ -227,19 +243,12 @@ async def _drain_state_writer_impl(
                         info.id,
                         _STATE_DRAIN_TIMEOUT,
                     )
-                    # The abandoned worker is a live stale writer whose
-                    # rewrite is whole-file, so it can roll back the pid /
-                    # session_id a cancel-respawn recovery run writes ON the
-                    # loop (no per-agent lock there) — and a lost pid means
-                    # an orphan the reaper cannot reach. Consume the
-                    # one-shot recovery so this cancellation finalizes
-                    # instead of respawning: losing one best-effort
-                    # auto-continue on an FS already wedged past the
-                    # deadline is strictly cheaper than resurrecting stale
-                    # state. Uniform across sites — the blast radius is set
-                    # by the whole-file rewrite, not by which fields this
-                    # particular caller named. The conversation hold above
-                    # outlives this branch and is released by _settled.
+                    # The abandoned worker's whole-file rewrite can roll back
+                    # the pid / session_id a recovery run writes on the loop,
+                    # and a lost pid is an orphan the reaper cannot reach. So
+                    # consume the one-shot recovery: this cancellation
+                    # finalizes instead of respawning. The conversation hold
+                    # outlives this branch; _settled releases it.
                     info._cancel_retry_used = True
                     break
                 try:
@@ -262,18 +271,11 @@ def _hold_for_detached_writer_impl(
     when its final cap starts another, and the hold lasts until the LAST
     of them lands. Registering the same worker twice holds it once.
     """
-    # Hold this run's conversation for the WHOLE window in which the
-    # worker may still write, which starts here and not at the drain
-    # deadline: on Python 3.10 a second outer cancel can deliver _run's
-    # finalization mid-drain, so the run can go `done` while the writer
-    # is live, and a continuation reaching a released gate would then
-    # write `keep` for that writer's stale whole-file rewrite to erase.
-    # `keep` is written on the loop and takes no per-agent lock,
-    # so ordering is the only thing protecting it. The worker's own
-    # done-callback releases the hold, so it lasts exactly as long as the
-    # worker does -- milliseconds on a healthy FS. Recorded on the
-    # MANAGER, not on `info`: `evict_completed_agents` prunes completed
-    # runs out of `_agents`, and an eviction must not release the hold.
+    # The hold starts here, not at the drain deadline: on Python 3.10 the run
+    # can go `done` mid-drain, and a continuation would then write `keep` (on
+    # the loop, no per-agent lock) for this worker's stale rewrite to erase.
+    # The worker's done-callback releases it. Kept on the MANAGER, not `info`,
+    # because `evict_completed_agents` must not release it.
     held = self._manager._abandoned_state_writers.setdefault(info.id, set())
     if writer in held:
         return
@@ -340,6 +342,7 @@ async def _remember_identity_off_loop(
     cwd: str = "",
     keep: bool | None = None,
     conversation_key: str = "",
+    codex_home: str = "",
 ) -> None:
     """Persist protected cleanup identity off-loop and drain cancellation.
 
@@ -358,6 +361,7 @@ async def _remember_identity_off_loop(
             cwd=cwd,
             keep=keep,
             conversation_key=conversation_key,
+            codex_home=codex_home,
         )
     )
     await self._await_identity_write(info, writer)
@@ -381,6 +385,7 @@ async def _await_identity_write(
                 try:
                     writer.result()
                 except Exception:
+                    # Reading the result only marks a failure as retrieved; nothing here acts on it.
                     pass
         finally:
             info._state_drain_active = False

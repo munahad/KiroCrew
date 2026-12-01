@@ -57,15 +57,14 @@ _NATIVE_AUDIO_SUFFIXES = frozenset(
 )
 
 #: Fixed toolchain locations, probed with a stat so the loop-safe resolver never
-#: spawns. Covers Command Line Tools and a full Xcode install.
-#: Fixed toolchain locations, probed with a stat so the loop-safe resolver never
-#: spawns. These are CONCRETE compilers.
+#: spawns. Covers Command Line Tools and a full Xcode install, and both are
+#: CONCRETE compilers.
 #:
 #: `/usr/bin/swiftc` is deliberately NOT here. It shares an inode with
 #: `/usr/bin/clang` (78 hard links) because it is the `xcrun` shim, not a
 #: compiler: it reads `DEVELOPER_DIR` and delegates. Trusting it would verify the
 #: shim while executing `$DEVELOPER_DIR/usr/bin/swiftc` unchecked — the same
-#: escalation as the PATH lookup this replaced, just through an env var, and it is
+#: escalation as a PATH lookup, just through an env var, and it is
 #: the path that would be taken in practice. The reason a CLT binary fails on its
 #: own ("unable to load standard library for target ...") is a missing SDK, which
 #: `-sdk` supplies; see `_sdk_path`.
@@ -74,6 +73,10 @@ _SWIFTC_FIXED_PATHS = (
     "/Applications/Xcode.app/Contents/Developer/Toolchains/"
     "XcodeDefault.xctoolchain/usr/bin/swiftc",
 )
+
+#: Where `xcode-select` records the active developer directory. root:wheel in a
+#: root:wheel directory, so it cannot be repointed without sudo.
+_XCODE_SELECT_LINK = "/var/db/xcode_select_link"
 
 #: SDK locations to stat when `xcrun` cannot be consulted, in the same fixed
 #: layout as the toolchains above.
@@ -253,10 +256,34 @@ def _swiftc_fast() -> str | None:
     inside Command Line Tools or Xcode — both fixed — so consulting PATH buys no
     real install and costs the trust boundary.
     """
-    for candidate in _SWIFTC_FIXED_PATHS:
-        if os.path.isfile(candidate) and _is_trusted_toolchain(candidate):
+    usable = [
+        candidate
+        for candidate in _SWIFTC_FIXED_PATHS
+        if os.path.isfile(candidate) and _is_trusted_toolchain(candidate)
+    ]
+    # With both toolchains installed, take the one `xcode-select` points at:
+    # `_sdk_path` asks `xcrun`, which follows the same link, and a compiler
+    # cannot read the standard library of a newer toolchain's SDK.
+    active = _active_developer_dir()
+    for candidate in usable:
+        if active and os.path.realpath(candidate).startswith(active + os.sep):
             return candidate
-    return None
+    return usable[0] if usable else None
+
+
+def _active_developer_dir() -> str:
+    """The developer directory `xcode-select` points at, or ``""``. Spawns nothing.
+
+    Read from the system link `xcrun` itself follows once the environment
+    overrides are stripped (see :func:`_build_env`). The answer only orders
+    candidates that already passed the trust check; it never adds one.
+    """
+    try:
+        if not os.path.islink(_XCODE_SELECT_LINK):
+            return ""
+        return os.path.realpath(_XCODE_SELECT_LINK)
+    except OSError:
+        return ""
 
 
 def _swiftc() -> str | None:
@@ -294,9 +321,10 @@ def _swiftc() -> str | None:
 def availability() -> Availability:
     """Report whether the provider can run on this host, and why not if it cannot.
 
-    **Cheap and loop-safe by contract**: platform/version reads plus a PATH lookup
-    and two stats. It deliberately does NOT confirm the helper is already compiled
-    — that would mean building, and this is called from the event loop. The build
+    **Cheap and loop-safe by contract**: platform/version reads plus the
+    stat-only probe of the fixed toolchain locations. It deliberately does NOT
+    confirm the helper is already compiled — that would mean building, and this
+    is called from the event loop. The build
     happens inside :func:`transcribe` / :meth:`StreamingSession.start`, both of
     which offload it.
     """
@@ -483,7 +511,9 @@ def _build_helper(name: str, source: str, *, build: bool = True) -> str | None:
     # into a directory that stayed world-traversable.
     try:
         if (os.stat(cache).st_mode & 0o077) != 0:
-            logger.warning("%s is not owner-only; helper stays group/other readable", cache)
+            logger.warning(
+                "SECURITY: %s is not owner-only; helper stays group/other readable", cache
+            )
     except OSError:
         pass
     binary = cache / name
@@ -578,9 +608,9 @@ class DurationUnverifiedError(TranscriptionRefusedError):
     A ``None`` probe is not proof the input is under the ceiling: a TRANSIENT
     cause — a load spike that times the probe out but clears before the
     remux — would let the ``-t``-bounded conversion succeed on the truncated
-    prefix of an over-cap recording (GPT review r27). Only a persistent cause
+    prefix of an over-cap recording. Only a persistent cause
     is covered by the aligned-budget argument, so ``None`` must refuse loudly
-    and retryably, exactly as the meetings import gate does (r14).
+    and retryably, exactly as the meetings import gate does.
     """
 
 
@@ -598,8 +628,8 @@ async def _to_native_audio(
     when the probe cannot answer at all — both BEFORE the conversion, because
     the remux below is ``-t``-bounded (a temp-disk guard) and converting only
     the first hour of a longer-or-unknown recording would return a silently
-    truncated transcript, the exact data loss the meetings import gate refuses
-    (GPT reviews r26/r27). The no-ffmpeg degrade path is exempt: with no
+    truncated transcript, the exact data loss the meetings import gate refuses.
+    The no-ffmpeg degrade path is exempt: with no
     decoder there is no remux and therefore no truncation to guard against.
     """
     from kiro_crew.transcribe import (
@@ -625,7 +655,7 @@ async def _to_native_audio(
         return audio_path, False
 
     try:
-        # Same demuxer pin as every other FFmpeg input (transcribe r20/r21):
+        # Same demuxer pin as the other transcription FFmpeg inputs (`_forced_demuxer_args`):
         # resolved BEFORE the decoder handle so a refusal cannot leak it. The
         # loud-failure convention below applies: the helper then reports the
         # undecodable input rather than this remux sniffing its content.
@@ -837,6 +867,15 @@ async def transcribe(
                 except (OSError, ProcessLookupError):
                     pass
                 return None, {"error": f"timed out after {timeout_secs}s"}
+            except asyncio.CancelledError:
+                # The caller gave up (an uploader that disconnected): stop the
+                # helper before its launcher and audio are removed below.
+                try:
+                    proc.kill()
+                    await proc.communicate()
+                except (OSError, ProcessLookupError):
+                    pass
+                raise
         except OSError as exc:
             return None, {"error": f"could not run speech helper: {exc}"}
         finally:

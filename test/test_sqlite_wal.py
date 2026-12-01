@@ -184,3 +184,74 @@ class TestMemoryStoreOpen:
             holder.close()
         assert fake.sleeps, "the open did not wait for the lock"
         assert str(mode).lower() == "wal"
+
+
+def _wal_db(tmp_path: Path) -> tuple[Path, stdlib_sqlite3.Connection]:
+    db = tmp_path / "w.db"
+    conn = stdlib_sqlite3.connect(db, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t(x)")
+    conn.execute("INSERT INTO t VALUES (1)")
+    return db, conn
+
+
+@pytest.mark.skipif(
+    not hasattr(stdlib_sqlite3.Connection, "setconfig"), reason="Python before 3.12"
+)
+def test_a_kept_connection_closes_without_deleting_its_wal(tmp_path: Path) -> None:
+    db, conn = _wal_db(tmp_path)
+    assert sqlite_wal.keep_wal_on_close(conn) is True
+    conn.close()
+    assert Path(f"{db}-wal").exists()
+
+
+def test_keep_wal_on_close_reports_a_connection_that_refuses_the_option(
+    tmp_path: Path,
+) -> None:
+    _db, conn = _wal_db(tmp_path)
+    conn.close()  # setconfig on a closed connection raises ProgrammingError
+    assert sqlite_wal.keep_wal_on_close(conn) is False
+
+
+def test_truncate_wal_before_close_empties_the_wal_in_place(tmp_path: Path) -> None:
+    db, conn = _wal_db(tmp_path)
+    wal = Path(f"{db}-wal")
+    assert wal.stat().st_size > 0
+    sqlite_wal.truncate_wal_before_close(conn)
+    assert wal.exists() and wal.stat().st_size == 0
+    conn.close()
+
+
+def test_truncate_wal_before_close_never_raises(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _db, conn = _wal_db(tmp_path)
+    conn.close()
+    with caplog.at_level("DEBUG", logger="kiro_crew.sqlite_wal"):
+        sqlite_wal.truncate_wal_before_close(conn)  # a closed connection is logged, not raised
+    logged = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.sqlite_wal"]
+    assert logged == ["WAL checkpoint before close did not run"]
+
+
+def test_wal_truncated_empties_the_wal_and_says_so(tmp_path: Path) -> None:
+    db, conn = _wal_db(tmp_path)
+    assert sqlite_wal.wal_truncated(conn) is True
+    assert Path(f"{db}-wal").stat().st_size == 0
+    conn.close()
+
+
+def test_a_busy_checkpoint_is_not_reported_as_truncated() -> None:
+    calls: list[str] = []
+    pauses: list[float] = []
+
+    class _BusyConn:
+        def execute(self, sql: str) -> "_BusyConn":
+            calls.append(sql)
+            return self
+
+        def fetchone(self) -> tuple[int, int, int]:
+            return (1, 5, 3)
+
+    assert sqlite_wal.wal_truncated(_BusyConn(), sleep=pauses.append) is False
+    assert len(calls) == sqlite_wal.WAL_TRUNCATE_ATTEMPTS
+    assert len(pauses) == sqlite_wal.WAL_TRUNCATE_ATTEMPTS - 1

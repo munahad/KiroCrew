@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -25,6 +26,10 @@ from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_TABLES
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
+
+# IN-list chunk size for deleting a source's items. Kept under the oldest
+# SQLite's SQLITE_MAX_VARIABLE_NUMBER of 999 so no statement trips the limit.
+_DELETE_IN_CHUNK = 900
 
 
 def find_doc_by_content_hash(
@@ -73,6 +78,9 @@ def add_item(
     tags_json = json.dumps(tags or [])
     self.db.execute("BEGIN IMMEDIATE")
     try:
+        # Inside the write transaction, so the type read and the insert
+        # are one unit under the same lock.
+        self._refuse_live_source(source_id)
         self.db.execute(
             "INSERT INTO items (id, title, content, item_type, source_id, chunk_index, namespace, summary, tags, embedding, content_hash, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -192,7 +200,7 @@ def delete_item(self: KnowledgeStore, item_id):
     except Exception:
         self.db.execute("ROLLBACK")
         raise
-    self._load_graph()
+    self.mark_graph_stale()
 
 
 def delete_items_batch(
@@ -217,7 +225,7 @@ def delete_items_batch(
     except Exception:
         self.db.execute("ROLLBACK")
         raise
-    self._load_graph()
+    self.mark_graph_stale()
 
 
 def delete_items_batch_in_txn(
@@ -234,7 +242,7 @@ def delete_items_batch_in_txn(
     """
     for item_id in item_ids:
         if owner_source_id:
-            others = self.sources_holding_item(item_id, exclude_source_id=owner_source_id)
+            others = self._reassignment_candidates(item_id, owner_source_id)
             if others:
                 self.reassign_item_source(item_id, others[0])
                 self._adopt_reassigned_item(item_id, others[0])
@@ -245,6 +253,64 @@ def delete_items_batch_in_txn(
                 continue
         self._delete_item_cascade(item_id)
     self._prune_orphan_entities()
+
+
+def items_updated_at(self: KnowledgeStore, item_ids: list[str]) -> dict[str, str]:
+    """``updated_at`` of each of *item_ids* still stored, in their order."""
+    stamps: dict[str, str] = {}
+    for item_id in item_ids:
+        row = self.db.execute("SELECT updated_at FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            stamps[item_id] = row["updated_at"]
+    return stamps
+
+
+def delete_group_unless_edited(
+    self: KnowledgeStore,
+    old_stamps: dict[str, str],
+    new_item_ids: list[str],
+    owner_source_id: str,
+    in_txn: Callable[[list[str]], None] | None = None,
+) -> tuple[list[str], bool]:
+    """Replace a document's old group with *new_item_ids*, unless an old item was edited.
+
+    *old_stamps* is :meth:`items_updated_at` of the old group, read before the new
+    group was written. ``update_item`` is the only writer that moves ``updated_at``
+    after insert, so a changed stamp is an edit or archive made in between: then the
+    old group is kept and the new one leaves this source. A duplicate gate that
+    attached another source to part of the new group claimed the whole document, so
+    that source is given every new item and inherits them; an unclaimed new group is
+    destroyed. The re-read and the delete share one write lock, so no edit lands
+    between them. *in_txn* receives that group inside the same transaction, so a
+    caller's ownership write commits with the replace; it must not commit, and a
+    raise rolls both back. Returns the group that now holds the document and whether
+    it is the old one.
+    """
+    self.db.execute("BEGIN IMMEDIATE")
+    try:
+        current = self.items_updated_at(list(old_stamps))
+        kept = any(stamp != old_stamps[item_id] for item_id, stamp in current.items())
+        if kept:
+            claimants = {
+                other
+                for item_id in new_item_ids
+                for other in self._reassignment_candidates(item_id, owner_source_id)
+            }
+            for claimant in sorted(claimants):
+                for item_id in new_item_ids:
+                    self.add_source_location_in_txn(item_id, claimant)
+            self.delete_items_batch_in_txn(new_item_ids, owner_source_id)
+        else:
+            self.delete_items_batch_in_txn(list(old_stamps), owner_source_id)
+        group = list(current) if kept else list(new_item_ids)
+        if in_txn is not None:
+            in_txn(group)
+        self.db.execute("COMMIT")
+    except BaseException:
+        self.db.execute("ROLLBACK")
+        raise
+    self.reload_graph()
+    return group, kept
 
 
 def delete_source_cascade(self: KnowledgeStore, source_id):
@@ -269,7 +335,7 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
         ]
         doomed: list[str] = []
         for item_id in owned:
-            others = self.sources_holding_item(item_id, exclude_source_id=source_id)
+            others = self._reassignment_candidates(item_id, source_id)
             if others:
                 self.reassign_item_source(item_id, others[0])
                 # Same obligation as the item-level path: a recipient must never
@@ -285,23 +351,24 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
         # item survived under a new owner or is about to be deleted.
         self.db.execute("DELETE FROM source_locations WHERE source_id = ?", (source_id,))
 
-        if doomed:
-            q = ",".join("?" for _ in doomed)
+        for start in range(0, len(doomed), _DELETE_IN_CHUNK):
+            chunk = doomed[start : start + _DELETE_IN_CHUNK]
+            q = ",".join("?" for _ in chunk)
             # FTS is external-content, so the old column values must be handed to
             # the 'delete' command BEFORE the rows go -- and only for the rows going.
             for row in self.db.execute(
                 f"SELECT rowid, title, content, tags FROM items WHERE id IN ({q})",  # noqa: S608
-                doomed,
+                chunk,
             ).fetchall():
                 self._fts_unindex(row["rowid"], row["title"], row["content"], row["tags"])
             self.db.execute(
-                f"DELETE FROM source_locations WHERE item_id IN ({q})", doomed
+                f"DELETE FROM source_locations WHERE item_id IN ({q})", chunk
             )  # noqa: S608
-            self.db.execute(f"DELETE FROM mentions WHERE item_id IN ({q})", doomed)  # noqa: S608
+            self.db.execute(f"DELETE FROM mentions WHERE item_id IN ({q})", chunk)  # noqa: S608
             self.db.execute(
-                f"DELETE FROM entity_relations WHERE source_item_id IN ({q})", doomed
+                f"DELETE FROM entity_relations WHERE source_item_id IN ({q})", chunk
             )  # noqa: S608
-            self.db.execute(f"DELETE FROM items WHERE id IN ({q})", doomed)  # noqa: S608
+            self.db.execute(f"DELETE FROM items WHERE id IN ({q})", chunk)  # noqa: S608
 
         # Documents that deferred to this source need their marker cleared, or the
         # collapse outlives its reason and they stay stranded. But HOW they are
@@ -366,4 +433,4 @@ def delete_source_cascade(self: KnowledgeStore, source_id):
     except Exception:
         self.db.execute("ROLLBACK")
         raise
-    self._load_graph()
+    self.mark_graph_stale()

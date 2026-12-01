@@ -32,27 +32,37 @@ if TYPE_CHECKING:
         AGENT_FILENAME,
         AmbiguousAgentSpecError,
         ForkGovernanceUnresolved,
+        _AgentSpecUnreadable,
         _atomic_json_write,
         _background_agent_model,
         _background_cc_model,
         _claim_propagated_model,
         _decline_shared_agent_home,
+        _first_main_spec_warning,
+        _install_sibling_specs,
         _load_existing_config,
+        _main_spec_episode_lock,
+        _main_spec_episode_revision,
+        _main_spec_unreadable,
+        _make_held_sibling_pass_due,
+        _note_main_spec_readable,
+        _read_existing_spec,
         _read_spec_capped,
-        _rebuild_spec_install_admitted,
+        _skip_unreadable_main_spec,
+        _spec_hold_open,
         _spec_path_is_safe,
+        _strip_legacy_denied_commands,
         agent_spec_candidates,
         agent_spec_path,
         agent_state,
         agents_spec_lock,
         auto_approve,
         build_agent_config,
-        conductor_agents,
         default_spec_commit,
-        first_crewmate,
         fork_refresh,
         guide_platform,
         kiro_agents_dir_path,
+        loads_user_json,
         logger,
         managed_mcp,
         mcp_aliases,
@@ -60,9 +70,10 @@ if TYPE_CHECKING:
         mcp_sources,
         migrate_agent_specs,
         migrate_relocated_skill_uris,
+        one_spec_lock_wait,
         project_agent_names,
-        repair_agent_configs,
         resolved_command_casing,
+        saved_command_casing,
         service_agents,
         spec_path_key,
         worker_agent,
@@ -81,8 +92,9 @@ _projected_ceiling_generation: int | None = None
 _pending_projection_warned_generation: int | None = None
 
 
-#: Whether the LAST ``rebuild_agent_config`` left a conductor spec on disk unwritten
-#: (the verdict its ``_held_out`` out-parameter hands the caller that ran it). Kept
+#: Whether the LAST ``rebuild_agent_config`` left a conductor spec on disk unwritten,
+#: or skipped the whole cycle because the main spec could not be read (the verdict
+#: its ``_held_out`` out-parameter hands the caller that ran it). Kept
 #: here for the two readers that did not run the rebuild they have to know about:
 #: :func:`prime_ceiling_projection` seeds the ceiling baseline AFTER the boot rebuild,
 #: and a baseline seeded over a held spec would mark the current generation
@@ -119,6 +131,14 @@ _rebuild_answer_generation: int | None = None
 _rebuild_incomplete: bool = False
 
 
+#: The spec path the last completed ``rebuild_agent_config`` wrote, with the MCP config
+#: files as that rebuild found them before merging (``mcp_sources.sources_fingerprint``).
+#: :func:`ensure_agent_materialized` rebuilds before a default-agent session when the
+#: files on disk differ from it. ``None`` until a rebuild completes in this process; with
+#: nothing to compare against, the spec on disk is kept.
+_mcp_sources_read: tuple[Path, tuple[tuple[str, bytes | None], ...]] | None = None
+
+
 #: Serializes the read-rebuild-record sequence of :func:`reproject_for_ceiling_change`
 #: and the profile watch's tick. They run on two threads (the distribution refresher and
 #: a worker), and without this a rebuild derived under an older answer can finish last,
@@ -137,7 +157,8 @@ def prime_ceiling_projection() -> None:
     rebuild it needed.
 
     Seeds nothing while the last rebuild left a conductor spec unwritten
-    (``_conductor_spec_held``): that spec's ``allowedTools`` still reflect whatever ceiling
+    (``_conductor_spec_held``), or while an unreadable-spec episode is open
+    (:func:`_spec_hold_open`): that spec's ``allowedTools`` still reflect whatever ceiling
     wrote them, so the current generation is NOT projected, and a seeded baseline would
     have the hook skip every poll until the ceiling moved again -- the one retry lost for
     the process lifetime. An unseeded baseline is the documented safe direction: the first
@@ -148,7 +169,7 @@ def prime_ceiling_projection() -> None:
     global _projected_ceiling_generation
     from kiro_crew.platform.governance_profiles import governance_answer_generation
 
-    if _conductor_spec_held:
+    if _spec_hold_open():
         _projected_ceiling_generation = None
         logger.warning(
             "the boot rebuild left a hold (%s), so the ceiling baseline stays unseeded: "
@@ -222,12 +243,13 @@ def _held_rebuild_would_repeat(generation: int) -> bool:
     did under *generation*. Such a file may be the one that declares a bound
     name, so the hold stands and the memo stays behind; but the rebuild would rewrite
     ``kirocrew.json`` and the owned specs kiro-cli watches and end held again, so the
-    ceiling hook and the maintenance wake skip it. A conductor installer's hold, or a
-    rebuild that raised, may clear with nothing on disk changing, so it is retried as
-    before. MAY BLOCK: the probe reads each held file once.
+    ceiling hook and the maintenance wake skip it. A conductor installer's hold, a
+    rebuild that raised, and an open unreadable-spec episode (which only a rebuild can
+    close) are retried as before. MAY BLOCK: the probe reads each held file once.
     """
     return (
         _conductor_spec_held
+        and not _main_spec_unreadable
         and not _conductor_installers_held
         and not _rebuild_incomplete
         and _rebuild_answer_generation == generation
@@ -308,7 +330,7 @@ def reproject_for_profile_change() -> None:
             # The last rebuild raised, possibly after writing grants derived under an
             # older answer, so no recorded projection can be trusted until one completes.
             _projected_ceiling_generation = None
-        if generation == _projected_ceiling_generation and not _conductor_spec_held:
+        if generation == _projected_ceiling_generation and not _spec_hold_open():
             _profile_watch_generation = None
             return
         now = _watch_clock()
@@ -323,7 +345,7 @@ def reproject_for_profile_change() -> None:
         if (
             generation == _projected_ceiling_generation
             and not _rebuild_incomplete
-            and not _conductor_spec_held
+            and not _spec_hold_open()
         ):
             _profile_watch_generation = None
             return
@@ -347,8 +369,10 @@ def retry_held_conductor_specs() -> bool:
     loading them, and nothing in the process was ever going to re-derive them. The
     boot warning and the installer's own name the hold; this closes it.
 
-    The hold is the rebuild's own verdict (``_conductor_spec_held``), so this is a
-    no-op on every wake of a healthy host. When a spec IS held, one reporting rebuild
+    The hold is the rebuild's own verdict (``_conductor_spec_held``) or an open
+    unreadable-spec episode (``_main_spec_unreadable``), read together
+    (:func:`_spec_hold_open`), so this is a no-op on every wake of a healthy host
+    and never one while an episode is open. When a spec IS held, one reporting rebuild
     runs: the memo is rewritten where the four conductor installers' verdicts settle,
     so it clears exactly when every spec was written and stays while any one is not,
     and the next wake retries again. The ceiling baseline is left as it stands: a
@@ -359,7 +383,7 @@ def retry_held_conductor_specs() -> bool:
 
     Returns whether every conductor spec is written now.
     """
-    if not _conductor_spec_held:
+    if not _spec_hold_open():
         return True
     from kiro_crew.platform.governance_profiles import governance_answer_generation
 
@@ -368,6 +392,9 @@ def retry_held_conductor_specs() -> bool:
         # pass that held on them: a rebuild would end held on them again.
         return False
     logger.info("retrying the conductor specs the last agent-config rebuild left unwritten")
+    # This wake is the held spec's retry, so it re-runs a held sibling pass even inside
+    # the interval that keeps the config watcher from re-running it every tick.
+    _make_held_sibling_pass_due()
     held_out: list[bool] = []
     _path, wrote = rebuild_agent_config_reporting(_held_out=held_out)
     if wrote and not (held_out and held_out[0]):
@@ -376,6 +403,24 @@ def retry_held_conductor_specs() -> bool:
             "the current governance ceiling"
         )
         return True
+    with _main_spec_episode_lock:
+        unreadable = _main_spec_unreadable
+        first_warning = unreadable and _first_main_spec_warning("retry")
+    if unreadable:
+        # Never recommend ``--clean`` here: it writes defaults over the unreadable
+        # spec, dropping the MCP servers and model pin that keeping it preserves.
+        # WARNING on an episode's first failed retry, debug after: the maintenance
+        # wake repeats while the file stays unreadable. Decided in the critical
+        # section that read the flag, so a close cannot leave a stale key.
+        main_spec = kiro_agents_dir_path() / AGENT_FILENAME
+        (logger.warning if first_warning else logger.debug)(
+            "the main agent spec %s still cannot be read after the retry, so it is kept "
+            "as it is and its on-disk auto-approvals reflect the previous ceiling until "
+            "a rebuild reads it -- restore read access to the file, and "
+            "the next maintenance wake or a restart picks it up",
+            main_spec,
+        )
+        return False
     logger.warning(
         "an agent spec is still unwritten after the retry (%s); its on-disk "
         "auto-approvals reflect the previous ceiling until the next maintenance wake "
@@ -443,7 +488,7 @@ def _reproject_holding_the_lock() -> None:
     governance_generation = _answer_generation_after_profile_poll
 
     generation = governance_generation()
-    if _projected_ceiling_generation == generation and not _conductor_spec_held:
+    if _projected_ceiling_generation == generation and not _spec_hold_open():
         # A hold set after the baseline was seeded (the boot path's deferred
         # template pass) keeps an unchanged generation unprojected.
         return
@@ -511,7 +556,10 @@ def _tracks_rebuild_outcome(fn: Any) -> Any:
     def tracked(*args: Any, **kwargs: Any) -> Any:
         global _projected_ceiling_generation, _rebuild_incomplete
         try:
-            return fn(*args, **kwargs)
+            # One scope per rebuild: a stuck agent-spec lock is waited out once,
+            # not once per install site (see one_spec_lock_wait).
+            with one_spec_lock_wait():
+                return fn(*args, **kwargs)
         except BaseException:
             # The rebuild may have written grants derived under an older answer before it
             # raised, so the recorded projection is cleared here, under the lock, rather
@@ -571,7 +619,8 @@ def rebuild_agent_config(
         clean: If True, ignore existing config and regenerate from defaults.
         _wrote_out: private — when given, receives one bool: ``True`` after
             the write landed and the whole function returned, ``False`` when
-            the shared-home guard refused. Pass a FRESH empty list: the
+            the shared-home guard refused or the existing spec could not be
+            read (the cycle was skipped). Pass a FRESH empty list: the
             reader consumes the first element, so a reused list misreports.
         _held_out: private — when given, receives one bool: ``True`` when a
             conductor installer left its spec on disk unwritten — because the
@@ -581,7 +630,8 @@ def rebuild_agent_config(
             ``allowedTools`` list on disk was NOT re-derived and a moved
             ceiling must stay pending rather than be marked projected.
             ``False`` otherwise, including when the guard refused (nothing
-            ran). Same fresh-list rule as *_wrote_out*.
+            ran). Also ``True`` when the existing main spec could not be read
+            and the cycle was skipped. Same fresh-list rule as *_wrote_out*.
     """
     declined = _decline_shared_agent_home()
     if declined is not None:
@@ -596,9 +646,26 @@ def rebuild_agent_config(
     # grant is derived, so a profile edit that lands mid-rebuild still reads as a move.
     # Published only once the rebuild completes (below); a rebuild that raises is marked
     # by ``_tracks_rebuild_outcome`` instead, so a seed taken over it projects nothing.
-    global _rebuild_answer_generation, _rebuild_incomplete
+    global _rebuild_answer_generation, _rebuild_incomplete, _mcp_sources_read
     answer_generation = _answer_generation_after_profile_poll()
     path = kiro_agents_dir_path() / AGENT_FILENAME
+
+    # The episode this rebuild starts under, read before it reads the spec: a skip that
+    # lands while it writes is a newer episode that its write must not close.
+    with _main_spec_episode_lock:
+        episode_revision = _main_spec_episode_revision
+
+    # Checked before any step writes, so a cycle that cannot read the main spec
+    # leaves the other user specs as they are: the migration below rewrites
+    # every spec in the directory (see :func:`_skip_unreadable_main_spec`). The
+    # load below reads the file again and takes the same exit if that read fails.
+    if not clean and path.exists():
+        try:
+            _read_existing_spec(path)
+        except _AgentSpecUnreadable as exc:
+            return _skip_unreadable_main_spec(
+                path, exc, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
+            )
 
     # One-time (idempotent) self-heal: strip Kiro Crew bookkeeping keys from
     # every kiro agent spec into the sidecar so kiro-cli accepts them all.
@@ -621,10 +688,19 @@ def rebuild_agent_config(
     # auto-approve grant on the name for whatever is bound there next.
     _app_owned_at_start = mcp_sources._app_owned_mcp_keys()
 
+    # The bytes the base copy was parsed from, compared again under the spec lock.
+    base_raw_out: list[bytes | None] = []
     if not clean and path.exists():
         # Existing config — preserve user customizations, only refresh
         # security-critical and dynamic fields.
-        config, fresh_install = _load_existing_config(path, gated_off=gated_off)
+        try:
+            config, fresh_install = _load_existing_config(
+                path, gated_off=gated_off, _raw_out=base_raw_out
+            )
+        except _AgentSpecUnreadable as exc:
+            return _skip_unreadable_main_spec(
+                path, exc, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
+            )
     else:
         config = build_agent_config(gated_off=gated_off)
         fresh_install = True
@@ -660,6 +736,10 @@ def rebuild_agent_config(
     # See docs/architecture/mcp.md. CC global is kept only as a gap-filler so
     # the Claude Code provider can be re-enabled later without rework; it must
     # not shadow a Kiro-global entry.
+    #
+    # The files are fingerprinted BEFORE the merge reads them, so an edit landing
+    # while this rebuild runs still differs at the next session start.
+    sources_read = mcp_sources.sources_fingerprint()
     sources = mcp_sources.merge_mcp_sources(config)
 
     # Resolve MCP commands to absolute paths and validate.
@@ -701,7 +781,7 @@ def rebuild_agent_config(
         if not cmd:
             return None, ""
         if os.path.isabs(cmd) and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
-            return cmd, ""
+            return saved_command_casing(cmd), ""
         # Case-insensitive PATH key: a Windows-authored spec says "Path", and
         # resolving against a DIFFERENT path than the emitted spec carries would
         # reopen the probe/session split from the other side.
@@ -732,20 +812,63 @@ def rebuild_agent_config(
         # would name directories that were never searched.
         return resolved_command_casing(shutil.which(cmd, path=_search)) or None, _search
 
+    from kiro_crew import template_mcp_additions as _template_additions
+
+    # A server the user approved on a change card from a default-agent or worker
+    # chat: mounted, never granted (``template_mcp_additions``). The record is the
+    # source of truth, so a server whose record is gone (the card's Undo) leaves
+    # the spec here too, unless an MCP page scope launches that name.
+    _page_names = _template_additions.page_launched_names(
+        sources.kirocrew, sources.kiro_global, sources.provider_global
+    )
+    _mount_only_added, _mount_only_removed, _mount_only = (
+        _template_additions.reconcile_default_spec(config, _page_names)
+    )
+    if _mount_only_added or _mount_only_removed:
+        logger.info(
+            "kirocrew: card-added MCP server(s) merged %s, removed %s",
+            ", ".join(_mount_only_added) or "none",
+            ", ".join(_mount_only_removed) or "none",
+        )
+
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    # Every server muted in the spec being rebuilt, read BEFORE resolution drops
+    # the ones whose command is missing. Resolution skips a server switched off in
+    # a source scope; an agent-local entry is in no source scope, so this set is
+    # what keeps a muted one out of the drop record below. A name a source claims
+    # carries that source's ``disabled`` here (the merge projects it), so only a
+    # mute the source itself holds is read for it. The rebuild's own withheld mute
+    # is not the user's: resolution lifts it, so its missing command is a drop.
+    _spec_servers = config.get("mcpServers")
+    _muted_aliases = {
+        mcp_server_alias(srv)
+        for srv, spec in (_spec_servers if isinstance(_spec_servers, dict) else {}).items()
+        if mcp_entry_is_muted(spec) and not is_withheld_mute(spec)
+    }
     resolved = mcp_sources.resolve_mcp_servers(config, sources, _resolve_command)
+    # After resolution, so both entries carry the resolved command they are compared on.
+    mcp_sources.reconcile_raw_key_tool_overrides(config, sources)
     mounted = mcp_aliases.normalize_server_keys(config, resolved.unresolved)
 
     # Sync shared (user-installed) servers to tools/allowedTools.
     # These are explicitly installed by the user via AIM's installer or
     # manual mcp.json edits — unlike managed servers, they should always
     # be registered regardless of fresh/existing config state.
-    mcp_sources.sync_shared_server_refs(config, sources, mounted)
-    managed_mcp.register_managed_refs(config, fresh_install=fresh_install, gated_off=gated_off)
+    mcp_sources.sync_shared_server_refs(config, sources, mounted, mount_only=_mount_only)
+    managed_mcp.register_managed_refs(
+        config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
+    )
     guide_grant_pending = guide_platform.grant_guide_platform_once(
         config, fresh_install=fresh_install
     )
     mate_grant_pending = guide_platform.grant_mate_platform_once(
         config, fresh_install=fresh_install
+    )
+    edition_refs_pending = guide_platform.grant_edition_refs_once(
+        config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
     )
 
     # Final dedup (preserves order).
@@ -761,6 +884,7 @@ def rebuild_agent_config(
     # that interleave and is not the gate: when it cannot be taken (an on-loop
     # caller under contention) the re-check still runs and the write proceeds
     # unserialized, because refusing would leave a fresh install with no spec.
+    unreadable: _AgentSpecUnreadable | None = None
     with contextlib.ExitStack() as spec_lock:
         try:
             spec_lock.enter_context(agents_spec_lock(kiro_agents_dir_path()))
@@ -773,291 +897,56 @@ def rebuild_agent_config(
             if _held_out is not None:
                 _held_out.append(False)
             return declined if declined is not None else path
-        default_spec_commit.write_default_spec(
-            path,
-            config,
-            clean=clean,
-            gated_off=gated_off,
-            sources=sources,
-            resolved=resolved,
-            app_owned_at_start=_app_owned_at_start,
+        _carry_concurrent_spec_edits(path, config, base_raw_out[0] if base_raw_out else None)
+        try:
+            default_spec_commit.write_default_spec(
+                path,
+                config,
+                clean=clean,
+                gated_off=gated_off,
+                sources=sources,
+                resolved=resolved,
+                app_owned_at_start=_app_owned_at_start,
+            )
+            from kiro_crew import mcp_dropped_servers
+
+            # Keep the report ordered with spec writes; aliases can still be mounted.
+            # A muted server's missing command is not a drop (``_muted_aliases``).
+            mcp_dropped_servers.record_rebuild_drops(
+                {
+                    key: command
+                    for key, command in resolved.unresolved_commands.items()
+                    if mcp_server_alias(key) not in config["mcpServers"]
+                    and mcp_server_alias(key) not in _muted_aliases
+                },
+                unused_own=mcp_sources.unused_own_entries(config, sources, mounted),
+            )
+        except _AgentSpecUnreadable as exc:
+            # The commit re-reads the spec inside its write lock
+            # (``mcp_aliases._durable_tool_aliases``); a failure there is the same
+            # unreadable file, found later, and nothing was written yet. The skip
+            # runs once the agent-spec lock is released, because it still writes
+            # the sibling specs.
+            unreadable = exc
+    if unreadable is not None:
+        return _skip_unreadable_main_spec(
+            path, unreadable, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
         )
     logger.info("Installed agent config: %s", path)
+    _note_main_spec_readable(path, episode_revision)
     _claim_propagated_model(config, main_name)
     if guide_grant_pending:
         guide_platform.mark_guide_platform_granted()
     if mate_grant_pending:
         guide_platform.mark_mate_platform_granted()
+    if edition_refs_pending:
+        guide_platform.mark_edition_refs_offered(edition_refs_pending)
 
-    # The guard ADMITTED this rebuild above, and that one decision now covers
-    # every derived spec it installs. Re-asking per write would answer a
-    # different question: ``write_default_spec`` has just created
-    # ``kirocrew.json``, and the temp-checkout arm declines precisely when a
-    # spec is present -- so each spec below would be refused against the file
-    # this rebuild wrote. See ``_rebuild_spec_install_admitted``.
-    #
-    # ``finally``, not a plain reset after the block: several of these calls can
-    # raise past their own arms, and a leaked flag would exempt every later
-    # write in the process -- a worker dispatch, a dashboard edit -- from the
-    # spec-install guard.
-    global _conductor_spec_held, _conductor_installers_held
-    _rebuild_admitted_token = _rebuild_spec_install_admitted.set(True)
-    try:
-        # Install Kiro Crew AIM capabilities package (includes kirocrew-lite)
-        _install_aim_capabilities()
-
-        # Install kirocrew-knowledge agent (used by Knowledge Library LLMPool)
-        try:
-            service_agents._install_knowledge_agent()
-        except Exception:
-            logger.debug("kirocrew-knowledge agent install failed", exc_info=True)
-
-        # Tracks a failed research rewrite the same way ``team_lead_held`` below tracks
-        # team-lead. ``_install_research_agent`` derives from ``build_agent_config()``,
-        # so its ``allowedTools`` is re-filtered through the governance ceiling on every
-        # boot -- a ceiling-TIGHTENING rebuild whose research rewrite failed leaves the
-        # previous list, with the now-revoked grants, on disk. Swallowing that at debug
-        # would let ``reproject_for_ceiling_change`` advance its generation memo so the
-        # next poll would NOT retry, and the stale grants would persist for the process
-        # lifetime. Mark the hold instead, exactly like team-lead and the conductor specs
-        # (a ceiling-filtered installer must not be recorded as synced over an unrewritten
-        # grant list). Folded into ``conductor_held`` beside ``team_lead_held`` below.
-        research_held = False
-
-        # Install kirocrew-research agent (used by the Research Lab campaign loop)
-        try:
-            service_agents._install_research_agent()
-        except Exception:
-            research_held = True
-            logger.warning(
-                "kirocrew-research agent install failed; marking the ceiling held so a "
-                "tightened ceiling is retried rather than recorded as synced over the "
-                "stale grant list left on disk",
-                exc_info=True,
-            )
-
-        # Tracks a failed mate-conductor rewrite the way ``research_held`` and
-        # ``team_lead_held`` do: ``_install_mate_conductor_agent`` also derives
-        # from ``build_agent_config()``, so a failed rewrite under a tightening
-        # ceiling must hold the memo rather than let it advance over a stale
-        # grant list on disk. Folded into ``conductor_held`` below.
-        mate_conductor_held = False
-
-        # Install kirocrew-mate-conductor agent (the agent a crewmate's own chat
-        # runs on) and kirocrew-mate-worker (what its worker sessions run on).
-        try:
-            service_agents._install_mate_conductor_agent()
-            service_agents._install_mate_worker_agent()
-        except Exception:
-            mate_conductor_held = True
-            logger.warning(
-                "kirocrew-mate-conductor agent install failed; marking the ceiling held so "
-                "a tightened ceiling is retried rather than recorded as synced over the "
-                "stale grant list left on disk",
-                exc_info=True,
-            )
-
-        # Tracks a failed team-lead rewrite the way ``conductor_held`` tracks the
-        # conductor specs. It is folded into ``_conductor_spec_held`` AFTER that flag
-        # is settled below, because the settle is a plain assignment that would
-        # otherwise clobber a hold set here (this installer runs before it).
-        team_lead_held = False
-
-        # Install kirocrew-team-lead agent (a default agent an operator selects like
-        # any other). Its ``allowedTools`` is re-filtered through the governance
-        # ceiling on every boot, exactly like the conductor specs above -- it derives
-        # from ``build_agent_config()`` and passes its added dispatch grants through
-        # the same ceiling filter before the write.
-        # So a ceiling-TIGHTENING rebuild whose team-lead rewrite failed (a read-only
-        # file, a refused ``os.replace``, a spec-lock timeout) leaves the previous
-        # list -- with the now-revoked grants -- on disk. Swallowing that at debug
-        # would let ``reproject_for_ceiling_change`` advance its generation memo and
-        # the next poll would NOT retry, so the stale grants would persist for the
-        # process lifetime. Mark the hold instead, like the conductor
-        # specs and the dashboard-author below: ``prime_ceiling_projection`` then does
-        # not seed the ceiling as projected, and ``retry_held_conductor_specs`` retries
-        # the rewrite on the next maintenance poll. With the spec simply absent the
-        # lead is not offered and nothing else depends on it; the hold is only about
-        # not recording a tightened ceiling as synced over an unrewritten grant list.
-        try:
-            service_agents._install_team_lead_agent()
-        except Exception:
-            team_lead_held = True
-            logger.warning(
-                "kirocrew-team-lead agent install failed; marking the ceiling held so a "
-                "tightened ceiling is retried rather than recorded as synced over the "
-                "stale grant list left on disk",
-                exc_info=True,
-            )
-
-        # Install kirocrew-dashboard-manager agent (the subagent a crewmate hands page
-        # work to). Degrades to a debug line like the two above: with the spec absent a
-        # crewmate still has `dashboard_fields` and `dashboard_write`, so the page it has
-        # keeps working and only CHANGING the page is unavailable.
-        try:
-            service_agents._install_dashboard_manager_agent()
-        except Exception:
-            logger.debug("kirocrew-dashboard-manager agent install failed", exc_info=True)
-        # Every install, fresh or upgraded, creates its first crewmate once (a
-        # one-time marker, so a deleted one is never re-created). The reserved
-        # ``default`` member is never touched. Boot keeps going either way.
-        try:
-            first_crewmate.create_first_crewmate_once()
-        except Exception:
-            logger.warning("First crewmate creation failed", exc_info=True)
-
-        # Install kirocrew-heartbeat agent (used by HeartbeatService for unattended polling)
-        try:
-            _install_heartbeat_agent()
-        except Exception:
-            logger.debug("kirocrew-heartbeat agent install failed", exc_info=True)
-
-        # Install kirocrew-conductor agent (goal decomposition + session-control dispatch).
-        # ``clean`` is passed through: the conductor installers carry the user's own
-        # ``allowedTools`` entries forward across a rebuild, and a clean rebuild is the
-        # explicit reset that drops them, as it drops every customization above. Each
-        # reports whether it wrote: a spec left on disk because it could not be read
-        # is a list this rebuild did NOT re-derive, and so is one whose installer
-        # raised -- a failed write (a read-only file, a refused ``os.replace``) leaves
-        # the previous list on disk exactly as a refused read does -- and ``_held_out``
-        # must say so in both cases, or a moved ceiling is marked projected onto a
-        # list that still carries the old grants.
-        conductor_held = False
-        try:
-            conductor_held |= not conductor_agents._install_conductor_agent(clean=clean)
-        except Exception:
-            conductor_held = True
-            logger.debug("kirocrew-conductor agent install failed", exc_info=True)
-
-        # Install kirocrew-pipeline-conductor agent (repository pipeline fleet supervision)
-        try:
-            conductor_held |= not conductor_agents._install_pipeline_conductor_agent(clean=clean)
-        except Exception:
-            conductor_held = True
-            logger.debug("kirocrew-pipeline-conductor agent install failed", exc_info=True)
-
-        # Install the deprecated kirocrew-ledger-conductor alias (the same spec as
-        # kirocrew-conductor above, under its old name, for one release). EAGER for
-        # the same forced reason spelled out on the worker below: ``session_create``
-        # refuses an agent it cannot resolve, and resolution reads a boot-time
-        # in-memory snapshot that no spec write refreshes — so a lazily-materialized
-        # spec is invisible to the validation that runs ahead of the spawn. A session
-        # already running under the old name resolves it on every dispatch, which is
-        # what the alias exists to keep working.
-        try:
-            conductor_held |= not conductor_agents._install_ledger_conductor_agent(clean=clean)
-        except Exception:
-            conductor_held = True
-            logger.debug("kirocrew-ledger-conductor alias install failed", exc_info=True)
-
-        # Install kirocrew-security-conductor agent (one security audit's worker fleet)
-        try:
-            conductor_held |= not conductor_agents._install_security_conductor_agent(clean=clean)
-        except Exception:
-            conductor_held = True
-            logger.debug("kirocrew-security-conductor agent install failed", exc_info=True)
-        # Settled here, not at the end: ``prime_ceiling_projection`` seeds the ceiling
-        # baseline from this after the boot rebuild, and a rebuild that raises further
-        # down must still leave the installers' verdict behind, not the previous one.
-        # ``team_lead_held`` folds in here (not only into ``_conductor_spec_held``)
-        # because the end-of-rebuild ``_held_out.append`` reads ``conductor_held``.
-        # ``research_held`` and ``mate_conductor_held`` fold in for the same reason:
-        # all three derive from ``build_agent_config`` and must not be recorded
-        # synced over a stale grant list.
-        conductor_held = conductor_held or team_lead_held or research_held or mate_conductor_held
-        _conductor_spec_held = conductor_held
-        _conductor_installers_held = conductor_held
-
-        # Install kirocrew-dashboard-author agent (authors one dashboard template and lands
-        # it as a PR). EAGER for the same forced reason spelled out on the worker above:
-        # ``session_create`` refuses an agent it cannot resolve, resolution reads a boot-time
-        # in-memory snapshot that no spec write refreshes, so a lazily-materialized spec is
-        # invisible to the validation that runs ahead of the spawn -- a conductor could never
-        # dispatch it on a clean install. Being here also re-filters its grants through the
-        # governance ceiling on every boot, so the spec normally cannot outlive a tightened
-        # ceiling -- with one exception: a file at the stem that is NOT this installer's own
-        # (its bytes do not reproduce the installer-recorded ownership digest) is left untouched,
-        # so a hand-authored user spec at the once-user-creatable stem -- or a copy of another
-        # owned agent renamed onto it -- is never overwritten. Ownership is the digest the
-        # installer records in the ``agent_state`` sidecar for this name.
-        dashboard_author_install_error: Exception | None = None
-        try:
-            worker_agent._install_dashboard_author_agent()
-        except Exception as exc:
-            # Capture, do NOT swallow. An installer failure must not ABORT the independent
-            # repairs below (fork governance refresh, hook repair) -- those run for every other
-            # installer's failure too -- so we let them run first. But it must not be reported as
-            # a SUCCESSFUL rebuild either: this spec's ``allowedTools`` is re-filtered through the
-            # governance ceiling on every rebuild, so a ceiling-TIGHTENING rebuild whose
-            # author-spec rewrite failed (e.g. a Windows sharing violation, a spec-lock timeout)
-            # leaves the spec's forbidden auto-approvals live. If this rebuild then reported
-            # success, ``reproject_for_ceiling_change`` would advance its generation memo and the
-            # next poll would NOT retry -- the forbidden grants would persist for the process
-            # lifetime. So the failure is re-raised at the END of the rebuild (after the
-            # independent repairs), which (a) escapes before ``_wrote_out`` is marked True, so
-            # ``rebuild_agent_config_reporting`` does not report a write, and (b) leaves the
-            # reprojection memo behind so the next poll retries -- the safe direction the
-            # success contract already documents for a post-write exception.
-            dashboard_author_install_error = exc
-            # A tightened ceiling whose author-spec rewrite failed leaves revoked auto-
-            # approvals live. Mark the hold so ``prime_ceiling_projection`` does not seed
-            # the ceiling as projected, and ``retry_held_conductor_specs`` retries the
-            # rewrite on the next maintenance poll; without the hold a boot-time author
-            # install failure loses the governance retry.
-            _conductor_spec_held = True
-            _conductor_installers_held = True
-            logger.warning(
-                "kirocrew-dashboard-author agent install failed; completing independent repairs "
-                "then failing the rebuild so a tightened ceiling is retried, not marked synced",
-                exc_info=True,
-            )
-
-        # Install kirocrew-worker agent (the default toolset plus the work-ledger set).
-        #
-        # EAGER, like its six siblings above, and that placement is forced rather than
-        # chosen. ``session_create`` refuses an agent it cannot resolve
-        # (``agent_unresolved``), resolution runs through
-        # ``config.loader._materialized_kiro_agent``, and that is a pure IN-MEMORY
-        # snapshot refreshed at boot and by app (de)registration — never by a spec
-        # write. A spec materialized on the spawn path is therefore invisible to the
-        # validation that runs ahead of the spawn, so on a clean install a conductor
-        # cannot dispatch a worker at all. Measured: the name resolves False in the boot
-        # snapshot, and still False after a lazy write until a refresh nothing triggers.
-        #
-        # Being here also means every boot re-filters this spec's grants through the
-        # governance ceiling, exactly as it does for the six siblings, so the spec
-        # cannot outlive a tightened ceiling.
-        try:
-            worker_agent._install_worker_agent()
-        except Exception:
-            logger.debug("kirocrew-worker agent install failed", exc_info=True)
-
-        # Bidirectional sync: ensure packages installed for one provider
-        # are also available for the other (agents↔plugins, skills).
-        sync_aim_packages()
-
-        fork_refresh.refresh_after_rebuild(refresh_forks, gated_off)
-        if refresh_forks is True and fork_refresh._shared_template_held:
-            # A crew-bound shared template kept grants the ceiling may now deny
-            # because its rewrite failed. Held like a conductor spec, so the
-            # ceiling memo stays behind and the next poll or wake retries.
-            conductor_held = True
-            _conductor_spec_held = True
-
-        # Security: sanitize invalid hook keys in agent configs
-        repair_agent_configs()
-    finally:
-        _rebuild_spec_install_admitted.reset(_rebuild_admitted_token)
-
-    if dashboard_author_install_error is not None:
-        # The independent repairs have run; now fail the rebuild. ``_wrote_out`` is left
-        # UNMARKED (so the reporting wrapper returns ``wrote=False``-equivalent by never
-        # appending True) and the exception propagates, which is what keeps a tightened
-        # ceiling from being recorded as projected while the governed spec was not rewritten.
-        raise dashboard_author_install_error
+    conductor_held = _install_sibling_specs(refresh_forks, gated_off, clean=clean)
 
     _rebuild_answer_generation = answer_generation
     _rebuild_incomplete = False
+    _mcp_sources_read = (path, sources_read)
     _invalidate_projection_if_answer_moved(answer_generation)
 
     if _wrote_out is not None:
@@ -1070,6 +959,65 @@ def rebuild_agent_config(
         # model applier must not read a held conductor spec as a refused rebuild.
         _held_out.append(conductor_held)
     return path
+
+
+def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | None) -> None:
+    """Carry into *config* what another writer committed to *path* since the base read.
+
+    The rebuild reads its base copy long before it takes ``agents_spec_lock``, so
+    a locked read-merge-writer (the agent-detail PATCH, fork/publish, the fork
+    refresh) can commit in between. Called with the lock held, just before the
+    write: when the file still holds *base_raw* byte for byte nothing changes.
+    Otherwise every top-level key this rebuild left as the base had it takes the
+    file's current value (or is dropped when the other writer removed it); a key
+    the rebuild derived itself, or one every rebuild derives afresh, stays as
+    derived. A carried ``allowedTools`` goes through the ceiling pass again and a
+    carried ``toolsSettings`` loses the retired ``deniedCommands`` /
+    ``autoAllowReadonly`` again, so carrying can never widen a grant.
+    """
+    if base_raw is None:
+        return
+    try:
+        fresh_raw = _read_existing_spec(path)
+    except _AgentSpecUnreadable:
+        return
+    if fresh_raw is None or fresh_raw == base_raw:
+        return
+    try:
+        base = loads_user_json(base_raw.decode("utf-8"))
+        fresh = loads_user_json(fresh_raw.decode("utf-8"))
+    except ValueError:
+        return
+    if not isinstance(base, dict) or not isinstance(fresh, dict):
+        return
+    # Every rebuild derives these afresh (the PreToolUse hooks, the prompt URI, the
+    # managed server commands, the mcp.json merge it pins off), so another writer's
+    # value is never carried for them, even when this rebuild derived what the base
+    # already held.
+    rebuild_derived = ("hooks", "prompt", "mcpServers", "includeMcpJson", "useLegacyMcpJson")
+    absent = object()
+    carried: list[str] = []
+    for key in dict.fromkeys([*base, *fresh]):
+        if key in rebuild_derived:
+            continue
+        was = base.get(key, absent)
+        now = fresh.get(key, absent)
+        if now == was or config.get(key, absent) != was:
+            continue
+        if now is absent:
+            config.pop(key, None)
+        else:
+            config[key] = now
+        carried.append(key)
+    if not carried:
+        return
+    if "allowedTools" in carried:
+        auto_approve.final_ceiling_pass(config)
+    if "toolsSettings" in carried:
+        _strip_legacy_denied_commands(config)
+    logger.info(
+        "rebuild of %s kept a concurrent edit to: %s", path.name, ", ".join(map(str, carried))
+    )
 
 
 def _lineage_unreadable_refusal(agent: str, exc: BaseException) -> str:
@@ -1262,8 +1210,9 @@ def require_fork_governance(agent: str | None, project_dir: str | Path | None = 
     if agent in failed or effective in failed or "*" in failed:
         raise ForkGovernanceUnresolved(
             f"agent {agent!r} is a private template copy whose governance "
-            "refresh failed; refusing to start a session on stale permissions "
-            "(see the gateway log for the refresh error)"
+            "refresh failed; refusing to start a session on stale permissions. "
+            "If this Bot's Capabilities page shows a change to review, review and "
+            "save it there, then quit and reopen Kiro Crew so the refresh runs again"
         )
 
 
@@ -1271,9 +1220,9 @@ def rebuild_agent_config_reporting(*, _held_out: list[bool] | None = None) -> tu
     """:func:`rebuild_agent_config`, reporting whether it actually wrote.
 
     Returns ``(path, wrote)``. ``wrote`` is ``False`` exactly when the
-    shared-home guard refused the write — the one non-raising path that ends
-    with no spec written — and ``path`` is then the spec path that was NOT
-    rewritten. ``wrote=True`` additionally requires the WHOLE rebuild to have
+    shared-home guard refused the write or the existing spec could not be
+    read — the two non-raising paths that end with no spec written — and
+    ``path`` is then the spec path that was NOT rewritten. ``wrote=True`` additionally requires the WHOLE rebuild to have
     returned: an exception after the write escapes instead, the memo a caller
     keeps stays behind, and the next poll rewrites — the safe direction. The
     verdict comes from the rebuild's own single guard evaluation, so no
@@ -1297,6 +1246,45 @@ def rebuild_agent_config_reporting(*, _held_out: list[bool] | None = None) -> tu
 install_agent = rebuild_agent_config
 
 
+def _set_aside_damaged_main_spec(agent_file: Path) -> Path | None:
+    """Copy a main spec that was read but does not parse to ``<file>.damaged``.
+
+    Returns the copy's path, or ``None`` when the spec parses or cannot be read
+    at all. Every session start reads this one file, so a damaged copy failed
+    each of them until something else ran the rebuild, which already starts
+    such a file from defaults (:func:`_load_existing_config`). The copy keeps
+    what the user had; its name ends in ``.damaged``, which no agent scan reads.
+    An unreadable file (a permission, a lock) is left alone: its contents are
+    unknown, and the start reports the read error. So is a spec that is not a
+    plain file inside the agents directory (a symlink, for one) and one the
+    hardened, size-capped reader refuses: copying either out would launder a
+    file the agent may not open into one it can.
+    """
+    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+
+    if not _spec_path_is_safe(agent_file, agent_file.parent):
+        return None
+    try:
+        raw = safe_read_file_bytes(str(agent_file))
+    except (OSError, FileTooLargeError):
+        return None
+    if raw is None:
+        return None
+    try:
+        if isinstance(loads_user_json(raw.decode("utf-8")), dict):
+            return None
+    except ValueError:
+        pass
+    from kiro_crew.atomic_write import atomic_write
+
+    keep = agent_file.with_name(agent_file.name + ".damaged")
+    # Owner-only, as the spec itself is: a damaged spec can still hold a
+    # client secret or a credential header. Rewritten on every set-aside, so an
+    # older, looser copy is replaced too.
+    atomic_write(keep, raw, restrict_to_owner=True)
+    return keep
+
+
 def ensure_agent_materialized(agent: str | None) -> bool:
     """Self-heal: guarantee the managed default agent config exists on disk.
 
@@ -1314,6 +1302,18 @@ def ensure_agent_materialized(agent: str | None) -> bool:
     owned by their own subsystems, so a missing one is reported (``False``) and
     left to the caller's graceful set_mode fallback rather than being guessed at.
 
+    A present file is rebuilt too when a server the last rebuild dropped because
+    its program was not found (``mcp_dropped_servers``) has that program back,
+    and when an MCP config file the rebuild merges changed since the last rebuild
+    in this process wrote it (``_mcp_sources_read``) -- a server added to
+    ``~/.kiro/settings/mcp.json`` by hand or by ``kiro-cli mcp add``, say.
+    Nothing else re-runs the rebuild for either, so the server would stay out of
+    every session until a sync or a restart. It is rebuilt as well once a server an
+    ``hooks.auto_deny_tools`` rule withholds, which the last rebuild found with no
+    cached tool list, has one (``operator_deny_grants.newly_listed``): the rebuild
+    at boot runs before the first probe, and only then can the server's other
+    tools get their exact grants.
+
     Returns ``True`` when the managed default file is present (already, or after
     a regenerate); ``False`` when *agent* is non-managed or regeneration failed.
     Best-effort — never raises, so it can sit on the spawn hot path.
@@ -1324,12 +1324,58 @@ def ensure_agent_materialized(agent: str | None) -> bool:
             return False
         agent_file = kiro_agents_dir_path() / AGENT_FILENAME
         if agent_file.exists():
-            return True
-        logger.warning(
-            "Managed agent config %s missing — regenerating before spawn "
-            "(self-heal for kiro-cli 'Mode not found')",
-            agent_file,
-        )
+            from kiro_crew import mcp_dropped_servers
+            from kiro_crew.env import expand_spec_args
+            from kiro_crew.platform import operator_deny_grants
+
+            # The rebuild resolver's own expansion and search path, minus a
+            # server's ``env.PATH``: a program found here the rebuild finds too,
+            # so it mounts the server and clears the record, and this stops firing.
+            found = [
+                name
+                for name, rec in mcp_dropped_servers.load_dropped().items()
+                if shutil.which(expand_spec_args([rec["command"]])[0], path=mcp_search_path(""))
+            ]
+            last_read = _mcp_sources_read
+            damaged = _set_aside_damaged_main_spec(agent_file)
+            if damaged is not None:
+                logger.warning(
+                    "Managed agent config %s is not valid JSON; kept it as %s and "
+                    "rebuilding it before spawn",
+                    agent_file,
+                    damaged,
+                )
+            elif found:
+                logger.info(
+                    "MCP server(s) %r dropped at the last rebuild now have their program; "
+                    "rebuilding %s before spawn",
+                    found,
+                    agent_file,
+                )
+            elif (
+                last_read is not None
+                and last_read[0] == agent_file
+                and last_read[1] != mcp_sources.sources_fingerprint()
+            ):
+                logger.info(
+                    "An MCP config file changed since the last rebuild; rebuilding %s "
+                    "before spawn",
+                    agent_file,
+                )
+            elif operator_deny_grants.newly_listed():
+                logger.info(
+                    "A server an auto_deny_tools rule withholds now has a tool list; "
+                    "rebuilding %s before spawn so its other tools keep their grants",
+                    agent_file,
+                )
+            else:
+                return True
+        else:
+            logger.warning(
+                "Managed agent config %s missing — regenerating before spawn "
+                "(self-heal for kiro-cli 'Mode not found')",
+                agent_file,
+            )
         rebuild_agent_config()
         return agent_file.exists()
     except Exception:

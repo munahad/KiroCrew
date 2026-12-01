@@ -374,15 +374,13 @@ class TestKillProcessTreePinned:
 
     HANDLE = 4242
 
-    # flake-ok: no test in this class calls monkeypatch.undo(), so the shared monkeypatch cannot lift this pin
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in this class calls monkeypatch.undo()
-    def _isolate_pending_registry(self, monkeypatch):
+    def _isolate_pending_registry(self, _floor_monkeypatch):
         # kill_process_tree_pinned now transfers the pinned root into the
         # process-owned pending registry. Give each case its own so no fake
         # pending state leaks between tests or into an unrelated one.
-        monkeypatch.setattr(pc, "_PENDING_WINDOWS_TREE_CLEANUPS", {})
-        monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", set())
+        _floor_monkeypatch.setattr(pc, "_PENDING_WINDOWS_TREE_CLEANUPS", {})
+        _floor_monkeypatch.setattr(pc, "_WINDOWS_TREE_ADMISSIONS", set())
 
     def _wire(self, monkeypatch, *, handle=HANDLE, identity=(4321, 777, None)):
         """Patch the seams; return (opened, closed, killed) recorders."""
@@ -737,16 +735,31 @@ class TestKillAndReap:
         return proc
 
     @pytest.mark.asyncio
-    async def test_kills_the_whole_tree_then_the_pid(self) -> None:
+    async def test_kills_the_whole_tree_and_leaves_the_reap_to_asyncio(self) -> None:
         """A spawned command is often a shell line, so the whole group must be
-        signalled; the pid-scoped kill backs up a group signal that missed."""
+        signalled. After a group kill that worked, no pid-scoped ``kill()``
+        follows: it polls through ``Popen.send_signal`` and can reap the child
+        before asyncio's watcher, which then reports returncode 255."""
         from unittest import mock
 
         events: list = []
         proc = _RecordingProc(events, pid=4242)
         with mock.patch.object(pc, "kill_process_tree_async", _recording_tree_kill(events)):
             await pc.kill_and_reap(proc)
-        assert events == [("tree", 4242, pc.SIGKILL), "kill", "communicate"]
+        assert events == [("tree", 4242, pc.SIGKILL), "communicate"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_tree_kill_falls_back_to_the_pid_kill(self) -> None:
+        """The pid-scoped kill backs up a group signal that could not be sent."""
+        from unittest import mock
+
+        events: list = []
+        proc = _RecordingProc(events, pid=4242)
+        with mock.patch.object(
+            pc, "kill_process_tree_async", mock.AsyncMock(side_effect=ProcessLookupError)
+        ):
+            await pc.kill_and_reap(proc)
+        assert events == ["kill", "communicate"]
 
     @pytest.mark.asyncio
     async def test_skips_the_group_kill_for_a_same_group_child(self) -> None:
@@ -828,16 +841,21 @@ class TestKillAndReap:
         assert 0 < pc.REAP_TIMEOUT_SECS <= 30
         proc = self._proc(pid=1)
 
+        release = asyncio.Event()
+
         async def _never_returns():
-            # flake-ok: stands in for a communicate that never returns; the reap's own timeout cancels it
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- stands in for a communicate that never returns; the reap's own timeout cancels it
-            await asyncio.sleep(3600)
+            # Stands in for a communicate that never returns. The reap's own
+            # timeout is what must end it; the finally below ends it otherwise.
+            await release.wait()
 
         proc.communicate = _never_returns
-        with mock.patch.object(pc, "kill_process_tree_async", mock.AsyncMock()):
-            # Outer bound is a hang detector only; the helper's own bound
-            # (passed explicitly) is what must return first.
-            await asyncio.wait_for(pc.kill_and_reap(proc, timeout=0.01), timeout=30)
+        try:
+            with mock.patch.object(pc, "kill_process_tree_async", mock.AsyncMock()):
+                # Outer bound is a hang detector only; the helper's own bound
+                # (passed explicitly) is what must return first.
+                await asyncio.wait_for(pc.kill_and_reap(proc, timeout=0.01), timeout=30)
+        finally:
+            release.set()
 
     @pytest.mark.asyncio
     async def test_tolerates_dead_child_and_mock_pids(self) -> None:
@@ -907,7 +925,8 @@ class TestKillAndReap:
         with pytest.raises(asyncio.CancelledError):
             # flake-ok: awaits the task that release.set() above unblocked, so it is finishing
             await task
-        assert events == ["killed", "reap-started", "reaped"]
+        # The tree kill succeeded, so no pid-scoped kill follows it.
+        assert events == ["reap-started", "reaped"]
 
     @pytest.mark.asyncio
     async def test_skips_the_tree_kill_for_a_reaped_child(self) -> None:
@@ -947,7 +966,7 @@ class TestKillAndReap:
             await pc.kill_and_reap(proc)
         tree.assert_awaited_once()
         assert tree.await_args.args == (4242, pc.SIGKILL)
-        proc.kill.assert_called_once()
+        proc.kill.assert_not_called()
 
 
 class TestTerminateAndReapSyncReapedChild:

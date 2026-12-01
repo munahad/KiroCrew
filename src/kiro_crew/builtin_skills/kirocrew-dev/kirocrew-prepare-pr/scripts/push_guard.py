@@ -37,7 +37,9 @@ someone else staged (references/rationale.md):
                                onto the branch by one compare-and-swap.
 --require-single-on-base [-- PATH...]
                                after the fetch: HEAD's only parent is
-                               origin/<base>, and check 5 holds. Then
+                               origin/<base> or an older commit of it, HEAD
+                               merges into origin/<base> without a conflict,
+                               and check 5 holds. Then
                                sweep_check.py checks the class sweep file
                                (warns first; refuses once it is switched on).
 --check-index                  report what is staged here, and why.
@@ -65,7 +67,7 @@ import os
 import posixpath  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import re
 import shlex
-import shutil
+import shutil  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import signal
 import subprocess
 import sys
@@ -237,28 +239,6 @@ def child_env(probe=True, extra=None):
     return env
 
 
-# What cmd.exe expands inside an argument when it runs a .cmd/.bat file
-# (preflight.run refuses the same set).
-_CMD_META = '^&|<>%!"\r\n'
-
-
-def _which(name):
-    """An executable from PATH's absolute entries only, or None.
-
-    A bare name is searched in the current directory first on Windows (and a
-    relative PATH entry resolves against it everywhere), and that directory is
-    the checkout under guard.  Naming each directory makes shutil.which look
-    there alone, with PATHEXT still applied.  Shared with sweep_check.py, which
-    runs git and gh the same way.
-    """
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and os.path.isabs(entry):
-            found = shutil.which(os.path.join(entry, name))
-            if found:
-                return found
-    return None
-
-
 def _which_git():
     """git from PATH's absolute entries only."""
     return _which("git")
@@ -331,6 +311,7 @@ def _stop(proc):
             except subprocess.TimeoutExpired:
                 pass
     else:
+        _free_waitpid_lock(proc)
         try:
             proc.terminate()
             proc.wait(timeout=_KILL_GRACE_S)
@@ -342,6 +323,22 @@ def _stop(proc):
     except OSError:
         pass
     proc.wait()
+
+
+def _free_waitpid_lock(proc):
+    """Release the waitpid lock an interrupted Popen.wait left taken.
+
+    POSIX Popen.wait(timeout) takes its lock with acquire(False) and only then
+    enters the try that releases it, so a SIGHUP/SIGTERM/SIGINT handler raising
+    between the two leaves it taken, and every later wait on ``proc`` (the one
+    below, after the kill) blocks forever.  The guard waits on a child from one
+    thread only, so a lock still taken here is that leak.
+    shortcut: reads Popen's private ``_waitpid_lock``; drop this once CPython
+    releases it on an asynchronous exception.
+    """
+    lock = getattr(proc, "_waitpid_lock", None)
+    if lock is not None and lock.locked():
+        lock.release()
 
 
 def _wait(proc, timeout, stall, out, errf):
@@ -574,6 +571,11 @@ def ssh_batch_env(run_fn):
     return {"GIT_SSH_COMMAND": "ssh -oBatchMode=yes"}
 
 
+# An SSH login refusal (shared with preflight): ``Permission denied (<methods>)``
+# in the server's own order.  A local file error has no method list.
+SSH_AUTH_REFUSAL = r"permission denied \([a-z][a-z0-9@._+-]*(?:,[a-z][a-z0-9@._+-]*)*\)"
+
+
 # Allowlist of known git fetch failure classes.  Each entry is a tuple of
 # (compiled regex applied case-insensitively to stderr, user-facing label).
 # When none match, the diagnostic withholds the raw text entirely — free-text
@@ -585,7 +587,7 @@ _FETCH_ERROR_CLASSES: list[tuple["re.Pattern[str]", str]] = [
         "your key into ssh-agent)",
     ),
     (
-        re.compile(r"permission denied \(publickey", re.IGNORECASE),
+        re.compile(SSH_AUTH_REFUSAL, re.IGNORECASE),
         "SSH key not loaded or not accepted — run ssh-add, then retry",
     ),
     (re.compile(r"could not resolve host", re.IGNORECASE), "could not resolve host"),
@@ -948,7 +950,7 @@ def _parse_args(argv=None):
     parser.add_argument(
         "--base",
         default="",
-        help="Base branch name (without origin/ prefix). "
+        help="Base branch name; a leading origin/ or refs/remotes/origin/ is dropped. "
         "Auto-detected from PR or origin/HEAD if omitted.",
     )
     parser.add_argument(
@@ -1001,6 +1003,7 @@ def _parse_args(argv=None):
         "mode but --check-index, paths you vouch for that this script did not commit.",
     )
     args = parser.parse_args(argv)
+    args.base = _base_ref.base_branch(args.base)
     if args.paths_from_file is not None:
         try:
             with open(args.paths_from_file, "rb") as handle:
@@ -1201,6 +1204,14 @@ def _load_owner(stem):
     """
     package = __name__.rpartition(".")[0]
     return _load_sibling(stem + ".py", package + "." + stem if package else stem)
+
+
+# The absolute-PATH lookup and the cmd.exe metacharacter set, defined in _tool_argv.py.
+_tool_argv = _load_owner("_tool_argv")
+# How --base is read, the same in every prepare-pr script.
+_base_ref = _load_owner("_base_ref")
+_which = _tool_argv.which
+_CMD_META = _tool_argv.CMD_META
 
 
 def _sweep_check(base, git_dir):

@@ -1,12 +1,8 @@
 """``kirocrew cron add`` as a headless registration surface.
 
-The CLI is a thin front-end over ``CronService.add_job``: every field the
-flags capture is forwarded into that ONE locked build+persist, and the two
-zero-token kinds (``--script`` / ``--command``) go through the same
-storage-time security vet the MCP ``cron_add`` tool and the apps SDK apply.
-The contract an installer relies on -- validated up front, nothing written
-on refusal, the reason on stderr, exit 1 -- is pinned here alongside the
-argparse-level exclusivity of the schedule and job-kind flag groups.
+Every flag goes into the one locked ``CronService.add_job``, and ``--script`` /
+``--command`` get the same security vet as the MCP ``cron_add`` tool. On refusal
+nothing is written, the reason goes to stderr, and the exit code is 1.
 """
 
 from __future__ import annotations
@@ -26,6 +22,8 @@ from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronSchedule, CronService
 from kiro_crew.validation import MODEL_NAME_HINT
+
+pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
 
 def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeypatch):
@@ -114,9 +112,7 @@ def _refused(args: argparse.Namespace, capsys) -> str:
     return err
 
 
-# ---------------------------------------------------------------------------
 # One locked transaction, every field forwarded
-# ---------------------------------------------------------------------------
 
 
 class TestSingleTransaction:
@@ -268,9 +264,7 @@ class TestSingleTransaction:
         assert capsys.readouterr().out.startswith("Added job: ok1 ")
 
 
-# ---------------------------------------------------------------------------
 # --at one-shot
-# ---------------------------------------------------------------------------
 
 
 class TestOneShot:
@@ -362,6 +356,18 @@ class TestOneShot:
             err = _refused(_ns(at="next blue moon"), capsys)
             svc_cls.return_value.add_job.assert_not_called()
         assert "could not parse time" in err
+        assert "'2026-11-22T05:20:00Z'" in err
+
+    def test_iso_utc_time_is_accepted(self, home):
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            svc = svc_cls.return_value
+            svc.add_job.return_value = _mock_job()
+            _cron(_ns(at="2099-11-22T05:20:00Z", timezone="Pacific/Kiritimati"))
+            kwargs = svc.add_job.call_args.kwargs
+        assert kwargs["at_ts"] == datetime(2099, 11, 22, 5, 20, tzinfo=ZoneInfo("UTC")).timestamp()
 
     def test_timezone_with_at_reads_the_time_in_that_zone(self, home, monkeypatch):
         # --timezone is the zone the --at clock time is read in, exactly as
@@ -405,9 +411,7 @@ class TestOneShot:
         assert job.schedule.cron_expr == "0 9 * * *"
 
 
-# ---------------------------------------------------------------------------
 # Refusals: nothing written, stderr, exit 1
-# ---------------------------------------------------------------------------
 
 
 class TestRefusals:
@@ -436,7 +440,10 @@ class TestRefusals:
                 {"every": 300, "shell_command": "ls", "timeout": 3000},
                 "--timeout 3000 plus cleanup exceeds the 1800s wake budget",
             ),
-            ({"every": 300, "channel": "not a channel"}, "invalid channel ID format"),
+            (
+                {"every": 300, "channel": "not a channel"},
+                "invalid channel ID format: a Slack channel ID starts with C, D, G or W",
+            ),
             ({"every": 300, "model": "bad model!"}, f"invalid model format ({MODEL_NAME_HINT})"),
             (
                 {"every": 300, "model": "x" * 501},
@@ -618,9 +625,7 @@ class TestRefusals:
         assert "No space left on device" in err
 
 
-# ---------------------------------------------------------------------------
 # Security refusals are audited; plain validation is not
-# ---------------------------------------------------------------------------
 
 
 class TestDenialAudit:
@@ -830,9 +835,7 @@ class TestDenialAudit:
         assert capsys.readouterr().out.startswith("Added job: j1 (job) [")
 
 
-# ---------------------------------------------------------------------------
 # End to end against the real store
-# ---------------------------------------------------------------------------
 
 
 class TestRealStore:
@@ -865,9 +868,7 @@ class TestRealStore:
         assert row["schedule"]["every_secs"] == 3600
 
 
-# ---------------------------------------------------------------------------
 # argparse: the flag groups are exclusive at parse time too
-# ---------------------------------------------------------------------------
 
 
 class TestArgparse:
@@ -921,15 +922,22 @@ class TestArgparse:
         assert args.hide_in_chat is False
         assert args.at is None and args.script == "" and args.shell_command == ""
 
+    def test_agent_parses_with_script_so_a_bot_can_be_named(self, monkeypatch):
+        # _cron_add, not argparse, decides: a Bot binds the job, a template is refused.
+        args = self._main_with(
+            ["n", "", "--every", "300", "--agent", "ops", "--script", "a.py:run"], monkeypatch
+        )
+        assert args is not None
+        assert (args.agent, args.script) == ("ops", "a.py:run")
+
     @pytest.mark.parametrize(
         "argv",
         [
             ["n", "m", "--every", "300", "--cron", "0 9 * * *"],
             ["n", "m", "--every", "300", "--at", "5pm"],
             ["n", "", "--every", "300", "--script", "a.py:run", "--command", "ls"],
-            ["n", "m", "--every", "300", "--agent", "ops", "--script", "a.py:run"],
         ],
-        ids=["every+cron", "every+at", "script+command", "agent+script"],
+        ids=["every+cron", "every+at", "script+command"],
     )
     def test_exclusive_groups_are_a_parse_error(self, argv, monkeypatch, capsys):
         with pytest.raises(SystemExit) as exc:
@@ -990,3 +998,21 @@ class TestArgparse:
         rows = [ln for ln in spec.read_text(encoding="utf-8").splitlines() if "cron add" in ln]
         assert len(rows) == 1, rows
         return rows[0]
+
+
+class TestEveryBelowTheMinimum:
+    @pytest.mark.parametrize("every", [5, -5])
+    def test_a_raised_interval_is_named_on_stderr(self, home, capsys, every):
+        job = _stored_after_add(_ns(every=every))
+        out, err = capsys.readouterr()
+        assert job.schedule.every_secs == 60
+        assert out.startswith("Added job: ")
+        assert (
+            f"Warning: an interval of {every}s is below the 60s minimum, "
+            "so this job runs every 60s"
+        ) in err
+
+    def test_an_interval_at_or_above_the_minimum_warns_nothing(self, home, capsys):
+        job = _stored_after_add(_ns(every=60))
+        assert job.schedule.every_secs == 60
+        assert "minimum" not in capsys.readouterr().err

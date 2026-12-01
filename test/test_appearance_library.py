@@ -328,6 +328,53 @@ class TestSlotRoute:
             assert resp.headers["X-Resolved-Slot"] == expected
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("filename", ["working.svg", "working.png"])
+    async def test_an_empty_slot_file_falls_back_down_the_chain(self, filename):
+        """An empty file is as good as absent, so ``idle`` is drawn.
+
+        The metadata answer leaves the same slot out, so the client picks the
+        renderer for ``idle`` too.
+        """
+        pack = _seed_pack(
+            shared.library_dir(), "aurora", states={"idle": "idle.svg", "working": filename}
+        )
+        (pack / filename).write_text("", "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            meta = await client.get("/api/appearances/aurora?meta=1")
+            assert "working" not in (await meta.json())["animations"]
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 200
+            assert resp.headers["X-Resolved-Slot"] == "idle"
+            assert await resp.text() == "<svg id='idle.svg'/>"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "content"), [("working.svg", "   \n"), ("working.png", "not base64 !!")]
+    )
+    async def test_a_non_empty_slot_that_will_not_decode_stays_slot_not_found(
+        self, filename, content
+    ):
+        """The metadata answer still lists this slot, so the client picks its
+        renderer; serving another slot's bytes would draw the wrong art."""
+        pack = _seed_pack(
+            shared.library_dir(), "aurora", states={"idle": "idle.svg", "working": filename}
+        )
+        (pack / filename).write_text(content, "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 404
+            assert (await resp.json())["code"] == "slot_not_found"
+
+    @pytest.mark.asyncio
+    async def test_a_pack_whose_only_file_will_not_decode_is_slot_not_found(self):
+        pack = _seed_pack(shared.library_dir(), "aurora", states={"idle": "idle.svg"})
+        (pack / "idle.svg").write_text("", "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 404
+            assert (await resp.json())["code"] == "slot_not_found"
+
+    @pytest.mark.asyncio
     async def test_an_open_ended_random_clip_resolves_to_itself(self):
         """A pack's random clips are named by their author.
 
@@ -839,10 +886,9 @@ class TestImport:
         assert len(calls) == 1
 
     def test_filenames_that_are_one_file_once_normalized_are_refused(self):
-        """``save_pack`` dedupes carried names on casefold only; macOS also folds
-        NFC/NFD, so two spellings of one accented name are one file there and
-        the second write silently replaced the first. Refused up front, on the
-        same key the wearer guard uses for pack ids."""
+        """macOS folds NFC/NFD as well as case, so two spellings of one accented
+        name are one file there and the second write would replace the first.
+        Refused up front, on the same key the wearer guard uses for pack ids."""
         import unicodedata
 
         nfc = unicodedata.normalize("NFC", "caf\u00e9.svg")
@@ -1623,12 +1669,11 @@ class TestAnAuditNeverDecidesTheOperation:
 
 
 class TestLibraryMutationsAreSerialized:
-    """Two same-id imports cannot interleave inside one staging directory.
+    """Two same-id imports cannot both succeed.
 
-    `import_bundle` checks `pack_exists` and then writes through `.tmp-<id>-<pid>`
-    -- the same name for two requests in one process. Unserialized, both passed
-    the collision check and interleaved in that one directory, so a "successful"
-    response could install one request's manifest over the other's art.
+    `import_bundle` checks `pack_exists` and only then writes. Unserialized, both
+    could pass the collision check, and the later write would overwrite the pack
+    the earlier one installed while both requests answered success.
     """
 
     @staticmethod

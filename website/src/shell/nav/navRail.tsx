@@ -3,10 +3,11 @@ import { ShellProfileMenu } from './railSettingsFlyout'
 import { useBarGroups } from '../../lib/barGroups'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
-import { Coins, Compass, LayoutGrid, Pin, SquareTerminal, Search as SearchIcon } from 'lucide-react'
+import { Compass, KeyRound, LayoutGrid, Pin, SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
+import { preloadTerminalOnIntent } from '../../components/terminalSessions'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
@@ -43,7 +44,9 @@ import { DEMO_APP_IDS, defaultGroupOf, isDemoApp } from '../../lib/railLayout'
 import { readAppNavHidden, toggleAppNavHidden } from '../../lib/appNavHidden'
 import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
-import { NavItem, NavBadge } from './navRow'
+import { NavItem, NavBadge, NavRowLayoutKey } from './navRow'
+import { AppRowPopoutAction } from './appRowPopoutAction'
+import { DockMatesSection, useDockMates, useDockMatesSectionOpen } from './matesDock'
 import { hiddenChromeProps } from '../focus/focusChrome'
 import { coversPaneProps } from '../../hooks/paneVisibility'
 
@@ -58,19 +61,25 @@ const railDefaultGroup = (id: string) => (railDefaultIsStatic(id) ? defaultGroup
 
 /**
  * The main navigation: the desktop rail, and the phone nav drawer with its scrim,
- * which share one body. Markup only: it calls no hook, and every value it reads
- * comes from {@link useAppShell}.
+ * which share one body. Mostly markup: apart from the docked mates and the app
+ * list's scroll-edge cue, every value it reads comes from {@link useAppShell}.
  */
 export function ShellNavRail({ shell }: { shell: AppShell }) {
   const {
-    terminalEnabled, terminalPoppedOut, bottomTerminalOpen, activeSlotProject, navigate, branding, botName, avatar,
+    terminalEnabled, terminalPoppedOut, bottomTerminalOpen, getActiveSlotProject, navigate, branding, botName, avatar,
     isMobile, focusActive, focusChromeInert, railPeek, railPeekSurface, mobileNavMounted, mobileNavOpen, mobileNavX, mobileNavPanelRef,
     mobileNavScrimRef, mobileNavScrim, closeMobileNavDrawer, advertisedNavItems, sortedAppGroup, allAppGroup,
-    slotOwners, appBadges, discoverBadges, railAppBadges, railAppRunStates,
-    commandPalette, kiroUsageOpen, setKiroUsageOpen, kiroAccountEntry,
+    quickSearchLauncher, appBadges, discoverBadges, railAppBadges, railAppRunStates,
+    commandPalette, kiroSignInPrompt, openKiroSignIn, discoverInRail,
     setReportProblemOpen, toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
     discoverNavActive, isChat, navRowActive,
   } = shell
+  // Note 55 (checkpoint 68): main's starred Bots show under the Bots row. A
+  // docked Bot's row is the lit one while its chat is open, so the Bots page
+  // row is not lit too (as main does).
+  const { openIsDocked } = useDockMates()
+  const [matesSectionOpen, toggleMatesSection] = useDockMatesSectionOpen()
+  const openMateLit = openIsDocked && (effectiveCollapsed || matesSectionOpen)
   // Design exploration: the widgets placed in the sidebar, drawn as rows.
   const sidebarWidgets: string[] = useWidgetsIn('sidebar')
   const layoutEditing = useLayoutEditing()
@@ -105,7 +114,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
       path={n.path}
       label={label ?? surfaceLabel(n)}
       icon={n.icon}
-      active={!covered && navRowActive(n.path)}
+      active={!covered && navRowActive(n.path) && !(n.id === 'members' && openMateLit)}
       collapsed={effectiveCollapsed && !expanded}
       onClick={closeMobileNav}
       // The chat row, while chat is the page on screen, toggles the sessions
@@ -130,8 +139,25 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     />
   )
 
+  // An Apps-group row with its pop-out action beside it. The action is a
+  // sibling of the row, never a child (the row is itself a `role="button"`),
+  // and the row's trailing padding widens so its chord and badges sit clear of
+  // the action. Expanded desktop rail only: the collapsed rail's icon rows and
+  // the phone drawer carry no pop-out entry point. The DragOverlay ghost uses
+  // `renderNavRow` directly, so the floating copy carries no action either.
+  const renderAppRow = (n: Parameters<typeof renderNavRow>[0]) => (
+    !effectiveCollapsed && !isMobile ? (
+      <div className="relative group/approw [&>.nav-item]:pr-9">
+        {renderNavRow(n)}
+        <AppRowPopoutAction route={n.path} label={surfaceLabel(n)} active={navRowActive(n.path)} />
+      </div>
+    ) : renderNavRow(n)
+  )
+
+  const rowLayoutKey = `${effectiveCollapsed}|${discoverInRail}|${advertisedNavItems.map(n => n.id).join(',')}|${sortedAppGroup.map(n => n.id).join(',')}`
+
   return (
-    <>
+    <NavRowLayoutKey.Provider value={rowLayoutKey}>
       {/* Mobile backdrop — opacity is animated by animateDrawer in lockstep
           with the panel (compositor), so there is no framer fade here; it
           mounts at 0 and the slide carries it. Mounted for the whole phase so
@@ -220,8 +246,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               defaultGroup={railDefaultGroup}
               collapsed={effectiveCollapsed}
               meta={id => {
-                if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={16} /> }
-                if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={16} /> }
+                if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={20} /> }
+                if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={20} /> }
                 if (isDemoApp(id) || isSampleExtra(id)) return demoAppMeta(id)
                 if (isWindowToggle(id)) return shellItemMeta(id)
                 const n = advertisedNavItems.find(x => x.id === id) ?? allAppGroup.find(x => x.id === id)
@@ -246,12 +272,13 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                     </div>
                   </DragOwnedByParent.Provider>
                 )
-                if (id === 'apps') return (
+                // Note 56: main's "Show Discover in the sidebar" still hides it.
+                if (id === 'apps') return !discoverInRail ? null : (
                   <NavItem
                     navId="apps"
                     path="/apps"
                     label={label ?? i18nT('nav.discover')}
-                    icon={<Compass size={16} />}
+                    icon={<Compass size={20} />}
                     active={discoverNavActive}
                     collapsed={narrow}
                     onClick={closeMobileNav}
@@ -282,14 +309,25 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                     navId="apps-library"
                     path="/apps/library"
                     label={label ?? i18nT('nav.library')}
-                    icon={<LayoutGrid size={16} />}
+                    icon={<LayoutGrid size={20} />}
                     active={libraryNavActive}
                     collapsed={narrow}
                     onClick={closeMobileNav}
                   />
                 )
                 const n = advertisedNavItems.find(x => x.id === id) ?? sortedAppGroup.find(x => x.id === id)
-                return n ? renderNavRow(n, label, covered, expanded) : null
+                if (!n) return null
+                // Note 55: starred Bots sit under the Bots row, wherever it is
+                // in the sidebar; not a movable item of their own.
+                if (id === 'members' && !layoutEditing) return (
+                  <>
+                    {renderNavRow(n, label, covered, expanded)}
+                    <div className="-mx-2"><DockMatesSection collapsed={narrow} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={() => {}} /></div>
+                  </>
+                )
+                // An installed app keeps main's pop-out action beside its row.
+                if (!layoutEditing && !label && sortedAppGroup.some(a => a.id === id)) return renderAppRow(n)
+                return renderNavRow(n, label, covered, expanded)
               }}
             />
             {/* Design exploration: the phone has no bars, so what the desktop
@@ -300,8 +338,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         </div>
 
         {/* Bottom-fixed: Agent Capabilities, Settings, and the community row.
-            Pinned to the rail's bottom edge — the Apps frame above absorbs
-            the scroll. */}
+            Pinned to the rail's bottom edge — the scroll region above takes
+            whatever room is left. */}
         {(() => {
           // Desktop: Settings is the rail's only permanent row; Customize, phone
           // connect and the rail customize modal live in its hover flyout, and
@@ -318,12 +356,12 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             </div>
           )
           return (
-            <div className="shrink-0 grid gap-0.5 px-2 pt-1 pb-2">
+            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 px-2 pt-1 pb-2">
               {terminalEnabled && (
                 <NavItem
                   path="#"
                   label={i18nT('app.terminal')}
-                  icon={<SquareTerminal size={16} />}
+                  icon={<SquareTerminal size={20} />}
                   /* This row TOGGLES the docked panel instead of navigating, so
                      "active" tracks the panel's open flag rather than the route.
                      Without it the row only lit on hover, leaving no indication
@@ -335,8 +373,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   /* While popped out: focus only (a refused programmatic
                      focus is a harmless no-op). Explicit re-dock lives in the
                      TerminalDetachedBar below -- never a timing heuristic. */
-                  onClickOverride={() => { if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(activeSlotProject) }}
-                  {...uiLocation('shell.terminal')}
+                  onClickOverride={() => { if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(getActiveSlotProject()) }}
+                  {...uiLocation('shell.terminal', preloadTerminalOnIntent)}
                 />
               )}
               {/* Checkpoint 65 (note 28): Connect your phone, Customize and
@@ -350,8 +388,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               {isMobile && (
                 <NavItem
                   path="#"
-                  label={slotOwners['quick-search'] ? i18nT('app.open_command_bar') : i18nT('app.search_sessions_files_and_commands')}
-                  icon={<SearchIcon size={16} />}
+                  label={quickSearchLauncher ? i18nT('app.open_command_bar') : i18nT('app.search_sessions_files_and_commands')}
+                  icon={<SearchIcon size={20} />}
                   active={false}
                   collapsed={effectiveCollapsed}
                   onClick={closeMobileNav}
@@ -362,23 +400,17 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               )}
               {/* Round 1: no Edit layout on the phone. Editing happens on the
                   desktop or the web; the phone shows the result. */}
-              {/* Phone only: the account modal (balance, sign-in state) has no
-                  other phone entry -- the readout capsule that opens it on the
-                  desktop is not rendered on the phone. Shown on exactly the
-                  readings the desktop segment shows (`kiroAccountEntry`); the
-                  chat page reaches it from its own drawer's rail. */}
-              {isMobile && kiroAccountEntry && (
+              {/* Phone only: the capsule's quiet "Sign in to Kiro" segment. */}
+              {isMobile && kiroSignInPrompt && (
                 <NavItem
                   path="#"
-                  label={i18nT('components.kiroAccountModal.kiro_account')}
-                  icon={<Coins size={16} />}
-                  active={kiroUsageOpen}
-                  pressed={kiroUsageOpen}
+                  label={i18nT('components.kasLogin.sign_in_to_kiro')}
+                  icon={<KeyRound size={20} />}
+                  active={false}
                   collapsed={effectiveCollapsed}
                   onClick={closeMobileNav}
-                  onClickOverride={() => setKiroUsageOpen(true)}
-                  navId="account"
-                  {...uiLocation('shell.kiro-account')}
+                  onClickOverride={openKiroSignIn}
+                  navId="kiro-sign-in"
                 />
               )}
               <ShellProfileMenu shell={shell} collapsed={effectiveCollapsed} />
@@ -471,6 +503,6 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           </nav>
         )
       })()}
-    </>
+    </NavRowLayoutKey.Provider>
   )
 }

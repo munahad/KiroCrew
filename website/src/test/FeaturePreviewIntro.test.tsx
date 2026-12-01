@@ -12,13 +12,14 @@
  *   and only on a deployment whose `agent.acp_backend` enum offers KAS
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, within, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, within, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 
 import { FeaturePreviewIntroButton, type FeaturePreviewIntro } from '../components/FeaturePreviewIntroDialog'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
+import { crewModeEnabled } from '../lib/crewMode'
 import { api } from '../api/client'
 
 const INTRO: FeaturePreviewIntro = {
@@ -89,6 +90,24 @@ describe('FeaturePreviewIntroButton', () => {
     expect(within(dialog).getByRole('img', { name: 'First capture' })).toBeInTheDocument()
   })
 
+  it('keeps the capture dots to one Tab stop and pages them with the arrows', () => {
+    render(<Harness intro={INTRO} />)
+    fireEvent.click(screen.getByRole('button', { name: 'See what Sample preview looks like' }))
+    const dialog = screen.getByRole('dialog')
+    const dots = within(dialog).getAllByRole('tab')
+    expect(dots.filter(d => d.getAttribute('tabindex') === '0')).toEqual([dots[0]])
+
+    fireEvent.keyDown(dots[0], { key: 'ArrowRight' })
+    expect(within(dialog).getByRole('img', { name: 'Second capture' })).toBeInTheDocument()
+    expect(dots[1]).toHaveFocus()
+    expect(dots[1]).toHaveAttribute('aria-selected', 'true')
+    expect(dots.filter(d => d.getAttribute('tabindex') === '0')).toEqual([dots[1]])
+
+    fireEvent.keyDown(dots[1], { key: 'Home' })
+    expect(within(dialog).getByRole('img', { name: 'First capture' })).toBeInTheDocument()
+    expect(dots[0]).toHaveFocus()
+  })
+
   it("the dialog's switch is the card's switch", () => {
     render(<Harness intro={INTRO} />)
     fireEvent.click(screen.getByRole('button', { name: 'See what Sample preview looks like' }))
@@ -143,49 +162,15 @@ describe('FeaturePreviewsSection — See-what-it-looks-like per card', () => {
     expect(screen.getByRole('switch', { name: 'Webhooks' })).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('mounts the built-in KAS engine card, with its switch, in the section', async () => {
-    // The card left the KAS harness row for this page while the route is in
-    // shadow testing; it is the same card, writing `agent.kas_bundle`.
-    vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({
-      enabled: false,
-      pinned_version: '0.66.33',
-      runs_version: '0.66.33',
-      installed: null,
-      installing: false,
-      progress: { done: 0, total: 0 },
-      error: '',
-    } as never)
+  it('no longer lists the KAS engine: its choice moved to the KAS harness row', () => {
     renderSection()
-    expect(await screen.findByTestId('kas-bundle-card')).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: /Run KAS on .*own engine/ })).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-bundle-card')).toBeNull()
   })
 
-  it('draws no KAS engine card on a deployment that cannot select KAS', async () => {
-    // The same gate the card had on the harness row: nothing to install or switch
-    // on for a harness this deployment does not offer.
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
-      String(input).includes('/api/config/schema')
-        ? new Response(
-            JSON.stringify({
-              entries: [{ path: 'agent.acp_backend', type: 'enum', enumValues: ['kiro', 'claude'] }],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          )
-        : new Response('{}', { status: 404 }),
-    )
-    vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({
-      enabled: false,
-      pinned_version: '0.66.33',
-      runs_version: '0.66.33',
-      installed: null,
-      installing: false,
-      progress: { done: 0, total: 0 },
-      error: '',
-    } as never)
+  it('lists no conductor mode switch: conductor mode is on with no preview turned on', () => {
     renderSection()
-    // Fail-open while the schema is in flight, then gone once it says no KAS.
-    await waitFor(() => expect(screen.queryByTestId('kas-bundle-card')).toBeNull())
-    expect(screen.queryByRole('switch', { name: /Run KAS on .*own engine/ })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Conductor mode' })).toBeNull()
+    expect(crewModeEnabled()).toBe(true)
   })
 
   it('the button stays offered while the flag is on, beside the ingress link', () => {

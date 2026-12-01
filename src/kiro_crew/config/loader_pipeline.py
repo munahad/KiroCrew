@@ -11,36 +11,47 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
+from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
 from kiro_crew.config import sections as _sections
+from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.fields import _coerce_bool, _safe_str
-from kiro_crew.config.integration_sections import AppSettingsConfig, AwsConfig
+from kiro_crew.config.integration_sections import (
+    AppSettingsConfig,
+    AwsConfig,
+    TemplateSettingsConfig,
+)
 from kiro_crew.config.loader_agents import _crew_autocompact_pct
 from kiro_crew.config.loader_builders import (
+    KIRO_CLI_PICK_STORED_ATTR,
     _build_agent_config,
     _build_dashboard_config,
     _build_session_config,
     _build_telemetry_config,
     _clamp_security_bounds,
     _default_memory_mode_from,
+    _market_registry_ids,
     _read_backend_choice,
     _registry_entry,
+    mark_member_backend_inherited,
     resolve_loop_stall_exit_after,
 )
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.loader_document import (
+    _SIDECAR_AGENTS_REPAIRED,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
     _SIDECAR_OVERLAY_UNREADABLE,
+    PendingEditBlocksSave,
     _config_fingerprint,
     _content_digest_of,
     _invalidate_config_cache,
@@ -87,6 +98,7 @@ from kiro_crew.config.section_builders import (
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
+    _build_heartbeat_config,
     _build_imessage_config,
     _build_instances_config,
     _build_knowledge_config,
@@ -114,10 +126,13 @@ from kiro_crew.config.section_builders import (
     _build_work_ledger_config,
 )
 from kiro_crew.config.sections import (
+    BOT_MAX_WORKERS_MAX,
+    BOT_MAX_WORKERS_MIN,
+    STAR_ORDER_MAX,
     AgentConfig,
+    BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
-    HeartbeatConfig,
     InstancesConfig,
     KiroCrewAgentConfig,
     MemoryStoreConfig,
@@ -140,6 +155,63 @@ from kiro_crew.config.validation import validate_config_data as _validate_config
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
 
 logger = logging.getLogger("kiro_crew.config.loader")
+
+
+def _drop_unsafe_agent_rows(data: dict) -> None:
+    """Remove each ``agents`` row whose key or ``member_id`` is not one path component.
+
+    The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
+    yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
+    """
+    from kiro_crew.path_component import is_single_path_component
+
+    agents = data.get("agents")
+    if not isinstance(agents, dict):
+        return
+    for key, row in list(agents.items()):
+        member_id = row.get("member_id") if isinstance(row, dict) else None
+        if is_single_path_component(key) and not (
+            isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
+        ):
+            continue
+        del agents[key]
+        logger.warning(
+            "config agents: dropped row %r: its name or member_id is not a single path component",
+            str(key)[:40],
+        )
+
+
+def _recording_config_reader(
+    seen: list[bytes], *, overlay: bool = False
+) -> Callable[[Path], bytes]:
+    """The config read handed to ``loosening_provenance.reconciled_bytes``.
+
+    Appends what it read to *seen*, so the content digest names the on-disk text
+    exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
+    missing without opening it, as the plain loader did. For the *overlay*, a name that
+    is not a regular file reads as missing (no overlay), and a world-writable one is
+    reported. The read retries the Windows sharing-violation window, so only a read
+    still refused after it reaches the caller's ``_mark_file_degraded``.
+    """
+
+    def _read(p: Path) -> bytes:
+        if not overlay and not p.exists():
+            raise FileNotFoundError(p)
+        if overlay:
+            if not p.is_file():
+                raise FileNotFoundError(p)
+            st_mode = p.stat().st_mode
+            if st_mode & 0o002:
+                logger.warning(
+                    "SECURITY: config.local.json is world-writable (%o); "
+                    "consider running: chmod 600 %s",
+                    st_mode & 0o777,
+                    p,
+                )
+        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
+        return seen[-1]
+
+    return _read
 
 
 def workspace_dir_for(workspace: str | None = None) -> Path:
@@ -208,16 +280,19 @@ def default_project_dir(workspace: str | None = None) -> str:
     """Resolve the default project directory for a workspace.
 
     Returns the realpath of ``workspace_dir_for(workspace)`` if it exists and
-    is not a sensitive path, otherwise returns ``""``.
+    is not a sensitive path, otherwise returns ``""``. The realpath is judged
+    on :func:`security.is_sensitive_canonical_path`, which answers inline off
+    the event loop, so a resolver child that misses its deadline cannot turn
+    the workspace into a sensitive path.
 
     Used by chat_handlers (slot.project fallback) and session.py (pool cwd)
     to avoid duplicating the same resolution + validation logic.
     """
-    from kiro_crew.security import is_sensitive_path  # circular import
+    from kiro_crew.security import is_sensitive_canonical_path  # circular import
 
     try:
         ws_dir = os.path.realpath(str(workspace_dir_for(workspace)))
-        if os.path.isdir(ws_dir) and not is_sensitive_path(ws_dir):
+        if os.path.isdir(ws_dir) and not is_sensitive_canonical_path(ws_dir):
             return ws_dir
     except Exception:
         pass
@@ -309,6 +384,10 @@ class ConfigDocument:
     #: document. The build's advisory warnings fire only on a disk read, as
     #: validation's do, so a cached load does not repeat them.
     disk_read: bool = False
+    #: Validation dropped the ``agents`` value or an ``agents`` entry this document
+    #: still names in the file, so the build marks ``agents`` degraded for this load
+    #: only: a crewmate it drops must not read as deleted.
+    agents_repaired: bool = False
 
 
 def read_config_document() -> ConfigDocument:
@@ -363,6 +442,7 @@ def read_config_document() -> ConfigDocument:
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
+            agents_repaired=bool(sidecar.get(_SIDECAR_AGENTS_REPAIRED, False)),
         )
 
     # Pre-overlay base copy of the sections the overlay touched. Filled below.
@@ -390,11 +470,31 @@ def read_config_document() -> ConfigDocument:
     # than whatever a later read would find.
     read_parts: list[bytes | None] = [None, None]
     digestible = True
-    if path.exists():
+    # Where the namespace sandbox seals this file, a read serves the gateway-endorsed
+    # copy when the on-disk bytes differ, or when the file is missing or unreadable, so
+    # a direct in-sandbox rewrite or delete of ANY key is ignored; the plain read
+    # everywhere else. See loosening_provenance.reconciled_bytes.
+    # The digest names the on-disk text the read returned, as config_content_stamp
+    # does; a document served for a file that could not be read is not stamped.
+    base_seen: list[bytes] = []
+    base_doc: bytes | None = None
+    try:
+        base_doc = loosening_provenance.reconciled_bytes(
+            "config.json", path, _recording_config_reader(base_seen)
+        )
+    except (OSError, UnicodeDecodeError) as e:
+        config_source_unreadable = True
+        base_unreadable = True
+        digestible = False
+        logger.warning("Failed to load config from %s: %s", path, e)
+        _mark_file_degraded(path)
+    if base_doc is not None:
         try:
-            base_text = read_config_text(path)
-            read_parts[0] = base_text.encode("utf-8")
-            raw = json.loads(base_text)
+            if base_seen:
+                read_parts[0] = base_seen[0]
+            else:
+                digestible = False
+            raw = json.loads(base_doc)
             if isinstance(raw, dict):
                 data = raw
                 loaded_base = True
@@ -431,8 +531,12 @@ def read_config_document() -> ConfigDocument:
     # Skipped when no base file loaded -- nothing is stored to adopt or
     # report on.
     adoptable = []
+    # False while the Windows one-shot close is deferred: the document is then
+    # not cached, so the next load retries the close instead of hitting the cache.
+    close_settled = True
     if loaded_base:
         adoptable = auto_adoptable(data)
+        close_settled = windows_exec_adoption.close_when_nothing_stale(data)
         # Decided here, on the base as the previous build left it: once this
         # load writes, or the gateway's meta refresh runs, the stamp names
         # the running build and the proof is gone.
@@ -449,18 +553,28 @@ def read_config_document() -> ConfigDocument:
     # Deep-merge config.local.json overlay (user-owned, never touched by setup)
     local_data: dict = {}
     local_path = config_local_path()
-    if local_path.is_file():
+    # Same read as the base file; a name that is not a regular file is no overlay.
+    local_seen: list[bytes] = []
+    local_doc: bytes | None = None
+    try:
+        local_doc = loosening_provenance.reconciled_bytes(
+            "config.local.json",
+            local_path,
+            _recording_config_reader(local_seen, overlay=True),
+        )
+    except (OSError, UnicodeDecodeError) as e:
+        config_source_unreadable = True
+        overlay_unreadable = True
+        digestible = False
+        logger.warning("Failed to load config.local.json: %s", e)
+        _mark_file_degraded(local_path)
+    if local_doc is not None:
         try:
-            st_mode = local_path.stat().st_mode
-            if st_mode & 0o002:
-                logger.warning(
-                    "config.local.json is world-writable (%o); consider running: chmod 600 %s",
-                    st_mode & 0o777,
-                    local_path,
-                )
-            local_text = read_config_text(local_path)
-            read_parts[1] = local_text.encode("utf-8")
-            raw_local = json.loads(local_text)
+            if local_seen:
+                read_parts[1] = local_seen[0]
+            else:
+                digestible = False
+            raw_local = json.loads(local_doc)
             if isinstance(raw_local, dict):
                 local_data = raw_local
             else:
@@ -524,14 +638,20 @@ def read_config_document() -> ConfigDocument:
     # build_config agrees by construction.
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the three agent
+    # Same fail-closed-before-validation reason for the seven agent
     # switches whose safe direction is FALSE.
     # `agent.session_control` is the operator's single withdrawal of
     # cross-session control, `agent.member_dispatch` gates whether
-    # a crew member bypasses that withdrawal, and `agent.crew_panel`
-    # gates the member's own webview. Schema validation pops a
+    # a crew member bypasses that withdrawal, `agent.crew_panel`
+    # gates the member's own webview, `agent.kas_persist_mcp_sign_in`
+    # decides whether Crew stores remote MCP OAuth tokens,
+    # `agent.conductor_own_child_verbs` lets a conductor send to its own
+    # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
+    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
+    # decides whether a deny-rules refusal can be overridden on a card.
+    # Schema validation pops a
     # present-but-malformed value and the missing-field default is TRUE
-    # for all three, so a quoted `"false"` -- a routine operator quoting
+    # for all seven, so a quoted `"false"` -- a routine operator quoting
     # mistake -- would silently ride that default back to the
     # capability staying enabled. Coerce a present non-bool to False
     # HERE, so validation sees a valid bool and keeps it; a genuinely
@@ -547,7 +667,15 @@ def read_config_document() -> ConfigDocument:
     # find missing later.
     _agent_section = data.get("agent")
     if isinstance(_agent_section, dict):
-        for _fail_closed_key in ("session_control", "member_dispatch", "crew_panel"):
+        for _fail_closed_key in (
+            "session_control",
+            "member_dispatch",
+            "crew_panel",
+            "kas_persist_mcp_sign_in",
+            "conductor_own_child_verbs",
+            "kas_repair_kiro_cli_extract",
+            "deny_override",
+        ):
             if _fail_closed_key in _agent_section and not isinstance(
                 _agent_section[_fail_closed_key], bool
             ):
@@ -559,6 +687,30 @@ def read_config_document() -> ConfigDocument:
                     type(_agent_section[_fail_closed_key]).__name__,
                 )
                 _agent_section[_fail_closed_key] = False
+    # ``telemetry.enabled`` defaults to TRUE (local recording on), so the same
+    # fail-closed rule applies: a present ``enabled`` that is not a bool, or a
+    # ``telemetry`` that is not an object (an overlay's ``null`` replacing the base
+    # section), reads as false before validation could drop it and leave the on
+    # default. An absent key still takes the default.
+    _telemetry_section = data.get("telemetry")
+    if "telemetry" in data and not isinstance(_telemetry_section, dict):
+        logger.warning(
+            "telemetry is %s, not an object; reading telemetry.enabled as false "
+            "(local recording is OFF).",
+            type(_telemetry_section).__name__,
+        )
+        data["telemetry"] = {"enabled": False}
+    elif (
+        isinstance(_telemetry_section, dict)
+        and "enabled" in _telemetry_section
+        and not isinstance(_telemetry_section["enabled"], bool)
+    ):
+        logger.warning(
+            "telemetry.enabled is %s, not a boolean; reading it as false (local "
+            "recording is OFF). Write true or false without quotes to choose.",
+            type(_telemetry_section["enabled"]).__name__,
+        )
+        _telemetry_section["enabled"] = False
     # Keep a genuinely absent default backward-compatible with older
     # configs, but normalize a PRESENT malformed value before advisory
     # schema validation can delete it and turn corruption into the
@@ -569,12 +721,32 @@ def read_config_document() -> ConfigDocument:
             _dashboard_section["default_memory_mode"]
         )
     # Validate against JSON Schema (advisory — never fatal)
+    agents_named = "agents" in data
+    agents_before = data.get("agents")
+    names_before = set(agents_before) if isinstance(agents_before, dict) else None
     _validate_config_data(data)
+    # A roster key or member id that is not one path component is joined into file paths
+    # later, so its row is not part of the roster. Dropped here, before ``kept`` is
+    # taken, so the read reports it as a repair.
+    _drop_unsafe_agent_rows(data)
+    # A present ``agents`` that is not an object, or a name the build will not read as
+    # a crewmate (dropped, or left as a non-object), is a repair of this read. It is
+    # recorded per load, never in the sticky set: once the file is fixed the next read
+    # reports a clean roster, so the live appliers stop deferring.
+    agents_after = data.get("agents")
+    kept = (
+        {name for name, entry in agents_after.items() if isinstance(entry, dict)}
+        if isinstance(agents_after, dict)
+        else set()
+    )
+    agents_repaired = agents_named and (names_before is None or not names_before <= kept)
     # Clamp security-relevant resource-limit knobs to their API ceilings
     # BEFORE caching, so a hand-edited/prompt-injected config.json that
     # exceeds a ceiling cannot drive resource exhaustion (DoS). Runs only
     # on the disk-read path; a cache hit, served above, already holds clamped values.
     _clamp_security_bounds(data)
+    # The builders report a clamped value again for each disk read, as validation does.
+    _sections._REPORTED_CLAMPS.clear()
     # Cache under the PRE-read fingerprint and generation. A mid-read
     # write either changes the fingerprint or advances the generation;
     # both paths force the next load to re-read. The base shadow rides
@@ -593,7 +765,7 @@ def read_config_document() -> ConfigDocument:
     # defaults on every later load until a file happened to change. A file
     # whose bytes read fine but would not parse is a stable fact about
     # those bytes and still caches.
-    if digestible:
+    if digestible and close_settled:
         _store_validated_data(
             data,
             pre_read_fp,
@@ -601,6 +773,7 @@ def read_config_document() -> ConfigDocument:
                 _SIDECAR_BASE_SHADOW: base_shadow,
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
+                _SIDECAR_AGENTS_REPAIRED: agents_repaired,
             },
             expected_generation=read_generation,
             content_digest=content_digest,
@@ -619,6 +792,7 @@ def read_config_document() -> ConfigDocument:
         adoptable=adoptable,
         legacy_lazy_stamp=legacy_lazy_stamp,
         disk_read=True,
+        agents_repaired=agents_repaired,
     )
 
 
@@ -633,7 +807,8 @@ def _parse_app_settings(raw: Any) -> dict[str, AppSettingsConfig]:
 
     A section that is not an object, a non-string name, or an entry that is not an
     object reads as absent, which means every app inherits. A ``model`` that is not
-    a string reads as the empty INHERIT value. Names are kept as written: the
+    a string reads as the empty INHERIT value, and a ``mute_sessions`` that is not
+    the JSON ``true`` reads as unmuted. Names are kept as written: the
     resolver looks an app up by its exact manifest name, so an entry for an app
     that is not installed simply matches nothing.
     """
@@ -647,9 +822,35 @@ def _parse_app_settings(raw: Any) -> dict[str, AppSettingsConfig]:
     for name, entry in raw.items():
         if not isinstance(name, str) or not name or not isinstance(entry, dict):
             continue
-        model = _sections.SectionReader(AppSettingsConfig, entry).get("model")
-        apps[name] = AppSettingsConfig(model=model if isinstance(model, str) else "")
+        reader = _sections.SectionReader(AppSettingsConfig, entry)
+        model = reader.get("model")
+        apps[name] = AppSettingsConfig(
+            model=model if isinstance(model, str) else "",
+            mute_sessions=reader.get("mute_sessions") is True,
+        )
     return apps
+
+
+def _parse_template_settings(raw: Any) -> dict[str, TemplateSettingsConfig]:
+    """The ``templates`` table: one :class:`TemplateSettingsConfig` per template name.
+
+    Total: a table that is not an object, or an entry that is not one, reads as
+    absent, so every template keeps its own pin. A name no installed template
+    carries simply matches nothing.
+    """
+    if not isinstance(raw, dict):
+        logger.warning(
+            "Config 'templates' is not a JSON object (got %s); every template keeps its pin",
+            type(raw).__name__,
+        )
+        return {}
+    templates: dict[str, TemplateSettingsConfig] = {}
+    for name, entry in raw.items():
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            continue
+        model = _sections.SectionReader(TemplateSettingsConfig, entry).get("model")
+        templates[name] = TemplateSettingsConfig(model=model if isinstance(model, str) else "")
+    return templates
 
 
 def build_config(
@@ -693,13 +894,16 @@ def build_config(
         # could not read what they configured". Carry the observation
         # through so the caller can tell them apart.
         cfg = config_cls(_degraded_sections=frozenset(_OBSERVED_DEGRADED_SECTIONS))
+        cfg._read_degraded_sections = frozenset()
         # An absent key, so an edition's ``default_stt()`` applies here too.
         cfg.stt.provider = _sections.default_stt_provider()
         agent_defaults = _sections.SectionReader(AgentConfig, {})
         cfg.agent.acp_backend = _read_backend_choice(agent_defaults, {}, "acp_backend")
         cfg.agent.member_acp_backend = _read_backend_choice(
-            agent_defaults, {}, "member_acp_backend"
+            agent_defaults, {}, "member_acp_backend", inherit=cfg.agent.acp_backend
         )
+        mark_member_backend_inherited(cfg.agent, True)
+        setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
         if (
@@ -725,7 +929,7 @@ def build_config(
     # Collected during the parse that discards them — the only moment the
     # evidence exists, since the write-back rewrites config.json in
     # normalized form (see KiroCrewConfig.degraded_sections).
-    _degraded: set[str] = set()
+    _degraded: set[str] = {"agents"} if doc.agents_repaired else set()
     agent_data = _coerced_section(data, "agent", _degraded)
     session_data = _coerced_section(data, "session", _degraded)
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
@@ -751,8 +955,8 @@ def build_config(
     # dict iterates as its keys, a string as its characters). A list with
     # non-string/empty ENTRIES: the parse filter drops them, so an
     # all-invalid narrowing like [1, 2] parses to [] — indistinguishable
-    # from "no restriction configured", the exact silent widening this fix
-    # exists to stop. Both shapes record the degradation so the publish
+    # from "no restriction configured", a silent widening. Both shapes
+    # record the degradation so the publish
     # gate denies, and parse from what safely remains. Validation cannot
     # repair these values (publish.allowed_destinations is fail-closed
     # there — repairing an OPEN default silently widens), so the loader
@@ -806,12 +1010,7 @@ def build_config(
     mint_timeout_raw = instances.get("mint_timeout_secs")
     mcp_gateway_data = _coerced_section(data, "mcp_gateway", _degraded)
     mcp_data = _coerced_section(data, "mcp", _degraded)
-    heartbeat = _sections.SectionReader(
-        HeartbeatConfig, _coerced_section(data, "heartbeat", _degraded)
-    )
-    heartbeat_default_deliver = str(heartbeat.get("default_deliver")).strip().lower()
-    if heartbeat_default_deliver not in ("slack", "dashboard"):
-        heartbeat_default_deliver = heartbeat.default("default_deliver")
+    heartbeat_data = _coerced_section(data, "heartbeat", _degraded)
     # A stored document written before this key existed has no "monitoring"
     # object at all, and that is the case that must keep working: the miss
     # resolves to the dataclass default, which is the off position. So an
@@ -835,6 +1034,7 @@ def build_config(
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
+    browser_data = _coerced_section(data, "browser", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
@@ -897,6 +1097,13 @@ def build_config(
                         else crew.default("worker_model")
                     ),
                     worker_reasoning_effort=coerce_effort(crew.get("worker_reasoning_effort")),
+                    max_workers=crew.read(
+                        "max_workers", _safe_int, lo=BOT_MAX_WORKERS_MIN, hi=BOT_MAX_WORKERS_MAX
+                    ),
+                    # Kept as written, never coerced to a selectable value: the
+                    # selection gate refuses a pin this build cannot start, and a
+                    # coerced one would run the crewmate on another harness.
+                    acp_backend=crew.read("acp_backend", _safe_str).strip(),
                     approval_mode=_sections.coerce_member_approval_mode(crew.get("approval_mode")),
                     display_name=(
                         raw_display_name
@@ -912,8 +1119,18 @@ def build_config(
                     # must not become a truthy star, so only a real bool
                     # is honoured and anything else reads as un-starred.
                     starred=crew.read("starred", _safe_bool),
+                    # A junk or negative position collapses to 0 (not placed),
+                    # which only moves the row to the bottom of the dock.
+                    star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
                     # Strictly a bool, like ``starred``: a stray string reads as off.
                     dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
+                    # The owner's switch for conducting workers: a stray string
+                    # reads as off, the way every other per-Bot bool does.
+                    worker_conducts=crew.read("worker_conducts", _safe_bool),
+                    # Hand-editable, and a safety switch: only a real bool is
+                    # honoured; anything else reads as the default (off).
+                    dashboard_card_send=crew.read("dashboard_card_send", _safe_bool),
+                    show_sessions_in_list=crew.read("show_sessions_in_list", _safe_bool),
                     # Same guard family as model/triggers: config.json is
                     # hand-editable, so a junk value must collapse to 0
                     # (inherit the global window), never crash the load.
@@ -990,12 +1207,19 @@ def build_config(
                 description=store.get("description"),
                 embedding_provider=store.get("embedding_provider"),
                 owner_member=store.get("owner_member"),
+                former_owner=store.get("former_owner"),
                 memory_version=store.get("memory_version"),
+                provider_mode=(
+                    mode
+                    if (mode := entry.get("provider_mode")) in ("inherit", "builtin")
+                    else "inherit"
+                ),
             )
     if not memory_stores:
         memory_stores[DEFAULT_MEMORY_STORE] = MemoryStoreConfig()
 
     apps = _parse_app_settings(data.get("apps", {}))
+    templates = _parse_template_settings(data.get("templates", {}))
 
     # The top-level keys read against KiroCrewConfig's own fields, and the slack
     # keys that land on top-level fields under the same names. Against the base
@@ -1080,6 +1304,7 @@ def build_config(
         memory_stores=memory_stores,
         default_memory_store=default_memory_store_val,
         apps=apps,
+        templates=templates,
         stt=_build_stt_config(stt_data),
         # Every numeric knob is clamped to the same ceiling the MCP tool
         # schemas enforce, so a hand-edited config.json cannot ask for an
@@ -1117,12 +1342,14 @@ def build_config(
             for r in (data.get("registries") or [])
             if isinstance(r, dict) and r.get("repo")
         ],
+        market_registries=_market_registry_ids(data.get("market_registries")),
         mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data),
         mcp=_build_mcp_config(mcp_data),
         instances=_build_instances_config(connect_timeout_raw, instances_data, mint_timeout_raw),
-        heartbeat=HeartbeatConfig(default_deliver=heartbeat_default_deliver),
+        heartbeat=_build_heartbeat_config(heartbeat_data),
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
+        browser=BrowserConfig.from_raw(browser_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),
         session_environments=_sections.SessionEnvironmentsConfig.from_raw(
@@ -1140,8 +1367,8 @@ def build_config(
         slack_dm_activation=_validate_activation(
             slack_data.get("dm_activation", top.default("slack_dm_activation"))
         ),
-        observe_max_messages=max(1, slack_top.read("observe_max_messages", _safe_int)),
-        observe_ttl_hours=max(0.0, slack_top.read("observe_ttl_hours", _safe_float)),
+        observe_max_messages=slack_top.read("observe_max_messages", _safe_int, 1),
+        observe_ttl_hours=slack_top.read("observe_ttl_hours", _safe_float, 0.0),
         _extra_sections=extra_sections,
     )
 
@@ -1155,9 +1382,11 @@ def build_config(
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
         _resolution.warn_misspelled_section_keys(data, cfg)
+        _resolution.warn_retired_section_keys(data)
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 
 
@@ -1252,6 +1481,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)
                 pending.add(MIGRATE_STAR_DEFAULT_TEMPLATE)
 
+        # Shared Slack access that predates ``verify_with_slack`` keeps its Slack
+        # check (see MIGRATE_SHARED_ACCESS_VERIFY). Decided on the BASE document;
+        # skipped where the overlay names the key, which then wins. In memory at
+        # once: the move only keeps the stricter check this load already ran with.
+        if _migration.shared_access_verify_due(
+            data, overlay=local_data
+        ) is not None and _migration.base_shared_access_verify_due(path):
+            cfg.slack.shared_access.verify_with_slack = True
+            pending.add(_migration.MIGRATE_SHARED_ACCESS_VERIFY)
+
         # One-shot launch migration for ``connections_ui`` (see the marker
         # constant's docstring). Decided on the BASE document, not the
         # merged view: the overlay is user-owned prose we never rewrite,
@@ -1274,8 +1513,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         #
         # In memory still matters as much as the file, which is why it happens at
         # all: the gateway reads these budgets once at startup, so a disk-only
-        # fix would leave the very run that performed it still on the old value,
-        # and "upgraded, restarted, nothing changed" is the complaint.
+        # write would leave the run that performed it on the old value until
+        # the next restart.
         adopt_keys = {e.dotted_key for e in adoptable}
         if adopt_keys:
             pending.add(MIGRATE_SUPERSEDED_DEFAULTS)
@@ -1319,6 +1558,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                         key,
                         entry.old_default,
                     )
+                    if entry.note:
+                        logger.warning("config: %s: %s", key, entry.note)
                 if entry is not None and not _overlay_supplies(local_data, key):
                     _adopt_in_memory(cfg, key, entry.old_default)
             if _migration.LAZY_LOAD_KEY in confirmed_adoptions:
@@ -1377,6 +1618,9 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                 )
                 + "\n",
             )
+    except PendingEditBlocksSave as e:
+        # Refused again on every load while the file is pending: once per version.
+        loosening_provenance.log_writeback_refused_once(e.leaf, str(e))
     except Exception as e:
         # Migration write-back is best-effort; never block startup.
         logger.warning("Config write-back failed: %s", e)

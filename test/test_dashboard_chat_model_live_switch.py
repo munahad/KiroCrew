@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,20 +10,63 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.testing.wait import until_parked
+
+
+class TestCrewmatePicksOnItsHarness:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "route,field,pick",
+        [
+            ("model", "model", "gpt-5.6-sol"),
+            ("reasoning-effort", "reasoning_effort", "max"),
+        ],
+    )
+    async def test_same_harness_still_applies_live(self, tmp_path, monkeypatch, route, field, pick):
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+        from kiro_crew.dashboard import chat_handlers
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot(
+            "member-atlas-0123456789ab", mode="member", model="claude-opus-4.8"
+        )
+        provider = TestSlotModelLiveSwitch._provider(supports_effort=True)
+        provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        provider.accepts_effort_level.return_value = True
+        state.sessions.get_provider = MagicMock(return_value=provider)
+        state.sessions.reset = AsyncMock()
+        cfg = KiroCrewConfig.load()
+        cfg.agents["atlas"] = KiroCrewAgentConfig(
+            member_id="atlas-0123456789ab", kiro_agent="atlas", acp_backend="kas"
+        )
+        monkeypatch.setattr(chat_handlers.KiroCrewConfig, "load", lambda: cfg)
+        app = TestSlotModelLiveSwitch._app(state)
+        app.router.add_post(
+            "/api/chat/slots/{slot}/reasoning-effort", chat_handlers.api_chat_slot_reasoning_effort
+        )
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            resp = await client.post(f"/api/chat/slots/{slot.key}/{route}", json={field: pick})
+            data = await resp.json()
+
+        assert resp.status == 200, data
+        assert getattr(slot, field) == pick
+        if field == "model":
+            provider.client.set_model.assert_awaited_once_with(pick)
+        else:
+            provider.change_effort.assert_awaited_once_with(pick)
+        state.sessions.reset.assert_not_awaited()
 
 
 class TestSlotModelLiveSwitch:
     """POST /api/chat/slots/{slot}/model — prefer an in-place session/set_model
     over tearing the session down.
 
-    A reset costs a full process-tree teardown now plus a cold start and
-    transcript replay on the next message. kiro-cli's ``session/set_model``
-    switches a live session instead (verified against 2.15.1: acked
-    synchronously, conversation carried across the switch, sticky over later
-    turns), so the reset is only a fallback.
+    A reset costs a teardown plus a cold start and replay; kiro-cli's
+    ``session/set_model`` keeps the conversation, so the reset is only a fallback.
     """
 
     @staticmethod
@@ -268,6 +312,115 @@ class TestSlotModelLiveSwitch:
         state.sessions.reset.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "listed,current,live",
+        [
+            # session/new's select: auto plus the account's models.
+            (("auto", "claude-opus-5.5", "claude-haiku-5.5"), "claude-opus-5.5", True),
+            # A reopened chat's session/load select names only its current model.
+            (("claude-haiku-5.5",), "claude-haiku-5.5", True),
+            # No select yet: not judged.
+            ((), "", True),
+            # A region that serves no auto keeps the reset.
+            (("claude-opus-5.5", "claude-haiku-5.5"), "claude-opus-5.5", False),
+        ],
+    )
+    async def test_auto_on_kas_goes_live_unless_its_select_leaves_it_out(
+        self, tmp_path, listed, current, live
+    ):
+        # KAS advertises no model list, and the reset fallback reloads the
+        # session on the model it already runs.
+        state = _make_state(tmp_path)
+        state.sessions.reset = AsyncMock()
+        provider = self._provider(models=())
+        provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        provider.is_kas_backend = True
+        provider.client.acp_config_options = (
+            [
+                {
+                    "id": "model",
+                    "type": "select",
+                    "currentValue": current,
+                    "options": [{"value": m, "name": m} for m in listed],
+                }
+            ]
+            if listed
+            else []
+        )
+        state.sessions.get_provider = MagicMock(return_value=provider)
+        state.get_or_create_slot("a", model=current or "claude-opus-5.5")
+        state.push_slots_update = MagicMock()
+
+        async with TestClient(TestServer(self._app(state))) as client:
+            # The literal the dashboard's picker sends for Auto.
+            resp = await client.post("/api/chat/slots/a/model", json={"model": "auto"})
+
+        assert resp.status == 200
+        assert state._slots["a"].model == "auto"
+        if live:
+            provider.client.set_model.assert_awaited_once_with("auto")
+            state.sessions.reset.assert_not_awaited()
+        else:
+            provider.client.set_model.assert_not_awaited()
+            state.sessions.reset.assert_awaited_once()
+
+    @staticmethod
+    def _kas_provider(running: str):
+        """A live KAS session on *running*, whose full select lists ``auto``."""
+        provider = TestSlotModelLiveSwitch._provider(models=())
+        provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        provider.is_kas_backend = True
+        provider.client.served_model = running
+        provider.client.acp_config_options = [
+            {
+                "id": "model",
+                "type": "select",
+                "currentValue": running,
+                "options": [{"value": m, "name": m} for m in ("auto", running)],
+            }
+        ]
+        return provider
+
+    @pytest.mark.asyncio
+    async def test_an_inherited_pick_on_kas_keeps_the_reset(self, tmp_path):
+        # ``""`` is Inherited (what a crewmate's profile posts), not Auto: the
+        # reset's cold start runs the inherited model, as it did before KAS
+        # sent Auto live.
+        state = _make_state(tmp_path)
+        state.sessions.reset = AsyncMock()
+        provider = self._kas_provider("claude-sonnet-4.5")
+        state.sessions.get_provider = MagicMock(return_value=provider)
+        state.get_or_create_slot("a", model="claude-sonnet-4.5")
+        state.push_slots_update = MagicMock()
+
+        async with TestClient(TestServer(self._app(state))) as client:
+            resp = await client.post("/api/chat/slots/a/model", json={"model": ""})
+
+        assert resp.status == 200
+        assert state._slots["a"].model == ""
+        provider.client.set_model.assert_not_awaited()
+        state.sessions.reset.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_auto_pick_on_kas_moves_a_session_on_a_concrete_model(self, tmp_path):
+        # A reopened KAS chat holds ``auto`` while its session runs the model it
+        # ran before; picking Auto again must reach the engine.
+        state = _make_state(tmp_path)
+        state.sessions.reset = AsyncMock()
+        provider = self._kas_provider("claude-opus-5.5")
+        state.sessions.get_provider = MagicMock(return_value=provider)
+        state.get_or_create_slot("a", model="auto")
+        state.push_slots_update = MagicMock()
+
+        async with TestClient(TestServer(self._app(state))) as client:
+            resp = await client.post("/api/chat/slots/a/model", json={"model": "auto"})
+
+        assert resp.status == 200
+        assert state._slots["a"].model == "auto"
+        provider.client.set_model.assert_awaited_once_with("auto")
+        state.sessions.reset.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_claude_backend_default_falls_back_to_reset(self, tmp_path):
         # The claude backend has no "let the server choose" id.
         state = _make_state(tmp_path)
@@ -440,12 +593,8 @@ class TestSlotModelLiveSwitch:
     async def test_unavailable_model_is_4xx_and_keeps_the_session(self, tmp_path):
         """An entitlement refusal must NOT take the reset fallback.
 
-        The generic ``except Exception`` here treats
-        every set_model failure as "the call didn't land" and recovers with a
-        reset. For a model the account cannot use that recovery is wrong twice
-        over — it destroys the live conversation AND cold-starts on a different
-        model, while the handler still answers ok:True. The slot must also keep
-        its previous model, or the picker asserts a model that was refused.
+        A reset would destroy the conversation and cold-start on another model while
+        answering ok:True. The slot keeps its previous model so the picker stays truthful.
         """
         from kiro_crew.acp.client import AcpModelUnavailable
 
@@ -472,6 +621,38 @@ class TestSlotModelLiveSwitch:
         # The conversation survives — no reset fallback.
         state.sessions.reset.assert_not_awaited()
         # And the slot still reports the model that is actually running.
+        assert state._slots["a"].model == "gpt-5.6-sol"
+
+    @pytest.mark.asyncio
+    async def test_a_relaunch_refusal_is_4xx_and_keeps_the_model(self, tmp_path, caplog):
+        """A relaunching harness (Strands) put the prior model back on the same chat.
+        A reset would cold-start on the refused model and fail the same way."""
+        state = _make_state(tmp_path)
+        state.sessions.reset = AsyncMock()
+        provider = self._provider()
+        provider.switches_by_relaunch = True
+        provider.client.set_model = AsyncMock(
+            side_effect=RuntimeError("cannot run that model: /home/u/private internal.example.net")
+        )
+        state.sessions.get_provider = MagicMock(return_value=provider)
+        state.get_or_create_slot("a", model="gpt-5.6-sol")
+        state.push_slots_update = MagicMock()
+
+        with caplog.at_level(logging.WARNING):
+            async with TestClient(TestServer(self._app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/a/model", json={"model": "claude-opus-4.8"}
+                )
+                body = await resp.json()
+
+        assert resp.status == 400
+        # A fixed sentence: the exception text stays out of the body, the log keeps it.
+        assert body == {
+            "error": "The agent did not accept the model change.",
+            "code": "model_switch_refused",
+        }
+        assert "/home/u/private" in caplog.text
+        state.sessions.reset.assert_not_awaited()
         assert state._slots["a"].model == "gpt-5.6-sol"
 
     @pytest.mark.asyncio
@@ -541,15 +722,13 @@ class TestSlotModelLiveSwitch:
             slow = asyncio.create_task(
                 client.post("/api/chat/slots/a/model", json={"model": "claude-opus-4.8"})
             )
-            # flake-ok: the pick parks on the slot's lock and sets no signal to await
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the pick parks on the slot's lock and sets no signal to await
-            await asyncio.sleep(0.05)  # slow pick holds the lock, parked at its await
+            # slow pick holds the lock, parked at its await
+            await until_parked(release_slow)
             fast = asyncio.create_task(
                 client.post("/api/chat/slots/a/model", json={"model": "deepseek-3.2"})
             )
-            # flake-ok: the pick parks on the slot's lock and sets no signal to await
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the pick parks on the slot's lock and sets no signal to await
-            await asyncio.sleep(0.05)  # fast pick queued on the lock
+            # fast pick queued on the lock
+            await until_parked(slot._lock)
             release_slow.set()
             slow_resp = await slow
             fast_resp = await fast
@@ -601,15 +780,11 @@ class TestSlotModelLiveSwitch:
             first = asyncio.create_task(
                 client.post("/api/chat/slots/a/model", json={"model": "claude-opus-4.8"})
             )
-            # flake-ok: the pick parks on the slot's lock and sets no signal to await
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the pick parks on the slot's lock and sets no signal to await
-            await asyncio.sleep(0.05)
+            await until_parked(release_first)
             second = asyncio.create_task(
                 client.post("/api/chat/slots/a/model", json={"model": "deepseek-3.2"})
             )
-            # flake-ok: the pick parks on the slot's lock and sets no signal to await
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the pick parks on the slot's lock and sets no signal to await
-            await asyncio.sleep(0.05)
+            await until_parked(slot._lock)
             # First refusal completes while the second pick is still pending.
             release_first.set()
             first_resp = await first
@@ -693,10 +868,8 @@ class TestSlotModelSwitchContextBroadcast:
     """POST /api/chat/slots/{slot}/model — one ``context_usage`` event per
     switch so the meter updates immediately.
 
-    Regression: nothing broadcast on a model switch, so the frontend's stored
-    ``slotContextTokens`` kept the OLD model's {used, window} until the next
-    turn. The event carries ``reset: true`` so the reducer may replace or
-    delete the stored entry (per-turn events never delete).
+    Without it ``slotContextTokens`` keeps the old model's {used, window} until the next
+    turn. ``reset: true`` lets the reducer replace or delete the entry.
     """
 
     _app = staticmethod(TestSlotModelLiveSwitch._app)
@@ -825,10 +998,7 @@ class TestDeferredModelSwitchAtTheBoundary:
     """``apply_deferred_model_switch``: what the turn boundary does with a pick
     the picker took mid-turn.
 
-    Called at the end of the turn the pick arrived in and at the next turn's
-    admission. It moves the session exactly as an idle pick would -- the
-    harness's live switch first, the deferred reset when that is not available --
-    so each backend takes the path it already takes for the picker, and it
+    It moves the session as an idle pick would (live switch, else deferred reset) and
     leaves the pick deferred while the session is still busy.
     """
 
@@ -871,6 +1041,24 @@ class TestDeferredModelSwitchAtTheBoundary:
         assert slot._pending_reset_history_key is None
         # The chip's served-model refresh reaches the dashboard.
         assert state.push_slots_update.called
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_inherited_pick_on_kas_arms_the_reset(self, tmp_path):
+        # The boundary lands ``""`` (Inherited) as the idle pick does: by the
+        # reset, never as an Auto pick sent live.
+        from kiro_crew.dashboard import session_control as sc
+
+        state = _make_state(tmp_path)
+        state.push_slots_update = MagicMock()
+        provider = TestSlotModelLiveSwitch._kas_provider("claude-sonnet-4.5")
+        slot = self._slot_with_deferred_pick(state, provider, model="")
+
+        armed = await sc.apply_deferred_model_switch(state, slot)
+
+        assert armed is True
+        provider.client.set_model.assert_not_awaited()
+        assert slot._deferred_model_switch_key == ""
+        assert slot._pending_reset_history_key
 
     @pytest.mark.asyncio
     async def test_a_rebind_during_the_rpc_keeps_the_pick_deferred(self, tmp_path):
@@ -1070,3 +1258,46 @@ class TestDeferredModelSwitchAtTheBoundary:
 
         assert await sc.apply_deferred_model_switch(state, slot) is True
         assert slot._pending_reset_history_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [False, True])
+async def test_stored_harness_secret_never_reaches_model_response_or_log(
+    tmp_path, monkeypatch, caplog, live
+):
+    from kiro_crew import model_registry
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+    from kiro_crew.dashboard import chat_handlers
+
+    secret = "sk-test-not-a-real-secret-0000"
+    cfg = KiroCrewConfig()
+    cfg.agents["atlas"] = KiroCrewAgentConfig(
+        member_id="atlas-0123456789ab", kiro_agent="atlas", acp_backend=secret
+    )
+    monkeypatch.setattr(chat_handlers.KiroCrewConfig, "load", lambda: cfg)
+    monkeypatch.setattr(model_registry, "is_canonical_key", lambda model: True)
+    monkeypatch.setattr(model_registry, "get_entry", lambda model: {})
+    monkeypatch.setattr(model_registry, "acp_id_correction", lambda model: None)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("member-atlas-0123456789ab", mode="member", model="auto")
+    provider = TestSlotModelLiveSwitch._provider() if live else None
+    state.sessions.get_provider = MagicMock(return_value=provider)
+    state.sessions.reset = AsyncMock()
+    async with TestClient(
+        TestServer(TestSlotModelLiveSwitch._app(state), host="127.0.0.1")
+    ) as client:
+        response = await client.post(
+            f"/api/chat/slots/{slot.key}/model",
+            json={"model": "test-display-only"},
+        )
+        assert response.status == 400
+        text = await response.text()
+        data = await response.json()
+    assert secret not in text + caplog.text
+    assert "unknown" in data["error"]
+    assert "model rejected" in caplog.text
+    assert cfg.agents["atlas"].acp_backend == secret
+    assert slot.model == "auto"
+    state.sessions.reset.assert_not_awaited()
+    if provider is not None:
+        provider.client.set_model.assert_not_awaited()

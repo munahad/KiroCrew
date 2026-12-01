@@ -8,7 +8,7 @@ methods.
 
 The functions are bound on ``VectorMemoryStore`` as the class attributes of the same name
 and take the store as ``self``. Store fields read: ``embed_fn``, ``_memory_version``,
-``_embedding_dim`` and ``_space_generation``;
+``_embedding_dim``, ``_space_generation`` and ``_confidence_threshold``;
 ``_promotion_refused`` is read and updated.
 """
 
@@ -27,6 +27,8 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.vector_memory import VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -126,6 +128,52 @@ def _decode_payload_vector(raw: object, dim: int) -> list[float] | None:
     return values
 
 
+# The confidence an imported semantic row with no ``confidence`` field is stored at.
+IMPORT_CONFIDENCE_DEFAULT = 0.85
+
+
+def _import_confidence(raw: object, replacement: float, *, writer: str = "memory import") -> float:
+    """The ``0..1`` confidence an imported semantic row with *raw* is written at.
+
+    *writer* names the write path in the warning line; member consolidation shares
+    this bound for the confidence its model writes.
+
+    An import file is the user's own data, so a bad confidence never skips its row:
+    a number is clamped to ``0..1`` (an int is compared before it is converted, so one
+    too large for a float clamps instead of raising), a string ``float()`` reads is
+    read as before, and ``True``/``False`` keep 1.0/0.0. NaN, ``null`` and every other
+    non-number take *replacement*, which the caller keeps at or above the store's
+    confidence threshold: NaN passed that threshold before, so it still must. A
+    replaced value logs a warning that never echoes it: a file can carry a 400-digit
+    integer.
+    """
+    if isinstance(raw, bool):
+        return float(raw)
+    value: object = raw
+    if isinstance(raw, str):
+        try:
+            value = float(raw)
+        except ValueError:
+            value = None
+    if not isinstance(value, (int, float)) or (isinstance(value, float) and math.isnan(value)):
+        logger.warning("%s: confidence is not a number; using %s", writer, replacement)
+        return replacement
+    clamped = max(0, min(1, value))
+    if clamped != value:
+        logger.warning("%s: confidence outside 0..1; using %s", writer, float(clamped))
+    return float(clamped)
+
+
+def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
+    """Count legacy *path*, which is not UTF-8 text, as one skipped item and name it."""
+    counts["skipped"] += 1
+    logger.warning(
+        "Legacy memory file %s is not UTF-8 text and was not migrated; "
+        "re-save it as UTF-8 and run `kirocrew memory migrate`",
+        path,
+    )
+
+
 def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     """Migrate Global V1 Markdown and JSONL learning into its vector store."""
 
@@ -189,7 +237,13 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Preferences ──
     prefs_path = base / "preferences.md"
     if files.exists(prefs_path):
-        for text in _migration.preference_bullets(files, prefs_path):
+        # Read whole before any write: a file that does not decode costs only itself.
+        try:
+            bullets = list(_migration.preference_bullets(files, prefs_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(prefs_path, counts)
+            bullets = []
+        for text in bullets:
             # Try smart key-value extraction
             parsed = self._parse_preference(text)
             if parsed:
@@ -212,7 +266,12 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Projects ──
     proj_path = base / "projects.md"
     if files.exists(proj_path):
-        for kind, text, project in _migration.project_entries(files, proj_path):
+        try:
+            entries = list(_migration.project_entries(files, proj_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(proj_path, counts)
+            entries = []
+        for kind, text, project in entries:
             if kind == "project":
                 if self.set_semantic("project.name", text, 0.85, "migration") is None:
                     counts["semantic"] += 1
@@ -270,6 +329,7 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
     embedder, waits for the gateway's sweep.
     """
     counts = {"semantic": 0, "episodic": 0, "skipped": 0}
+    replacement = max(IMPORT_CONFIDENCE_DEFAULT, min(1.0, float(self._confidence_threshold)))
     token = self._embedding_token()
     generation = self._space_generation
     carry = _payload_space_carryable(
@@ -282,7 +342,11 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
                 if isinstance(entry.get("value_json"), str)
                 else entry.get("value")
             )
-            conf = float(entry.get("confidence", 0.85))
+            conf = (
+                _import_confidence(entry["confidence"], replacement)
+                if "confidence" in entry
+                else IMPORT_CONFIDENCE_DEFAULT
+            )
             src = entry.get("source", "import")
             values = (
                 _decode_payload_vector(entry.get("embedding"), self._embedding_dim)

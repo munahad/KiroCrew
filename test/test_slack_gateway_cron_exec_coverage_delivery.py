@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from image_destination_helpers import md_image_dest
 from slack_gateway_cron_exec_coverage_helpers import (
     _cron_cb,
     _cron_message_cb,
@@ -24,6 +25,7 @@ from slack_gateway_cron_exec_coverage_helpers import (
     _message_arm_sessions,
     _mock_dashboard_state,
 )
+from slack_wire_helpers import slack_wire
 
 from kiro_crew.slack import gateway as gw
 
@@ -299,7 +301,7 @@ class TestCronChannelDelivery:
 
         transport.send_message.assert_awaited_once()
         sent = transport.send_message.await_args.args[1]
-        assert "⏰ Cron: channel probe" in sent and "all clear" in sent
+        assert "Cron: channel probe" in sent and "all clear" in sent
         orch.slack.post_blocks.assert_not_awaited()
         orch.slack.post_message.assert_not_awaited()
 
@@ -361,6 +363,36 @@ class TestCronChannelDelivery:
         orch.slack.post_blocks.assert_awaited_once()
         # The Slack branch owns the same anchor write, through the same helper.
         assert job.last_posted_hash == gw._result_hash("slack bound")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("created_by", "dm_user"),
+        [
+            pytest.param("U_ALICE", "U_ALICE", id="person_who_scheduled_it"),
+            pytest.param("app:standup-digest", "U_OWNER", id="app_owned_job"),
+            pytest.param("import:sched-7", "U_OWNER", id="imported_job"),
+            pytest.param("", "U_OWNER", id="no_creator"),
+        ],
+    )
+    async def test_the_result_dm_opens_to_a_person_never_an_owner_tag(
+        self, created_by: str, dm_user: str
+    ):
+        """An app's or an import's ``created_by`` is a tag, not a Slack user id.
+
+        Opening a DM to ``app:standup-digest`` fails with ``user_not_found`` on every run,
+        so the result reached nobody. The owner gets it instead.
+        """
+        transport = _channel_transport()
+        orch = self._orch(transport)
+        job = _job(id="jc5", name="app probe", session_key="", created_by=created_by)
+
+        with patch.object(gw, "_resolve_channel_target", self._target):
+            async with _cron_message_cb(orch, result_text="digest") as callback:
+                assert await callback(job) == "digest"
+
+        orch.slack.open_dm.assert_awaited_once_with(dm_user)
+        orch.slack.post_blocks.assert_awaited_once()
+        assert job.last_posted_hash == gw._result_hash("digest")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -500,6 +532,30 @@ class TestCronFailureChannelDelivery:
         assert channel == "D1"
         assert "*Cron: cmd probe*" in text
 
+    @pytest.mark.asyncio
+    async def test_an_app_owned_cron_failure_alert_reaches_the_owner(self):
+        """The failure alert resolves its DM the way the result does: an
+        ``app:<name>`` creator is a tag, so the owner is alerted instead of the
+        alert dying on ``user_not_found``."""
+        transport = _channel_transport()
+        orch = self._orch(transport)
+        job = _job(
+            id="jf6",
+            name="app probe",
+            command="false",
+            session_key="",
+            created_by="app:standup-digest",
+        )
+
+        with patch.object(gw, "_resolve_channel_target", self._target):
+            async with _cron_cb(orch, command_result={"status": "error", "output": ""}) as cb:
+                assert await cb(job) is None
+
+        orch.slack.open_dm.assert_awaited_once_with("U_OWNER")
+        channel, text = orch.slack.post_message.await_args.args
+        assert channel == "D1"
+        assert "*Cron: app probe*" in text
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Task-runner approval notices: channel first, owner DM as the fallback
@@ -562,22 +618,25 @@ class TestTaskNotifyChannelRouting:
         assert (channel, text) == ("D1", "*Task 3 denied*\npolicy says no")
 
     @pytest.mark.asyncio
-    async def test_no_session_key_never_touches_the_channel_ladder(self):
+    async def test_no_session_key_never_touches_the_channel_ladder(self, monkeypatch):
         """A dashboard/CLI start has no originating conversation to route to."""
         orch = _make_orchestrator()
         orch.dashboard_state = None
-        orch.slack = self._slack_double()
         orch._owner_id = "U_OWNER"
         deliver = AsyncMock(return_value=True)
         notify = self._notify(orch)
 
-        with patch.object(orch, "_deliver_channel_reply", deliver):
-            await notify("Task 3 requires approval", "run the deploy?", "t-3")
+        async with slack_wire(monkeypatch) as wire:
+            wire.respond("conversations.open", {"channel": {"id": "D1"}})
+            orch.slack = wire.client
+            with patch.object(orch, "_deliver_channel_reply", deliver):
+                await notify("Task 3 requires approval", "run the deploy?", "t-3")
 
         deliver.assert_not_awaited()
-        orch.slack.post_message.assert_awaited_once_with(
-            "D1", "*Task 3 requires approval*\nrun the deploy?"
-        )
+        assert [c.get("users") for c in wire.sent("conversations.open")] == ["U_OWNER"]
+        assert [(p.get("channel"), p.get("text")) for p in wire.posts()] == [
+            ("D1", "*Task 3 requires approval*\nrun the deploy?")
+        ]
 
     @pytest.mark.asyncio
     async def test_ordinary_progress_title_notifies_neither(self):
@@ -638,7 +697,7 @@ class TestCronDeliversEmbeddedImages:
             b"\x00\x00\x00\x00IEND\xaeB`\x82"
         )
         orch = self._orch_with_cwd(str(tmp_path))
-        reply = f"Máy in RUNNING bình thường.\n\n![Máy in A1]({img})"
+        reply = f"Máy in RUNNING bình thường.\n\n![Máy in A1]({md_image_dest(img)})"
         # session_key="" → skip the channel leg, take the Slack branch directly.
         job = _job(
             id="jimg1",
@@ -659,7 +718,9 @@ class TestCronDeliversEmbeddedImages:
         assert up_args[1] == "1789607951.617559", "image not uploaded into the job's thread"
         # The literal local path Markdown was stripped from the posted text.
         posted = orch.slack.post_blocks.await_args.args[2]
-        assert str(img) not in posted, "raw local image path leaked into the posted text"
+        assert (
+            md_image_dest(img, angle_wrapped=True) not in posted
+        ), "raw local image path leaked into the posted text"
 
     @pytest.mark.asyncio
     async def test_reply_without_images_uploads_nothing(self, tmp_path):
@@ -673,6 +734,8 @@ class TestCronDeliversEmbeddedImages:
         orch.slack.upload_file.assert_not_awaited()
         orch.slack.post_blocks.assert_awaited_once()
         assert "Máy in bình thường, không ảnh." in orch.slack.post_blocks.await_args.args[2]
+        # A confirmed post advances the duplicate-suppression anchor.
+        assert job.last_posted_hash != ""
 
     @pytest.mark.asyncio
     async def test_posts_into_job_thread_ts(self, tmp_path):
@@ -693,6 +756,7 @@ class TestCronDeliversEmbeddedImages:
 
         # post_blocks(channel, blocks, fallback, thread_ts) — 4th arg is the thread.
         assert orch.slack.post_blocks.await_args.args[3] == "1789607951.617559"
+        assert job.last_posted_hash != ""
 
     @staticmethod
     def _png_bytes() -> bytes:
@@ -711,7 +775,7 @@ class TestCronDeliversEmbeddedImages:
         img = tmp_path / "mon.png"
         img.write_bytes(self._png_bytes())
         orch = self._orch_with_cwd(str(tmp_path))
-        reply = f"RUNNING\n\n![chart]({img})"
+        reply = f"RUNNING\n\n![chart]({md_image_dest(img)})"
         job = _job(id="jimg6", name="Chup may in", session_key="", created_by="U_OWNER")
 
         with patch.object(gw, "_resolve_channel_target", MagicMock(return_value=None)):
@@ -722,7 +786,9 @@ class TestCronDeliversEmbeddedImages:
         assert returned == reply, "the return value must not be rewritten with Slack-only text"
         # The Slack body had the local path stripped (image uploaded natively).
         posted = orch.slack.post_blocks.await_args.args[2]
-        assert str(img) not in posted, "the Slack body should strip the local path"
+        assert (
+            md_image_dest(img, angle_wrapped=True) not in posted
+        ), "the Slack body should strip the local path"
         orch.slack.upload_file.assert_awaited()
 
     @pytest.mark.asyncio
@@ -738,7 +804,7 @@ class TestCronDeliversEmbeddedImages:
         orch = self._orch_with_cwd(str(tmp_path))
         # Slack refuses the upload.
         orch.slack.upload_file = AsyncMock(side_effect=RuntimeError("slack said no"))
-        reply = f"RUNNING\n\n![chart]({img})"
+        reply = f"RUNNING\n\n![chart]({md_image_dest(img)})"
         job = _job(
             id="jimg4",
             name="Chup may in",
@@ -767,7 +833,7 @@ class TestCronDeliversEmbeddedImages:
         inside.write_bytes(self._png_bytes())
         outside = Path("/outside/secret.png")  # outside client.cwd → rejected
         orch = self._orch_with_cwd(str(tmp_path))
-        reply = f"RUNNING\n\n![a]({inside})\n\n![b]({outside})"
+        reply = f"RUNNING\n\n![a]({md_image_dest(inside)})\n\n![b]({outside})"
         job = _job(id="jimg5", name="Chup may in", session_key="", created_by="U_OWNER")
 
         sel_double = MagicMock()

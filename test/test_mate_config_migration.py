@@ -96,6 +96,14 @@ def _cfg(**agents: KiroCrewAgentConfig) -> KiroCrewConfig:
     return cfg
 
 
+def saved_notice(name: str) -> str:
+    """The one upgrade notice crewmate *name* is owed, as its thread will read it."""
+    from kiro_crew.mate_upgrade_notice import claim_notice_prompt
+    from kiro_crew.members import member_slug
+
+    return claim_notice_prompt(member_slug(name), name)
+
+
 def _file(mates: Path, name: str) -> dict:
     return json.loads((mates / f"{name}.json").read_text(encoding="utf-8"))
 
@@ -134,6 +142,60 @@ def test_a_shared_template_crewmate_carries_its_kit_and_nothing_the_base_has(lay
     # Compare-and-set on what the pass planned from, so a switch made meanwhile wins.
     assert saved["zxc"]["expected_values"] == {"kiro_agent": "builder"}
     assert (user / "builder.json").is_file()  # kept, so the binding can point back
+
+
+def test_a_server_the_old_agent_mounted_through_a_star_stays_mounted(layout, persisted):
+    """``tools: ["*"]`` already mounted the agent's own server: its ``@server`` is no gain."""
+    user, mates = layout
+    _write(user, "builder", {"name": "builder", "tools": ["*"], "mcpServers": {"jira": JIRA}})
+    cfg = _cfg(zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent="builder"))
+    persisted(cfg)
+
+    assert migrate_existing_crewmates(cfg).migrated == ["zxc"]
+
+    assert "@jira" in _file(mates, "zxc")["tools"]
+    adds = mate_worker.worker_additions(BASE, _file(mates, "zxc"))
+    assert "@jira" in mate_worker.merge_worker_spec(BASE, adds)["tools"]
+
+
+def test_a_narrower_selector_than_the_old_agent_s_own_is_no_gain(layout, monkeypatch):
+    """Old ``@jira`` covers a file's ``@jira/search``: the plan keeps it and withholds nothing."""
+    from kiro_crew import mate_config_migration as migration
+
+    old = _template("builder", tools=["@jira"], mcpServers={"jira": JIRA})
+    real = migration.migration_file
+
+    def narrower(name, base, source):
+        planned = real(name, base, source)
+        planned["tools"] = [r for r in planned["tools"] if r != "@jira"] + ["@jira/search"]
+        return planned
+
+    monkeypatch.setattr(migration, "migration_file", narrower)
+    planned, diff, withheld = migration.plan_move("zxc", BASE, old)
+
+    assert withheld == set() and diff.gained == set()
+    assert planned["tools"] == ["@jira/search"]
+
+
+def test_a_prompt_that_does_not_resolve_keeps_a_server_its_star_mounted(layout, persisted):
+    """The default-template move keeps ``@jira`` when the old agent's ``*`` mounted jira."""
+    user, mates = layout
+    _write(user, "kirocrew", _template("kirocrew", tools=["@jira"], mcpServers={"jira": JIRA}))
+    _write(
+        user,
+        "starry",
+        _template(
+            "starry", prompt="file://missing-prompt.md", tools=["*"], mcpServers={"jira": JIRA}
+        ),
+    )
+    cfg = _cfg(rfv=KiroCrewAgentConfig(member_id="rfv", kiro_agent="starry"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.moved_from_default == ["rfv"]
+    written = _file(mates, "rfv")
+    assert "jira" in written["mcpServers"] and "@jira" in written["tools"]
 
 
 def test_a_template_switched_during_the_pass_is_not_overwritten(layout, persisted, monkeypatch):
@@ -193,6 +255,21 @@ def test_a_default_template_crewmate_gets_a_file_that_adds_nothing(layout, persi
     assert written == {"name": "rty", "mcpServers": {}, "tools": [], "allowedTools": []}
     additions = mate_worker.worker_additions(BASE, _read_back("rty"))
     assert not mate_worker.has_additions(additions)
+
+
+def test_a_crewmate_with_no_agent_moves_as_a_default_template_crewmate(layout, persisted):
+    """An empty ``kiro_agent`` chats on the default template, so it moves the same way
+    (owner decision in docs/decisions, case N5); the repoint compares against the stored ``""``."""
+    user, mates = layout
+    _write(user, "kirocrew", _template("kirocrew"))
+    cfg = _cfg(rty=KiroCrewAgentConfig(member_id="rty", kiro_agent=""))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == ["rty"]
+    assert _file(mates, "rty") == {"name": "rty", "mcpServers": {}, "tools": [], "allowedTools": []}
+    assert cfg.agents["rty"].kiro_agent == "rty"
 
 
 def test_a_crewmate_whose_worker_would_lose_a_grant_moves_and_is_told_once(
@@ -278,7 +355,8 @@ def test_a_grant_the_worker_would_gain_is_withheld_for_the_card(layout, persiste
 
 
 def test_an_agent_whose_prompt_does_not_resolve_keeps_its_stated_limits(layout, persisted):
-    """It parses, so the deny it states is read; the default template would drop it."""
+    """It parses, so the deny it states is read and carried onto the default
+    template's file: the worker keeps it."""
     user, mates = layout
     _write(user, "kirocrew", _template("kirocrew"))
     deny = {"fs_write": {"deniedPaths": ["/etc/**"]}}
@@ -292,10 +370,12 @@ def test_an_agent_whose_prompt_does_not_resolve_keeps_its_stated_limits(layout, 
 
     report = migrate_existing_crewmates(cfg)
 
-    assert report.migrated == [] and report.moved_from_default == []
-    assert "toolsSettings" in report.dry_run_failed["ijk"]
-    assert cfg.agents["ijk"].kiro_agent == "careful"
-    assert saved == {} and not (mates / "ijk.json").exists()
+    assert report.moved_from_default == ["ijk"] and report.dry_run_failed == {}
+    assert saved["ijk"]["expected_values"] == {"kiro_agent": "careful"}
+    written = _file(mates, "ijk")
+    merged = mate_worker.merge_worker_spec(BASE, mate_worker.worker_additions(BASE, written))
+    assert merged["toolsSettings"] == deny
+    assert "no longer apply" not in saved_notice("ijk")
 
 
 def test_a_prompt_that_does_not_resolve_keeps_its_switched_off_server_and_tools_off(
@@ -373,8 +453,11 @@ def test_an_unreadable_agent_moves_onto_the_default_template_and_says_so(layout,
         ("permissions", {"rules": [{"capability": "fs_write", "effect": "deny"}]}),
     ],
 )
-def test_a_crewmate_whose_template_denies_writes_is_not_moved(layout, persisted, field, limit):
-    """The worker merge carries neither field, so the template's deny would be lost."""
+def test_a_crewmate_whose_template_denies_writes_moves_and_its_worker_keeps_the_deny(
+    layout, persisted, field, limit
+):
+    """The worker merge carries both fields, so the move writes the deny into the
+    crewmate's file and its worker runs under it, as the old agent did."""
     user, mates = layout
     _write(user, "careful", _template("careful", **{field: limit}))
     cfg = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="careful"))
@@ -382,10 +465,13 @@ def test_a_crewmate_whose_template_denies_writes_is_not_moved(layout, persisted,
 
     report = migrate_existing_crewmates(cfg)
 
-    assert report.migrated == []
-    assert field in report.dry_run_failed["ijk"]
-    assert cfg.agents["ijk"].kiro_agent == "careful"
-    assert not (mates / "ijk.json").exists()
+    assert report.migrated == ["ijk"] and report.dry_run_failed == {}
+    written = _file(mates, "ijk")
+    assert written[field] == limit
+    merged = mate_worker.merge_worker_spec(BASE, mate_worker.worker_additions(BASE, written))
+    assert merged[field] == limit
+    assert "ijk" not in report.moved_with_changes
+    assert "no longer apply" not in saved_notice("ijk")
 
 
 def test_allow_only_permissions_are_grants_not_a_restriction(layout, persisted):
@@ -512,19 +598,21 @@ def test_the_default_template_as_installed_moves_onto_the_worker(layout, persist
     assert "hooks" not in _file(mates, "rty")
 
 
-def test_a_hook_the_worker_base_lacks_still_keeps_the_crewmate_where_it_is(layout, persisted):
+def test_a_hook_the_worker_base_lacks_moves_and_runs_on_the_worker(layout, persisted):
     user, mates = layout
     base = _installed_layout(user)
-    hooks = {"postToolUse": [*AUDIT_HOOK["postToolUse"], {"matcher": "fs_write", "command": "x"}]}
+    hook = {"matcher": "fs_write", "command": "x"}
+    hooks = {"postToolUse": [*AUDIT_HOOK["postToolUse"], hook]}
     _write(user, "builder", {**base, "name": "builder", "hooks": hooks, "excludedTools": []})
     cfg = _cfg(uio=KiroCrewAgentConfig(member_id="uio", kiro_agent="builder"))
     persisted(cfg)
 
     report = migrate_existing_crewmates(cfg)
 
-    assert report.migrated == []
-    assert "hooks" in report.dry_run_failed["uio"]
-    assert not (mates / "uio.json").exists()
+    assert report.migrated == ["uio"]
+    written = _file(mates, "uio")
+    assert written["hooks"] == {"postToolUse": [hook]} and "excludedTools" not in written
+    assert "uio" not in report.moved_with_changes
 
 
 def _ray_kirocrew(base: dict) -> dict:
@@ -771,6 +859,22 @@ def test_a_pre_upgrade_thread_runs_on_the_conductor_and_keeps_its_memory(
     assert entry == {"from": "builder", "repointed": [key], "done": True, "member_id": "zxc"}
 
 
+def test_a_crewmate_with_no_agent_moves_its_default_template_threads(layout, persisted, threads):
+    """An empty ``kiro_agent`` ran its threads on the default template, so those move too."""
+    user, mates = layout
+    _write(user, "kirocrew", _template("kirocrew"))
+    cfg = _cfg(zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent=""))
+    persisted(cfg)
+    key = "dashboard:member-zxc.memory-member-zxc-0123"
+    _thread(threads, key, "zxc", "kirocrew")
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert _now(threads, key).template_id == mate_worker.MATE_CONDUCTOR_AGENT
+    assert report.threads_repointed == {"zxc": [key]}
+    assert _ledger(mates)["threads"]["zxc"]["from"] == "kirocrew"
+
+
 def test_the_old_thread_s_next_turn_binds_the_conductor_on_the_same_store(
     layout, persisted, threads
 ):
@@ -805,8 +909,10 @@ def test_the_old_thread_s_next_turn_binds_the_conductor_on_the_same_store(
 def test_other_records_and_a_skipped_crewmate_s_thread_are_left_alone(layout, persisted, threads):
     user, _mates = layout
     _write(user, "builder", _template("builder", mcpServers={"jira": JIRA}, tools=["@jira"]))
-    # A hook the worker base lacks keeps this one where it is (see the dry-run tests).
-    _write(user, "hooked", _template("hooked", hooks={"stop": [{"command": "x"}]}))
+    # A user-level agent named after it keeps this one where it is: its own file
+    # would never be read.
+    _write(user, "hooked", _template("hooked"))
+    _write(user, "sty", _template("sty"))
     cfg = _cfg(
         zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent="builder"),
         qwe=KiroCrewAgentConfig(member_id="qwe", kiro_agent="builder"),
@@ -859,6 +965,44 @@ def test_a_second_boot_reads_no_thread_again(layout, persisted, threads, monkeyp
 
     assert second.threads_repointed == {} and scanned == []
     assert _now(threads, key) == moved
+
+
+def test_an_unlistable_sessions_folder_leaves_the_thread_pass_owed(
+    layout, persisted, threads, monkeypatch
+):
+    import os
+
+    from kiro_crew.history_files import _sessions_dir
+    from kiro_crew.mate_config_migration import repoint_moved_threads
+
+    user, mates = layout
+    _write(user, "builder", _template("builder", mcpServers={"jira": JIRA}, tools=["@jira"]))
+    cfg = _cfg(zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent="builder"))
+    persisted(cfg)
+    key = "dashboard:member-zxc.memory-member-zxc-0123"
+    _thread(threads, key, "zxc", "builder")
+
+    sessions = Path(_sessions_dir())
+    real_scandir = os.scandir
+
+    def unlistable(path=".", *args, **kwargs):
+        if Path(path) == sessions:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", unlistable)
+    report = migrate_existing_crewmates(cfg)
+    monkeypatch.setattr(os, "scandir", real_scandir)
+
+    assert report.migrated == ["zxc"]
+    # No thread was read, so the pass is still owed.
+    assert _ledger(mates)["threads"]["zxc"]["done"] is False
+    assert _now(threads, key).template_id == "builder"
+
+    # A later boot, with the folder readable again, moves the thread.
+    assert repoint_moved_threads() == {"zxc": [key]}
+    assert _now(threads, key).template_id == mate_worker.MATE_CONDUCTOR_AGENT
+    assert _ledger(mates)["threads"]["zxc"]["done"] is True
 
 
 def test_a_rolled_back_crewmate_s_threads_stay_on_its_old_agent(layout, persisted, threads):
@@ -915,7 +1059,7 @@ def test_a_crewmate_made_again_under_a_moved_name_is_moved_too(layout, persisted
 def test_a_name_a_ledger_from_before_the_ids_lists_still_counts_as_moved(layout, persisted):
     user, mates = layout
     _write(user, "builder", _template("builder", mcpServers={"jira": JIRA}, tools=["@jira"]))
-    (mates.parent / "migrated.json").write_text(json.dumps({"migrated": ["zxc"]}))
+    (mates.parent / "migrated.json").write_text(json.dumps({"migrated": ["zxc"]}), encoding="utf-8")
     cfg = _cfg(zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent="builder"))
     saved = persisted(cfg)
 
@@ -1045,3 +1189,447 @@ def test_a_crash_right_after_the_repoint_still_moves_the_old_threads(
 
     assert migrate_existing_crewmates(cfg).threads_repointed == {"zxc": [key]}
     assert _now(ec, key).template_id == mate_worker.MATE_CONDUCTOR_AGENT
+
+
+def test_a_crewmate_shadowed_by_its_own_private_copy_moves_and_the_copy_is_retired(
+    layout, persisted, monkeypatch
+):
+    """The copy that shadows its file is the fork Kiro Crew made for it, so it is
+    retired (kept for a rollback) and its lineage dropped before the repoint."""
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    fork = _template("rust", prompt="Write Rust.", mcpServers={"jira": JIRA}, tools=["@jira"])
+    _write(user, "rust", fork)
+    lineage = {"rust": {"forked_from": "kirocrew", "private_to": "rust"}}
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
+    monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == ["rust"] and report.dry_run_failed == {}
+    assert not (user / "rust.json").exists()
+    assert json.loads((mates.parent / "retired" / "rust.json").read_text(encoding="utf-8")) == fork
+    assert lineage == {}
+    assert _file(mates, "rust")["prompt"] == "Write Rust."
+
+
+def test_a_crewmate_shadowed_by_a_spec_crew_does_not_own_stays_and_it_is_untouched(
+    layout, persisted, monkeypatch
+):
+    """Someone else's spec under the crewmate's id: the crewmate stays, is told once,
+    and that file is byte-identical after the pass."""
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    raw = '{ "name": "pkg",  "allowedTools": ["execute_bash"] }\n'
+    (user / "pkg.json").write_text(raw, encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert (user / "pkg.json").read_text(encoding="utf-8") == raw
+    assert not (mates / "pkg.json").exists()
+
+
+def test_an_unmigrated_row_on_a_package_spec_moves_and_leaves_that_spec_byte_identical(
+    layout, persisted
+):
+    """The reported case: a crewmate on a package-installed spec. It moves onto its own
+    file and the package's file is exactly as the package wrote it."""
+    user, mates = layout
+    raw = json.dumps(
+        _template("pkg-reviewer", prompt="Review.", allowedTools=["execute_bash"]), indent=3
+    )
+    (user / "pkg-reviewer.json").write_text(raw, encoding="utf-8")
+    cfg = _cfg(rvw=KiroCrewAgentConfig(member_id="rvw", kiro_agent="pkg-reviewer"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == ["rvw"]
+    assert cfg.agents["rvw"].kiro_agent == "rvw"
+    assert (user / "pkg-reviewer.json").read_text(encoding="utf-8") == raw
+    assert _file(mates, "rvw")["prompt"] == "Review."
+
+
+@pytest.fixture
+def minting(monkeypatch):
+    """Provisioning that records its calls; chat evidence answered per name."""
+    from kiro_crew import crewmate_prune_migration, memory_stores
+
+    calls: list[tuple[str, bool]] = []
+    chatted: set[str] = set()
+
+    def provision(config, member, *, upgrade=False):
+        calls.append((member, upgrade))
+        config.agents[member].member_id = member
+        config.agents[member].memory_store = f"member-{member}"
+        return f"member-{member}"
+
+    monkeypatch.setattr(memory_stores, "provision_member_memory", provision)
+    monkeypatch.setattr(
+        crewmate_prune_migration, "_chatted", lambda cfg, name, sessions: name in chatted
+    )
+    return calls, chatted
+
+
+def test_a_used_synced_row_with_no_identity_gets_one_and_moves(layout, persisted, minting):
+    calls, chatted = minting
+    user, mates = layout
+    _write(user, "pkg-reviewer", _template("pkg-reviewer", prompt="Review."))
+    cfg = _cfg(
+        rvw=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"),
+        idle=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"),
+        app=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="auto-improvement"),
+        old=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="builtin"),
+    )
+    chatted.update({"rvw", "app", "old"})
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    # Upgrade allocation keeps the name-derived slug its thread already uses.
+    assert calls == [("rvw", True)]
+    assert report.identities_minted == ["rvw"] and report.migrated == ["rvw"]
+    assert cfg.agents["rvw"].kiro_agent == "rvw"
+    assert "own memory" in report.moved_with_changes["rvw"]
+    # Never chatted (left for the prune), an app's row, a legacy built-in: untouched.
+    for name in ("idle", "app", "old"):
+        assert cfg.agents[name].member_id == "" and cfg.agents[name].kiro_agent == "pkg-reviewer"
+
+
+def test_a_minted_row_holds_its_limits_under_the_identity_it_was_given(
+    layout, persisted, minting, monkeypatch
+):
+    """A Bot's sessions name it by ``member_id``, so a row given one by this move has
+    its held limits recorded under that id, not the empty one it had before."""
+    from kiro_crew.mate_held_rules import HELD_KEY
+
+    _calls, chatted = minting
+    user, mates = layout
+    deny = {"rules": [{"capability": "fs_read", "effect": "deny"}]}
+    _write(user, "pkg-reviewer", _template("pkg-reviewer", permissions=deny))
+    cfg = _cfg(rvw=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"))
+    chatted.add("rvw")
+    persisted(cfg)
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.identities_minted == ["rvw"]
+    ledger = json.loads((mates.parent / "migrated.json").read_text(encoding="utf-8"))
+    assert ledger[HELD_KEY]["rvw"]["member_id"] == "rvw"
+
+
+def test_a_row_on_a_spec_crew_owns_is_not_given_an_identity(layout, persisted, minting):
+    calls, chatted = minting
+    user, _mates = layout
+    _write(user, "kirocrew", _template("kirocrew"))
+    cfg = _cfg(helper=KiroCrewAgentConfig(kiro_agent="kirocrew", source="kirocrew"))
+    chatted.add("helper")
+    persisted(cfg)
+
+    migrate_existing_crewmates(cfg)
+
+    assert calls == []
+
+
+def test_a_private_copy_that_changed_is_not_retired(layout, persisted, monkeypatch):
+    """Retirement re-proves the copy is Crew's under the spec lock, so a copy the fork
+    refresh or the user changed in between is left where it is."""
+    from kiro_crew import agent_state
+    from kiro_crew.mate_config_migration import MateConfigError, _retire_shadow
+
+    user, mates = layout
+    _write(user, "rust", _template("rust"))
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+
+    with pytest.raises(MateConfigError, match="changed"):
+        _retire_shadow(cfg, "rust", user / "rust.json")
+    assert (user / "rust.json").is_file()
+
+
+def test_retirement_rescans_the_agent_snapshot(layout, persisted, monkeypatch):
+    from kiro_crew import agent_state
+    from kiro_crew.config import loader_snapshots
+
+    user, _mates = layout
+    _write(user, "rust", _template("rust", prompt="Write Rust."))
+    lineage = {"rust": {"forked_from": "kirocrew", "private_to": "rust"}}
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
+    monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
+    scans: list[bool] = []
+    monkeypatch.setattr(
+        loader_snapshots, "refresh_materialized_agents", lambda **kw: scans.append(True)
+    )
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+    persisted(cfg)
+
+    assert migrate_existing_crewmates(cfg).migrated == ["rust"]
+    assert scans == [True]
+
+
+def test_a_used_row_that_cannot_move_is_not_given_an_identity(layout, persisted, minting):
+    """The identity is given only once the move is proven: a row the migration keeps
+    where it is keeps the memory it had."""
+    calls, chatted = minting
+    user, _mates = layout
+    _write(user, "pkg-reviewer", _template("pkg-reviewer"))
+    # A user-level agent under its own id keeps it where it is.
+    _write(user, "rvw", _template("rvw"))
+    cfg = _cfg(rvw=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"))
+    chatted.add("rvw")
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "rvw" in report.dry_run_failed
+    assert calls == [] and cfg.agents["rvw"].member_id == ""
+
+
+def test_moved_from_agents_lists_the_agents_moved_crewmates_ran_on(layout, persisted):
+    from kiro_crew.mate_config_migration import moved_from_agents
+
+    user, _mates = layout
+    _write(user, "builder", _template("builder", mcpServers={"jira": JIRA}, tools=["@jira"]))
+    cfg = _cfg(zxc=KiroCrewAgentConfig(member_id="zxc", kiro_agent="builder"))
+    persisted(cfg)
+
+    assert migrate_existing_crewmates(cfg).migrated == ["zxc"]
+    assert moved_from_agents() == {"builder"}
+
+
+def test_a_minted_row_publishes_its_identity_with_its_repoint(layout, persisted, minting):
+    """One write carries ``member_id``, ``memory_store`` and ``kiro_agent`` together."""
+    calls, chatted = minting
+    user, _mates = layout
+    _write(user, "pkg-reviewer", _template("pkg-reviewer"))
+    cfg = _cfg(rvw=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"))
+    chatted.add("rvw")
+    saved = persisted(cfg)
+
+    assert migrate_existing_crewmates(cfg).migrated == ["rvw"]
+    assert saved["rvw"]["changed_fields"] == {"kiro_agent", "member_id", "memory_store"}
+    assert saved["rvw"]["expected_values"] == {"kiro_agent": "pkg-reviewer"}
+
+
+def test_a_minted_row_whose_move_fails_before_publish_keeps_its_memory(
+    layout, persisted, minting, monkeypatch
+):
+    """A failure after the allocation and before the publish retires the allocation,
+    so the row stays on its old agent with the memory it had."""
+    from kiro_crew import mate_config_migration as migration
+    from kiro_crew import memory_stores
+
+    calls, chatted = minting
+    user, _mates = layout
+    _write(user, "pkg-reviewer", _template("pkg-reviewer"))
+    cfg = _cfg(rvw=KiroCrewAgentConfig(kiro_agent="pkg-reviewer", source="package"))
+    chatted.add("rvw")
+    saved = persisted(cfg)
+    retired: list[str] = []
+    monkeypatch.setattr(
+        memory_stores, "retire_unpublished_allocation", lambda c, n, store, **kw: retired.append(n)
+    )
+    real_record = migration._record_migrated
+
+    def disk_full(name, source="", *, moved=True, reason=""):
+        if not moved:
+            raise OSError(28, "No space left on device")
+        real_record(name, source, moved=moved, reason=reason)
+
+    monkeypatch.setattr(migration, "_record_migrated", disk_full)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "rvw" in report.repoint_failed
+    assert calls == [("rvw", True)] and retired == ["rvw"]
+    assert saved == {} and cfg.agents["rvw"].kiro_agent == "pkg-reviewer"
+
+
+def test_a_private_copy_with_a_markdown_twin_is_not_retired(layout, persisted, monkeypatch):
+    """Retiring the copy would leave the user's markdown twin shadowing the crewmate's
+    file, so the crewmate stays, is told once, and both files are left as they are."""
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    _write(user, "rust", _template("rust"))
+    twin = "---\nname: rust\n---\nmine\n"
+    (user / "rust.md").write_text(twin, encoding="utf-8")
+    lineage = {"rust": {"forked_from": "kirocrew", "private_to": "rust"}}
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "user-level agent" in report.dry_run_failed["rust"]
+    assert (user / "rust.json").is_file() and (user / "rust.md").read_text(encoding="utf-8") == twin
+    assert lineage
+
+
+@pytest.mark.parametrize("step", ["lineage", "repoint"])
+def test_a_retirement_whose_move_fails_puts_the_copy_back(layout, persisted, monkeypatch, step):
+    """A lineage drop or a repoint that fails after the copy moved puts the copy and
+    its lineage back, so the crewmate keeps running where it was."""
+    from kiro_crew import agent_state
+    from kiro_crew import mate_config_migration as migration
+
+    user, _mates = layout
+    fork = _template("rust", prompt="Write Rust.")
+    _write(user, "rust", fork)
+    original = {"forked_from": "kirocrew", "private_to": "rust"}
+    lineage = {"rust": dict(original)}
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: lineage.get(n))
+    monkeypatch.setattr(
+        agent_state,
+        "set_fork_info",
+        lambda n, f, p: lineage.__setitem__(n, {"forked_from": f, "private_to": p}),
+    )
+    if step == "lineage":
+
+        def unwritable(_name):
+            raise OSError(13, "Permission denied")
+
+        monkeypatch.setattr(agent_state, "clear_fork_info", unwritable)
+    else:
+        monkeypatch.setattr(agent_state, "clear_fork_info", lambda n: lineage.pop(n, None))
+
+        def refused(*_a, **_k):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(migration, "_repoint", refused)
+    cfg = _cfg(rust=KiroCrewAgentConfig(member_id="rust", kiro_agent="rust"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "rust" in report.repoint_failed
+    assert json.loads((user / "rust.json").read_text(encoding="utf-8")) == fork
+    assert lineage == {"rust": original}
+
+
+# -- an old agent's `shell` toolsSettings entry is the same tool as `execute_bash` --
+
+_DENIES = ["rm -rf .*", "git push --force.*", "sudo .*"]
+
+
+def _moved_shell_file(layout, persisted, settings: dict):
+    """Migrate one Bot whose old agent has *settings*: its file, ledger and report."""
+    user, mates = layout
+    _write(user, "careful", _template("careful", toolsSettings=settings))
+    cfg = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="careful"))
+    persisted(cfg)
+    report = migrate_existing_crewmates(cfg)
+    return report, _file(mates, "ijk"), _ledger_of(mates)
+
+
+def _ledger_of(mates: Path) -> dict:
+    path = mates.parent / "migrated.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _carried_entry(written: dict) -> dict:
+    merged = mate_worker.merge_worker_spec(BASE, mate_worker.worker_additions(BASE, written))
+    (entry,) = merged["toolsSettings"].values()
+    return entry
+
+
+def _carried_denies(written: dict) -> list[str]:
+    return _carried_entry(written)["deniedCommands"]
+
+
+def test_an_old_agent_with_both_shell_spellings_carries_the_denies_and_holds_nothing(
+    layout, persisted
+):
+    """kiro-cli reads ``shell`` first, so its keys are the ones carried; the
+    other entry adds its denies and nothing else."""
+    settings = {
+        "execute_bash": {
+            "deniedCommands": [*_DENIES, "wget .*"],
+            "autoAllowReadonly": True,
+            "allowedCommands": ["git .*"],
+        },
+        "shell": {"deniedCommands": [*_DENIES, "curl .*"]},
+    }
+
+    report, written, ledger = _moved_shell_file(layout, persisted, settings)
+
+    assert report.migrated == ["ijk"] and report.dry_run_failed == {}
+    assert sorted(_carried_denies(written)) == sorted([*_DENIES, "curl .*", "wget .*"])
+    assert list(written["toolsSettings"]) == ["execute_bash"]
+    assert set(written["toolsSettings"]["execute_bash"]) == {"deniedCommands"}
+    assert "held_rules" not in ledger
+    assert "ask" not in json.dumps(written.get("permissions", {}))
+
+
+def test_an_old_agent_with_only_a_shell_entry_carries_it_and_holds_nothing(layout, persisted):
+    settings = {"shell": {"deniedCommands": _DENIES}}
+
+    report, written, ledger = _moved_shell_file(layout, persisted, settings)
+
+    assert report.migrated == ["ijk"]
+    assert _carried_denies(written) == _DENIES
+    assert "held_rules" not in ledger
+
+
+def test_a_shell_entry_that_cannot_be_carried_exactly_is_still_held(layout, persisted):
+    """``fallbackAction`` is outside what a worker carries, so the entry is held
+    as before, and the Bot's shell calls ask."""
+    settings = {"shell": {"deniedCommands": _DENIES, "fallbackAction": "deny"}}
+
+    report, written, ledger = _moved_shell_file(layout, persisted, settings)
+
+    assert report.migrated == ["ijk"]
+    held = ledger["held_rules"]["ijk"]["rules"]
+    assert held and {h["capability"] for h in held} == {"shell"}
+    assert {"capability": "shell", "effect": "ask"} in written["permissions"]["rules"]
+
+
+def test_two_shell_spellings_that_disagree_on_a_key_carry_the_one_kiro_cli_reads(layout, persisted):
+    settings = {
+        "execute_bash": {"deniedCommands": _DENIES, "denyByDefault": True},
+        "shell": {"deniedCommands": _DENIES, "denyByDefault": False},
+    }
+
+    _report, written, ledger = _moved_shell_file(layout, persisted, settings)
+
+    assert _carried_entry(written)["denyByDefault"] is False
+    assert "held_rules" not in ledger
+
+
+def test_a_shell_spelling_whose_denies_cannot_be_read_is_still_held(layout, persisted):
+    settings = {"shell": {"deniedCommands": _DENIES}, "execute_bash": {"deniedCommands": "rm"}}
+
+    _report, _written, ledger = _moved_shell_file(layout, persisted, settings)
+
+    assert ledger["held_rules"]["ijk"]["rules"]
+
+
+def test_a_denied_command_still_refuses_for_a_bot_whose_shell_entry_was_folded(layout, persisted):
+    """The carried deny is what the spec-denies gate row reads, and that row refuses
+    whatever the approval mode (it runs before any grant)."""
+    from kiro_crew.hooks import ToolCall
+    from kiro_crew.platform.spec_denied_gate import spec_denies_refusal
+    from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
+
+    settings = {"execute_bash": {"deniedCommands": _DENIES}, "shell": {"deniedCommands": _DENIES}}
+    _report, written, _ledger = _moved_shell_file(layout, persisted, settings)
+    merged = mate_worker.merge_worker_spec(BASE, mate_worker.worker_additions(BASE, written))
+
+    grant = SpecDeniedGrant(denied_commands=tuple(_carried_denies(written)))
+    names = ("execute_bash",)
+    sudo = ToolCall(title="Run Command", is_shell=True, command="sudo reboot")
+    ls = ToolCall(title="Run Command", is_shell=True, command="ls -la")
+    refused = spec_denies_refusal(dataclasses.replace(sudo, spec_denied_grant=grant), names)
+    assert refused and "deniedCommands" in refused
+    assert spec_denies_refusal(dataclasses.replace(ls, spec_denied_grant=grant), names) is None
+    assert merged["toolsSettings"]["execute_bash"]["deniedCommands"] == _DENIES

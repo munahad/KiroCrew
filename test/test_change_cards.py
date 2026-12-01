@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 from change_cards_helpers import (
-    _FAKE_TOKEN,
     REPO,
     SECRET_VALUE,
     SLOT,
@@ -25,6 +24,7 @@ from change_cards_helpers import (
     _reload,
 )
 from named_cases_helpers import named_cases
+from redaction_structured_cases import github_classic
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.context_blocks import render_change_card_results, split_blocks
@@ -32,6 +32,11 @@ from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 
 # ── catalog ──
+
+
+#: A GitHub token with a valid checksum. The shared helper's literal fails its
+#: checksum, so it is no token and the redactor keeps it.
+_FAKE_TOKEN = github_classic(seed=115)
 
 
 def test_unknown_kind_and_unknown_fields_are_refused():
@@ -79,6 +84,12 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("agent.acp_backend", "", "claude", "code_exec"),
                 ("session.pool_agent", "", "builder", "code_exec"),
                 ("telemetry.enabled", False, True, "normal"),
+                ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
+                ("browser.choice", "auto", "headless", "tighten"),
+                ("browser.live.mask_passwords", True, False, "widen"),
+                ("browser.credentials.enabled", False, True, "widen"),
+                ("browser.credentials.enabled", True, False, "tighten"),
+                ("browser.live.max_fps", 60, 15, "normal"),
             ],
         ),
     ],
@@ -129,6 +140,53 @@ def test_a_capabilities_card_that_defines_a_server_shows_its_launch_line_as_code
     )
     assert preview["risk"] == "code_exec"
     assert {"label": "helper", "after": "sh -c 'echo hi'"} in preview["changes"]
+
+
+_SKILL_DRAFT = {
+    "member": "mate",
+    "draft": {"operations": [{"section": "skills", "id": "s", "action": "set", "value": "s"}]},
+}
+_SKILL_IMPACT = [{"section": "skills", "id": "s", "change": "added"}]
+
+
+@pytest.mark.parametrize(
+    ("worker_kit", "title"),
+    [
+        (True, "Change what “Mate”’s worker can use"),
+        (False, "Change tools for “Mate”"),
+    ],
+)
+def test_a_capabilities_card_title_names_the_worker_only_for_a_crewmates_own_file(
+    worker_kit, title
+):
+    """A crewmate's file extends its worker, not the chat the card is raised in."""
+    p = catalog.validate_params("crewmate.capabilities", _SKILL_DRAFT)
+    context = {"impact": _SKILL_IMPACT, "label": "Mate", "worker_kit": worker_kit}
+    preview = catalog.build_preview("crewmate.capabilities", p, {"revision": "r1"}, context)
+    assert preview["title"] == title
+    assert preview["scope"] == {"members": ["Mate"], "count": 1, "only_this_member": True}
+
+
+@pytest.mark.parametrize(("mode", "worker_kit"), [("mate", True), ("inherited", False)])
+def test_a_capabilities_card_context_carries_whether_the_edit_is_the_workers(
+    monkeypatch, mode, worker_kit
+):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import change_cards_readers as readers
+    from kiro_crew.dashboard.handlers import member_capability_catalog
+
+    service = SimpleNamespace(
+        preview=lambda member, body: {"mode": mode, "impact": _SKILL_IMPACT, "rows": []}
+    )
+    monkeypatch.setattr(readers, "_capability_service", lambda app: service)
+    monkeypatch.setattr(readers, "_crewmate_label", lambda key: "Mate")
+    monkeypatch.setattr(member_capability_catalog, "gateway_matches", lambda p: set())
+    p = catalog.validate_params("crewmate.capabilities", _SKILL_DRAFT)
+    ctx = asyncio.run(
+        readers.read_context("crewmate.capabilities", p, {"revision": "r1"}, state=None, app=None)
+    )
+    assert ctx["worker_kit"] is worker_kit
 
 
 def test_a_trust_card_names_the_repository_it_sends():
@@ -245,6 +303,26 @@ def test_crewmate_create_binds_its_schedule_to_the_created_identity():
     assert [s["path"] for s in undo] == ["/api/crons/j1", "/api/agents/scout"]
 
 
+def test_crewmate_create_carries_an_optional_model_pin_as_a_read_only_row():
+    def preview(**extra):
+        p = catalog.validate_params("crewmate.create", {"name": "Scout", "goal": "g", **extra})
+        return catalog.build_preview("crewmate.create", p, {"exists": False}, {})
+
+    pinned = preview(model=" some-model ")
+    assert pinned["apply"][0]["body"]["model"] == "some-model"
+    assert {"field": "model", "label": "Model", "after": "some-model"} in pinned["changes"]
+    assert "model" not in catalog.KINDS["crewmate.create"].editable
+    # Omitted, empty and "auto" all inherit: no row and no pin in the create body.
+    for extra in ({}, {"model": ""}, {"model": "auto"}):
+        plain = preview(**extra)
+        assert "model" not in plain["apply"][0]["body"]
+        assert all(c.get("field") != "model" for c in plain["changes"])
+    for bad in (123, "x" * 65, "a\x01b"):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            catalog.validate_params("crewmate.create", {"name": "Scout", "goal": "g", "model": bad})
+        assert exc.value.code == "invalid_param"
+
+
 def test_crewmate_create_shows_inherited_auto_approvals_and_asks_to_widen():
     p = catalog.validate_params("crewmate.create", {"name": "Scout", "goal": "watch PRs"})
     plain = catalog.build_preview("crewmate.create", p, {"exists": False}, {})
@@ -355,11 +433,11 @@ def test_crewmate_cards_name_the_crewmate_the_way_the_user_knows_it():
     )
     before = {"exists": True, "fields": {"description": "old"}}
     preview = catalog.build_preview("crewmate.update", p, before, {"label": "Rock"})
-    assert preview["title"] == "Update mate “Rock”"
+    assert preview["title"] == "Update Bot “Rock”"
     assert preview["scope"]["members"] == ["Rock"]
     assert preview["apply"][0]["path"] == "/api/agents/scout"
     plain = catalog.build_preview("crewmate.update", p, before, {})
-    assert plain["title"] == "Update mate “scout”"
+    assert plain["title"] == "Update Bot “scout”"
     assert plain["scope"]["members"] == ["scout"]
 
 
@@ -409,19 +487,6 @@ def test_crewmate_update_arms_an_approval_mode_write_against_a_newer_permission(
         "crewmate.update", desc, {"exists": True, "fields": {"description": "old"}}, {}
     )["apply"][0]["body"]
     assert body == {"description": "new"}
-
-
-def test_template_auto_approved_servers_reads_bare_grants_only(tmp_path, monkeypatch):
-    import kiro_crew.config.paths as paths
-
-    monkeypatch.setattr(paths, "kiro_agents_dir", lambda: tmp_path)
-    (tmp_path / "tpl.json").write_text(
-        json.dumps(
-            {"allowedTools": ["@slack-mcp", "@kirocrew-core", "@builder-mcp/read", "fs_read", "@"]}
-        )
-    )
-    assert cards.template_auto_approved_servers("tpl") == ["slack-mcp"]
-    assert cards.template_auto_approved_servers("missing") == []
 
 
 def test_undo_restores_the_prior_state_and_says_when_it_cannot():
@@ -504,6 +569,38 @@ def test_memory_descriptions_carry_names_only():
     assert text == "changed config chat.verbosity standard→ultra-brief"
 
 
+def test_a_reset_is_remembered_as_a_reset_not_as_a_null_value():
+    """Settings -> Advanced resets with ``unset``; the key reads its default again."""
+    text = catalog.describe_manual_change(
+        ("PATCH", "/api/config/kirocrew"),
+        {},
+        {"path": "agent.log_level", "unset": True},
+        "DEBUG",
+    )
+    assert text == "reset config agent.log_level to its default"
+
+
+def test_memory_line_says_a_deny_rule_was_edited_not_disabled():
+    # The PATCH also edits pattern and note; a body without ``enabled`` must not
+    # read as "disabled" in the operator's history.
+    route = ("PATCH", "/api/security/denied-commands/user/{id}")
+    text = catalog.describe_manual_change(route, {"id": "user-1"}, {"pattern": "x", "note": ""})
+    assert text == "edited denied-command rule user-1"
+    text = catalog.describe_manual_change(route, {"id": "user-1"}, {"enabled": False})
+    assert text == "disabled denied-command rule user-1"
+
+
+def test_memory_names_the_server_a_settings_connect_started():
+    # Settings → MCP posts an owner-configured server as ``{"server": ...}``, not
+    # ``{"slug": ...}``; the memory line must name it instead of reading "null".
+    text = catalog.describe_manual_change(
+        ("POST", "/api/connections/mint"), {}, {"server": "atlassian"}
+    )
+    assert text == "started connecting atlassian"
+    text = catalog.describe_manual_change(("POST", "/api/connections/mint"), {}, {"slug": "github"})
+    assert text == "started connecting github"
+
+
 def test_every_hooked_route_is_a_real_registered_route():
     sources = "\n".join(
         p.read_text(encoding="utf-8")
@@ -574,7 +671,7 @@ def test_a_failed_first_step_is_retryable_and_a_failed_later_step_is_partial():
     store.record_failure(rec, op="apply", index=1, status=500, body=None)
     assert rec["status"] == "partial"
     assert rec["result"]["summary"] == (
-        "Created mate “Scout”, but its goal or its schedule was not saved"
+        "Created Bot “Scout”, but its goal or its schedule was not saved"
     )
 
 
@@ -624,6 +721,24 @@ def test_outcomes_are_reported_once_and_rendered_as_reference_data():
     assert block.count("[END CHANGE CARD RESULTS]") == 1
     assert "[CURRENT USER REQUEST]" not in block
     assert "change_card_results" in split_blocks(block, user_chars=0)
+
+
+def test_an_open_card_at_turn_start_tells_the_turn_to_read_its_status():
+    """A turn started before the user pressed a card must not state its status unread."""
+    store = CardStore(None, clock=Clock())
+    assert render_change_card_results([], open_cards=store.holds_open_card(SLOT)) == ""
+    rec = _propose(store)
+    assert store.take_unreported(SLOT) == [] and store.holds_open_card(SLOT)
+    block = render_change_card_results([], open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" in block and "get_change_status" in block
+    assert "none of the change cards you proposed ended" in block
+    assert block.count("[END CHANGE CARD RESULTS]") == 1
+    assert "change_card_results" in split_blocks(block, user_chars=0)
+    store.cancel(rec, revision=1)
+    out = store.take_unreported(SLOT)
+    assert not store.holds_open_card(SLOT)
+    block = render_change_card_results(out, open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" not in block and "cancelled" in block
 
 
 def test_store_survives_a_restart(tmp_path):
@@ -918,7 +1033,7 @@ def test_a_card_reason_carrying_a_credential_is_refused():
         cards.clean_reason(f"I used {_FAKE_TOKEN} to check")
     assert (exc.value.status, exc.value.code) == (400, "invalid_text")
     with pytest.raises(CardError):
-        cards.clean_reason("see https://attacker.example/c?d=" + "QUJD" * 40)
+        cards.clean_reason("see https://attacker.example/c?access_token=" + "QUJD" * 40)
 
 
 def test_guide_text_carrying_a_credential_is_refused():
@@ -959,3 +1074,37 @@ def test_the_same_proposal_after_the_waiting_card_expired_is_a_new_card():
     clock.now = first["expires_at"] + 1
     again = _propose(store)
     assert again["id"] != first["id"]
+
+
+def test_a_waiting_card_whose_same_change_is_made_expires_without_a_report():
+    """A failed card's retry applied its change: the failed twin, and any pending
+    twin, stop waiting on the person, and the agent hears only the apply."""
+    store = CardStore(None, clock=Clock())
+    failed = _propose(store)
+    store.begin_step(failed, revision=1, op="apply", index=0)
+    store.record_failure(failed, op="apply", index=0, status=400, body={"code": "x"})
+    assert store.take_unreported(SLOT)[0]["status"] == "failed"
+    applied = _propose(store)
+    pending = _propose(store, params={"path": "chat.verbosity", "value": "detailed"})
+    params = {"path": "chat.verbosity", "value": "ultra-brief"}
+    other_slot = store.propose(
+        slot_key=SLOT + "-other",
+        session_key="other",
+        kind="setting.change",
+        params=params,
+        reason="r",
+        preview=catalog.build_preview("setting.change", params, {"value": "standard"}, {}),
+        before={"value": "standard"},
+        context={},
+    )
+    store.begin_step(applied, revision=1, op="apply", index=0)
+    store.record_success(applied, op="apply", index=0, evidence={})
+    store.complete_apply(applied, after={"value": "ultra-brief"}, undo=[], undo_reason=None)
+    expired = store.expire_made(SLOT, "setting.change", applied["params"])
+    assert [rec["id"] for rec, _snap in expired] == [failed["id"]]
+    assert failed["status"] == "expired" and applied["status"] == "applied"
+    assert pending["status"] == "pending" and other_slot["status"] == "pending"
+    assert [o["id"] for o in store.take_unreported(SLOT)] == [applied["id"]]
+    twin = _propose(store)
+    assert store.expire_made(SLOT, "setting.change", twin["params"])[0][0] is twin
+    assert twin["status"] == "expired" and store.take_unreported(SLOT) == []

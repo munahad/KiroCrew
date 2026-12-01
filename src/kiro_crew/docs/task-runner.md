@@ -19,6 +19,16 @@ they run. The page has no spec-path field; a spec path is accepted by
 `kirocrew run`, the `task_run` tool, the `task run` keyword below and
 `POST /api/taskrunner`.
 
+### Switching it off
+
+It is on unless you turn it off with the **Show Task Runner** switch in
+**Settings > Display > View**. Off, its row leaves the left rail and Search
+Everywhere, and the gateway refuses new starts from the page, the agent tool,
+the chat keyword and a saved plan workflow; `kirocrew run` on the host does not
+read the switch. Work already under way carries
+on, and the page still opens from a link or **Alt+P** / **Option+P**. If you
+switched Task Runner off as a Library app in an earlier version, it stays off.
+
 ### Via Slack
 
 ```
@@ -49,6 +59,8 @@ task_run(spec="__inline__: Step 1: do X\nStep 2: do Y")
 ```
 
 `spec` is required; `name` is optional and is otherwise derived from the spec.
+`include_memory` (boolean) is optional too: left unset, `agent.subagent_memory`
+decides whether the run's steps get your memory.
 
 ## Spec File Format
 

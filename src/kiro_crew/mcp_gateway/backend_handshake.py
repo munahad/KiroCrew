@@ -15,8 +15,8 @@ Instance fields written: ``_dead_reason``, ``_init_deadline_task``, ``_init_firs
 ``_pending_requests``, ``_upstream_init_frame``, ``attempt_id``, ``reports_inflight``,
 ``supports_caller_identity``.
 
-Instance fields read: ``_inbox_lock``, ``_init_done_event``, ``_stub_inboxes``,
-``initialize_timeout_secs``, ``pool_key``, ``stdin``.
+Instance fields read: ``_gateway_ending``, ``_inbox_lock``, ``_init_done_event``,
+``_stub_inboxes``, ``initialize_timeout_secs``, ``pool_key``, ``process``, ``stdin``.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kiro_crew import platform_compat
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_caller import CALLER_CAPABILITY_KEY, INFLIGHT_CAPABILITY_KEY
 from kiro_crew.mcp_gateway import lifecycle_log
@@ -50,36 +49,47 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
-# Default handshake deadline. Real MCP backends reply to ``initialize``
-# within tens of milliseconds; 10s is generous slack for a cold-spawning
-# backend on a loaded host.
+# Default handshake deadline: the shipped value of
+# ``mcp_gateway.initialize_timeout_secs``. A warm backend answers ``initialize``
+# in a few seconds at most; the effective deadline is never below
+# ``_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS``.
 _DEFAULT_INITIALIZE_TIMEOUT_SECS = 10.0
 
-# Windows cold-start floor for the first-``initialize`` deadline. On Windows the
-# backend's cold start (interpreter + import graph on a filesystem with no POSIX
-# page cache, and process creation that is itself heavier than fork/exec)
-# routinely overruns a 10s budget and then completes on the next spawn, so a
-# too-tight deadline reaps a backend that was about to answer and respawns it --
-# a spawn -> reaped-at-deadline -> respawn loop in which tools never finish
-# listing. The 10s default was measured against POSIX cold starts; raising only
-# the Windows floor leaves every POSIX host and any explicit operator value that
-# already clears the floor untouched. See ``_effective_initialize_timeout_secs``.
-_WINDOWS_INITIALIZE_TIMEOUT_FLOOR_SECS = 30.0
+# Cold-start floor for the first-``initialize`` deadline, on every platform.
+# Right after the gateway daemon starts (a restart or an upgrade), every session
+# re-requests its backends together, so several interpreters cold-start at once
+# on a host that is busy with the restart itself. A backend whose warm handshake
+# takes about 3s then takes 13-15s, overruns a 10s budget, is reaped while it is
+# about to answer, and fails the session's turn. On Windows a single cold start
+# can overrun 10s on its own (no POSIX page cache, heavier process creation),
+# which is where this floor first applied. A first run through ``npx`` or
+# ``uvx`` also resolves and downloads the server before it answers: a server
+# that took 45 s to start was reaped at a 30 s floor every time, and each
+# re-attempt started cold again. 90 s is the agent's own wait for a starting
+# server (``agent_sdk.mcp_problems.MCP_SERVER_WAIT_SECS``); a hung backend still fails,
+# only later. The spawn permit it holds is bounded separately
+# (``admission.SPAWN_PERMIT_INIT_WINDOW_SECS``). See
+# ``_effective_initialize_timeout_secs``.
+_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS = 90.0
+
+#: The start of the reason ``_init_deadline`` fails a backend with; the stub
+#: hands it to its host as ``backend init failed: <reason>``. A KAS session reads
+#: it back off the server's failed status entry
+#: (``acp.mcp_reattempt.is_start_timeout_failure``) to re-attempt a managed server
+#: that only ran out of time, so both sides spell it from this one constant.
+INITIALIZE_DEADLINE_REASON = "initialize did not complete within"
 
 
 def _effective_initialize_timeout_secs(configured: float) -> float:
-    """Apply the Windows cold-start floor to a configured initialize deadline.
+    """Apply the cold-start floor to a configured initialize deadline.
 
-    POSIX hosts, and any Windows host whose configured value already clears the
-    floor, get ``configured`` back unchanged -- an operator who deliberately
-    raised the deadline is never lowered. Only a Windows host left on (or below)
-    the POSIX-measured default is lifted to
-    ``_WINDOWS_INITIALIZE_TIMEOUT_FLOOR_SECS``, so a slow cold start is given
+    A configured value that already clears the floor comes back unchanged -- an
+    operator who deliberately raised the deadline is never lowered. A value at
+    (or below) the shipped default is lifted to
+    ``_INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS``, so a slow cold start is given
     room to finish its handshake rather than being reaped and respawned.
     """
-    if platform_compat.IS_WINDOWS:
-        return max(float(configured), _WINDOWS_INITIALIZE_TIMEOUT_FLOOR_SECS)
-    return float(configured)
+    return max(float(configured), _INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS)
 
 
 # JSON-RPC initialize id the gateway uses on behalf of the first stub.
@@ -214,6 +224,10 @@ async def _handle_initialize(
     stub_uuid: str,
     msg: dict[str, Any],
 ) -> None:
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     original_id = msg.get("id")
     if original_id is None:
         raise ValueError("initialize without id")
@@ -249,6 +263,7 @@ async def _handle_initialize(
     # the KIROCREW_MCP_APPS flag is on). Must follow the strip so the
     # injected frame is our copy, never the stub's.
     forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
+    forward_msg = _scope_hooks.offer_roots(self, forward_msg)
     self._upstream_init_frame = _without_id(forward_msg)
     forward_msg["id"] = fid
     self.touch()
@@ -312,10 +327,21 @@ async def _init_deadline(self: Backend, timeout: float) -> None:
     # only a still-in-flight window is this timer's to close.
     if self._init_state != "in_flight":
         return
-    reason = f"initialize did not complete within {timeout:g}s"
-    self._dead_reason = self._dead_reason or reason
-    with contextlib.suppress(Exception):
-        await self._fail_init(reason, log_event="initialize_timed_out", log_reason="deadline")
+    if (
+        self.process.returncode is not None
+        and self._dead_reason is None
+        and not self._gateway_ending
+    ):
+        # The server died inside the handshake while a helper it spawned holds
+        # its stdout open, so the pump never ended: the backend's own death,
+        # named, and every queued stub answered, as for any other.
+        with contextlib.suppress(Exception):
+            await self._report_backend_exit(f"exit rc={self.process.returncode}")
+    else:
+        reason = f"{INITIALIZE_DEADLINE_REASON} {timeout:g}s"
+        self._dead_reason = self._dead_reason or reason
+        with contextlib.suppress(Exception):
+            await self._fail_init(reason, log_event="initialize_timed_out", log_reason="deadline")
     with contextlib.suppress(Exception):
         await self.shutdown()
 
@@ -362,6 +388,10 @@ async def prime_initialize(
     the shared completion event. Raises :class:`BackendGone` if the
     backend is not alive, the handshake fails, or it times out.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     if not self.is_alive:
         raise BackendGone(self._dead_reason or "backend not alive")
     if self._init_state == "ready":
@@ -391,6 +421,9 @@ async def prime_initialize(
         # MCP Apps: same injection as _handle_initialize so a respawned
         # backend sees the identical ui capability (flag-gated no-op).
         forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
+        # The same roots offer as the first handshake, so a respawned server
+        # that needs roots still gets them (``backend_caller_scope``).
+        forward_msg = _scope_hooks.offer_roots(self, forward_msg)
         self._upstream_init_frame = _without_id(forward_msg)
         forward_msg["id"] = fid
         self.touch()
@@ -404,6 +437,15 @@ async def prime_initialize(
     try:
         await asyncio.wait_for(self._init_done_event.wait(), timeout=timeout)
     except asyncio.TimeoutError as exc:
+        if (
+            self.process.returncode is not None
+            and self._dead_reason is None
+            and not self._gateway_ending
+        ):
+            # Dead, not wedged: the server died inside the handshake while a
+            # helper it spawned holds its stdout open, as in ``_init_deadline``.
+            with contextlib.suppress(Exception):
+                await self._report_backend_exit(f"exit rc={self.process.returncode}")
         self._dead_reason = self._dead_reason or "initialize timed out on respawn"
         # The backend answered neither the handshake nor EOF within the
         # window: it is wedged (process alive, initialize never completing).
@@ -430,7 +472,9 @@ async def _retry_after_rehandshake(self: Backend, pending: _PendingRequest) -> b
     Called when a forwarded request came back as the not-initialized refusal
     (:func:`_is_lost_session_error`). Returns True when the request is back
     on the wire, so its first answer must not reach the stub; False leaves
-    the caller to deliver that answer unchanged.
+    the caller to deliver that answer unchanged. A serialized call's slot
+    moves to the retry before the write, so a cancel arriving during it
+    reaches the slot (``backend_caller_scope.carry_refused_slot``).
 
     The ``initialize``, the ``notifications/initialized`` and the retried
     request go out in ONE write. A server reads its stdin in order, so the
@@ -466,6 +510,11 @@ async def _retry_after_rehandshake(self: Backend, pending: _PendingRequest) -> b
     # Same stub, original id, start time and captured tool fields, so the
     # answer, a cancel and the metrics all read as the one request it is.
     self._pending_requests[retry_fid] = replace(pending, retry_frame=None)
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
+    _scope_hooks.carry_refused_slot(self, pending)
     logger.warning(
         "backend pid=%s server=%s refused %s as not initialized; its MCP session "
         "was lost behind the pipe (a pooling proxy respawned it cold?) -- "
@@ -548,7 +597,14 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     queued stubs with an explicit error response. Without this a stub
     that registered during the in-flight window would hang forever
     waiting for a cached-initialize that never arrives.
+
+    A reply that lands after the handshake already failed (the deadline
+    fired, or the backend died) is dropped: ``"failed"`` is terminal, and
+    reading it as ``"ready"`` would serve later stubs from a reaped process.
     """
+    if self._init_state == "failed":
+        logger.info("backend pid=%s ignored initialize reply after the handshake failed", self.pid)
+        return
     try:
         result, self.supports_caller_identity = _parse_initialize_response(response)
     except ValueError as exc:

@@ -57,6 +57,31 @@ export function resolveFolderProjectDir(
   return nearestFolderValue(folders, folderId, f => f.project_dir)
 }
 
+/** The Chat expiry time a folder's chats follow, in hours as text: its own,
+ *  else the nearest ancestor's, the walk the server's idle sweep inherits by. */
+export function resolveFolderChatExpiryHours(
+  folders: ChatFolder[],
+  folderId: string
+): string | undefined {
+  return nearestFolderValue(folders, folderId, f => ((f.chat_expiry_hours ?? 0) > 0 ? String(f.chat_expiry_hours) : undefined))
+}
+
+/**
+ * The folder's resolved project_dir when it differs from the session's own
+ * `project`, else undefined. No folder, or a chain that sets no directory, is
+ * never a mismatch. Both sides are realpath-normalized by the gateway, so a
+ * plain comparison is exact.
+ */
+export function folderProjectMismatch(
+  folders: ChatFolder[],
+  folderId: string | undefined,
+  project: string | undefined
+): string | undefined {
+  if (!folderId) return undefined
+  const dir = resolveFolderProjectDir(folders, folderId)
+  return dir && dir !== (project || '') ? dir : undefined
+}
+
 /**
  * Resolve the extra steering directories for a folder.
  *

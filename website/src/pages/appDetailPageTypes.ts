@@ -8,7 +8,17 @@
  * is that row after `normalizeRegistryApp`. Types only: this module holds no
  * runtime code and never imports the page.
  */
-import type { RegistryApp } from '../components/appstore/types'
+import type { AppLink } from './AppDetailLinks'
+import type { AgentToolGrant } from '../components/appstore/agentTools'
+import type {
+  AppAdoptionRow,
+  ComposerActionGrantRow,
+  LinkOpenGrantRow,
+  LinkPreviewGrantRow,
+  MessageActionGrantRow,
+  RegistryApp,
+  SelectionActionGrantRow,
+} from '../components/appstore/types'
 
 type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   catalogListed?: boolean
@@ -28,6 +38,8 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   highlights?: string[]
   useCases?: string[]
   configuration?: string[]
+  /** The app's own store-page links; `AppDetailLinks` re-checks each entry. */
+  links?: AppLink[]
   screenshots?: string[]
   screenshotsDark?: string[]
   heroImage?: string
@@ -59,15 +71,44 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   installedVersion?: string
   enabled?: boolean
   sessionApprovalConsentPending?: boolean
-  approvedGrants?: { api?: string[]; events?: string[] }
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
+  linkPreviewGrant?: LinkPreviewGrantRow
+  messageActionGrant?: MessageActionGrantRow
+  linkOpenGrant?: LinkOpenGrantRow
+  composerActionGrant?: ComposerActionGrantRow
+  selectionActionGrant?: SelectionActionGrantRow
+  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
+  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
+  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
+  userSessionReachGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
+  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
+  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
+  frameSourcesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
+  browserSitesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
+  kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
+  githubCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
+  browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
+  /** Third-party `agentTools` the owner approved, and the ones an update holds back; absent when none. */
+  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
+  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
+  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
   managed?: string
   source?: string
   installedAt?: string
   updateAvailable?: boolean
+  /** A former built-in's move to its registry copy (from the installed record). */
+  adoption?: AppAdoptionRow
   // Three-axis classification
   origin?: string     // "builtin" | "registry" | "local" | "external"
   resources?: string  // "gateway" | "app"
   lifecycle?: string  // "gateway" | "app" | "locked"
+  /** Set when the gateway skipped this built-in app at boot; see `InstalledApp.unavailable`. */
+  unavailable?: { reason: string }
   // Platform
   platform?: { os?: string[]; installMode?: string; clientInstall?: { shell?: string; postInstall?: string }
     // Set when the app's UI needs the Electron shell (native windows,
@@ -93,6 +134,20 @@ interface AppPermissions {
   network?: boolean
   memory?: boolean | string
   sessionApproval?: boolean
+  memberThreads?: boolean
+  workerAutoApprove?: boolean
+  chatSlots?: boolean
+  hiddenSessions?: boolean
+  chatLaunch?: unknown
+  reachableByUserSessions?: string[]
+  desktopCapabilities?: string[]
+  /** `permissions.browser` verbs, `"view"`, `"read"` and `"act"`. */
+  browser?: string[]
+  webhookSource?: boolean
+  /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
+  mcpInventory?: boolean
+  /** Bot scopes, `"read"` and `"wake"`. */
+  bots?: string[]
   [key: string]: unknown
 }
 
@@ -116,6 +171,7 @@ interface AppManifest {
   highlights?: string[]
   useCases?: string[]
   configuration?: string[]
+  links?: AppLink[]
   screenshots?: string[]
   screenshotsDark?: string[]
   // Store-listing metadata. For built-in apps these live on the manifest
@@ -145,8 +201,10 @@ interface AppManifest {
   crons?: { name: string }[]
   mcpServers?: Record<string, McpServerConfig>
   permissions?: AppPermissions
+  /** The manifest `agentTools` block, as written: the install card lists its tools. */
+  agentTools?: unknown
   minKiroCrewVersion?: string
 }
 
 // `AppDetailPage.tsx` builds and renders these.
-export type { AppInfo, NormalizedRegistryEntry, RegistryEntry }
+export type { AppInfo, McpServerConfig, NormalizedRegistryEntry, RegistryEntry }

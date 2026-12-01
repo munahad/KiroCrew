@@ -6,6 +6,8 @@ What these tests pin (RFC "Crewmate heartbeat"):
   the default 60-minute interval;
 * the interval is one of 30, 60, 120 or 240 minutes, and its cron
   expression follows the clock's marks;
+* optional active hours narrow that expression's hours, and the whole day
+  (the default) leaves it as it was;
 * the switch keeps exactly one gateway schedule of its own, hidden from the
   Schedule page and replaced when the interval changes;
 * only the owner's route and an applied card write it: the crewmate's
@@ -37,7 +39,7 @@ from member_goals_helpers import (  # noqa: F401 -- the autouse fixtures registe
     _thread,
 )
 
-from kiro_crew import member_goals
+from kiro_crew import member_goals, member_goals_hours
 from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard import session_directive_apply as directive_apply
 
@@ -109,7 +111,116 @@ def test_each_interval_has_its_cron_expression(interval: int, expr: str) -> None
 
 
 def test_every_interval_has_an_expression() -> None:
-    assert set(goal_reminder._HEARTBEAT_EXPRS) == set(member_goals.HEARTBEAT_INTERVALS)
+    assert set(goal_reminder._HEARTBEAT_FIELDS) == set(member_goals.HEARTBEAT_INTERVALS)
+
+
+@pytest.mark.parametrize(
+    ("interval", "hours", "expr"),
+    [
+        (30, (8, 20), "*/30 8-19 * * *"),
+        (60, (8, 20), "0 8-19 * * *"),
+        (120, (9, 20), "0 9-19/2 * * *"),
+        (240, (8, 9), "0 8-8/4 * * *"),
+    ],
+)
+def test_active_hours_narrow_the_heartbeats_hours(
+    interval: int, hours: tuple[int, int], expr: str
+) -> None:
+    sched = {
+        **member_goals.default_schedules(),
+        "interval": interval,
+        "active_from": hours[0],
+        "active_to": hours[1],
+    }
+    assert goal_reminder.cron_expr_for(member_goals.CADENCE_HEARTBEAT, sched) == expr
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"active_from": 20, "active_to": 8},
+        {"active_from": 8, "active_to": 8},
+        {"active_to": 0},
+        {"active_from": 24},
+        {"active_from": True},
+        {"active_to": "20"},
+        {"active_from": 8.0},
+    ],
+)
+def test_active_hours_that_make_no_window_are_refused(changes: dict[str, Any]) -> None:
+    _seed()
+    slug = _slug(ORDINARY)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    with pytest.raises(member_goals.GoalError) as exc:
+        member_goals.set_schedules(slug, ORDINARY, changes)
+    assert exc.value.code == "invalid_active_hours"
+    sched = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    assert (sched["active_from"], sched["active_to"]) == member_goals_hours.ACTIVE_HOURS_ALL_DAY
+
+
+def test_the_daily_bound_counts_only_the_wakes_inside_the_window() -> None:
+    """One number everywhere: the card's bound is the one its schedule fires."""
+    from kiro_crew import change_card_catalog_plans as plans
+
+    assert [member_goals.wakes_per_day(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        48,
+        24,
+        12,
+        6,
+    ]
+    assert member_goals.wakes_per_day(60, [8, 20]) == 12
+    assert member_goals.wakes_per_day(30, [8, 20]) == 24
+    # A window whose hours do not divide by the interval still names every wake.
+    assert member_goals.wakes_per_day(120, [9, 20]) == 6
+    # Anything that is not a window is the whole day.
+    for hours in (None, [20, 8], [0, 24], (8,), "8-20"):
+        assert member_goals.wakes_per_day(60, hours) == 24
+    assert plans._check_in_value("interval", 60, [8, 20]) == "Every 1 hr (up to 12 runs a day)"
+    assert plans._check_in_value("interval", 60) == "Every 1 hr (up to 24 runs a day)"
+
+
+def test_the_window_is_no_conflict_for_a_check_ins_card() -> None:
+    """The card reads the window for its bound; moving it is not a card conflict.
+
+    An Apply or an Undo compares the whole snapshot, so a window the user moved
+    on the Schedules tab meanwhile — a field this card cannot set — would refuse
+    the card for good, and a card stored before the window existed would never
+    undo.
+    """
+    from kiro_crew import change_card_catalog as cards
+    from kiro_crew.dashboard import change_cards_readers as readers
+
+    kind = cards.KIND_CREWMATE_CHECK_INS
+    shown = {"slug": "scout", "schedules": {"heartbeat": True, "interval": 60}}
+    assert not readers.undo_snapshot_changed(
+        kind, {**shown, "heartbeat_hours": [8, 20]}, {**shown, "heartbeat_hours": [0, 24]}
+    )
+    # A snapshot stored before the window existed carries no key at all.
+    assert not readers.undo_snapshot_changed(kind, {**shown, "heartbeat_hours": [8, 20]}, shown)
+    # A field the card does set is still a conflict.
+    assert readers.undo_snapshot_changed(
+        kind,
+        {**shown, "schedules": {"heartbeat": True, "interval": 120}},
+        {**shown, "heartbeat_hours": [8, 20]},
+    )
+
+
+def test_the_wake_prompt_names_the_window_only_when_there_is_one() -> None:
+    rec = member_goals.empty_record()
+    assert goal_reminder.active_hours_line(rec) == ""
+    rec["schedules"].update({"active_from": 8, "active_to": 20})
+    assert goal_reminder.active_hours_line(rec) == " between 08:00 and 20:00"
+
+
+def test_a_stored_window_that_is_not_one_reads_as_the_whole_day() -> None:
+    _seed()
+    slug = _slug(ORDINARY)
+    path = member_goals.member_goals_path(slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"member": ORDINARY, "slug": slug, "schedules": {"active_from": 20, "active_to": 8}}
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    sched = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    assert (sched["active_from"], sched["active_to"]) == member_goals_hours.ACTIVE_HOURS_ALL_DAY
 
 
 # ── the owner's route and its schedule ──
@@ -139,6 +250,32 @@ def test_the_switch_keeps_one_schedule_replaced_when_its_interval_changes(tmp_pa
     )
     assert status == 200 and body["schedules"]["heartbeat"] is False
     assert _schedules(state, slug, "heartbeat") == []
+
+
+def test_the_route_keeps_the_heartbeat_inside_its_active_hours(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    from kiro_crew.cron_service.schedule import compute_next_run_ts
+
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _reminder_state(tmp_path)
+    base = f"/api/members/{slug}/goals"
+    _owner(state, "PUT", base + "/long-term", {"member": ORDINARY, "long_term": "Ship"})
+    window = {"heartbeat": True, "timezone": "UTC", "active_from": 8, "active_to": 20}
+    status, body = _owner(state, "PUT", base + "/schedules", {"member": ORDINARY, **window})
+    assert status == 200, body
+    assert (body["schedules"]["active_from"], body["schedules"]["active_to"]) == (8, 20)
+    (job,) = _schedules(state, slug, "heartbeat")
+    assert job.schedule.cron_expr == "0 8-19 * * *"
+    late = datetime(2026, 11, 13, 23, 0, tzinfo=timezone.utc).timestamp()
+    morning = datetime(2026, 11, 14, 8, 0, tzinfo=timezone.utc).timestamp()
+    assert compute_next_run_ts(job, late) == morning
+    status, body = _owner(
+        state, "PUT", base + "/schedules", {"member": ORDINARY, "active_from": 21}
+    )
+    assert (status, body["code"]) == (400, "invalid_active_hours")
+    assert [j.id for j in _schedules(state, slug, "heartbeat")] == [job.id]
 
 
 def test_the_route_refuses_an_interval_outside_the_list(tmp_path: Path) -> None:
@@ -221,7 +358,7 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
     _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: has_tools)
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
     ((args, kwargs),) = sent
-    assert args[1] is slot and kwargs == {"human_seen": False}
+    assert args[1] is slot and kwargs == {"human_seen": False, "mirror_reply_only": True}
     prompt = args[2]
     assert prompt.startswith("[Heartbeat]")
     assert "Keep docs current" in prompt and "pages reviewed" in prompt
@@ -238,6 +375,25 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
         assert word not in prompt.lower()
 
 
+def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
+    rec = {"goals": [{"id": "g1", "text": "Keep docs current"}], "key_results": [], "schedules": {}}
+    plain = goal_reminder.heartbeat_prompt(rec, has_session_tools=True)
+    tracked = goal_reminder.heartbeat_prompt(rec, has_session_tools=True, ledger=True)
+    assert "bind it to the item" not in plain
+    order = [
+        tracked.index(w)
+        for w in ("item in your work ledger", "session_create", "bind it", "session_send")
+    ]
+    assert order == sorted(order)
+    assert "[Worker report]" in tracked
+    # Without the session tools the ledger changes nothing.
+    assert goal_reminder.heartbeat_prompt(
+        rec, has_session_tools=False, ledger=True
+    ) == goal_reminder.heartbeat_prompt(rec, has_session_tools=False)
+    for word in ("must", "never", "exactly", "do not"):
+        assert word not in goal_reminder._HEARTBEAT_WORKERS_LEDGER.lower()
+
+
 def test_a_wake_skips_like_the_other_check_ins(_floor_monkeypatch) -> None:
     state = FakeState()
     slug, slot = _armed(state)
@@ -247,7 +403,7 @@ def test_a_wake_skips_like_the_other_check_ins(_floor_monkeypatch) -> None:
     )
     _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
     slot.task = DashboardTurn()  # type: ignore[assignment]
-    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the mate is busy"
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is busy"
     slot.task = None
     member_goals.set_schedules(slug, ORDINARY, {"heartbeat": False})
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: switch off or no goal"
@@ -267,7 +423,7 @@ def test_a_turn_that_starts_during_the_tools_check_skips_the_wake(_floor_monkeyp
         return True
 
     _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", busy_meanwhile)
-    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the mate is busy"
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is busy"
     assert sent == []
 
 
@@ -298,7 +454,7 @@ def test_the_session_tools_check_is_the_context_builders_member_backend_answer(
 
     _seed()
     _floor_monkeypatch.setattr(
-        context_mod, "_member_backend_can_dispatch", lambda cfg=None: can_dispatch
+        context_mod, "_member_backend_can_dispatch", lambda cfg=None, crew="": can_dispatch
     )
     _floor_monkeypatch.setattr(
         session_mcp, "session_mcp_server_is_disabled", lambda *_a, **_k: disabled
@@ -337,6 +493,12 @@ def test_a_hidden_turn_carries_no_person_so_nothing_to_do_ends_it(_floor_monkeyp
 
     mate_welcome.dispatch_hidden_turn(State(), Slot(), "[Heartbeat] ...", human_seen=False)
     assert seen["_turn_actor"] == "gateway"
+    # Any other hidden turn mirrors as before; the Heartbeat's stamp reaches the turn.
+    assert seen["_mirror_reply_only"] is False
+    mate_welcome.dispatch_hidden_turn(
+        State(), Slot(), "[Heartbeat] ...", human_seen=False, mirror_reply_only=True
+    )
+    assert seen["_mirror_reply_only"] is True
     flags = {
         "producer_is_user_facing": bool(seen.get("_directive_user_origin")),
         "producer_is_self_wake": bool(seen.get("_directive_self_wake")),
@@ -518,3 +680,118 @@ def test_a_wake_that_cannot_move_anything_ends_at_once(_floor_monkeypatch) -> No
     )
     assert line in prompt
     assert prompt.index(line) < prompt.index("This is your heartbeat")
+
+
+# ── a wake into an unloaded thread ──
+
+
+def _unloaded(state: FakeState, _floor_monkeypatch, *, builds: bool) -> tuple[str, Any, list]:
+    """An armed crewmate whose thread no slot holds, as after a restart."""
+    from kiro_crew.dashboard import chat_persistence, slot_queue_repository
+
+    slug, slot = _armed(state)
+    state._slots.pop(slot.key)
+    loads: list[tuple[str, bool]] = []
+
+    async def rehydrate(st: Any, key: str, *, adopt_closed: bool = False, **_k: Any) -> Any:
+        loads.append((key, adopt_closed))
+        if not builds:
+            return None
+        st._slots[key] = slot
+        return slot
+
+    _floor_monkeypatch.setattr(chat_persistence, "rehydrate_slot_from_history_async", rehydrate)
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: False)
+
+    async def drain(st: Any) -> None:
+        loads.append(("drain", st is state))
+
+    _floor_monkeypatch.setattr(slot_queue_repository, "drain_restored_parked_sends", drain)
+    return slug, slot, loads
+
+
+def test_a_wake_loads_an_unloaded_thread_and_starts_one_turn(_floor_monkeypatch) -> None:
+    state = FakeState()
+    slug, slot, loads = _unloaded(state, _floor_monkeypatch, builds=True)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    # Loaded once, from its transcript, adopting a closed DM thread (the
+    # heartbeat switch stops a wake, not the tab), then the parked-send pass runs.
+    assert loads == [(slot.key, True), ("drain", True)]
+    ((args, kwargs),) = sent
+    assert args[1] is slot and kwargs == {"human_seen": False, "mirror_reply_only": True}
+    assert args[2].startswith("[Heartbeat]")
+    # The next wake finds the thread loaded and loads nothing.
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert len(loads) == 2 and len(sent) == 2
+
+
+def test_a_wake_whose_thread_cannot_be_loaded_says_so(_floor_monkeypatch) -> None:
+    state = FakeState()
+    slug, slot, loads = _unloaded(state, _floor_monkeypatch, builds=False)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.UNLOADABLE_SKIP
+    assert loads == [(slot.key, True)] and sent == []
+
+
+def test_a_loaded_thread_that_is_busy_still_skips(_floor_monkeypatch) -> None:
+    state = FakeState()
+    slug, slot, _loads = _unloaded(state, _floor_monkeypatch, builds=True)
+    slot.task = DashboardTurn()  # type: ignore[assignment]
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is busy"
+    assert sent == []
+
+
+@pytest.mark.parametrize("closer", ["user", "idle-sweep"])
+def test_a_closed_mate_thread_is_reloaded_and_woken(_floor_monkeypatch, closer: str) -> None:
+    """A mate's heartbeat always wakes the mate: a ✕ or an idle sweep does not stop it."""
+    from kiro_crew.dashboard.channel_slots import note_slot_closed
+
+    state = FakeState()
+    slug, slot, loads = _unloaded(state, _floor_monkeypatch, builds=True)
+    # Both closers go through the same close path, which records this tombstone.
+    note_slot_closed(state, slot.key)  # type: ignore[arg-type]
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert loads[0] == (slot.key, True)
+    ((args, _kwargs),) = sent
+    assert args[1] is slot
+
+
+def test_only_a_mate_dm_key_adopts_a_closed_thread(_floor_monkeypatch) -> None:
+    """Any other thread keeps the restore's close-stays-closed rule."""
+    from kiro_crew.dashboard import chat_persistence
+
+    state = FakeState()
+    seen: list[bool] = []
+
+    async def rehydrate(_st: Any, _key: str, *, adopt_closed: bool = False, **_k: Any) -> Any:
+        seen.append(adopt_closed)
+        return None
+
+    _floor_monkeypatch.setattr(chat_persistence, "rehydrate_slot_from_history_async", rehydrate)
+    assert asyncio.run(goal_reminder._load_thread(state, "chat-1-1")) == (
+        goal_reminder.UNLOADABLE_SKIP
+    )
+    assert seen == [False]
+
+
+def test_a_stopping_gateway_loads_no_thread(_floor_monkeypatch) -> None:
+    state = FakeState()
+    slug, _slot, loads = _unloaded(state, _floor_monkeypatch, builds=True)
+    _floor_monkeypatch.setattr(goal_reminder, "gateway_stopping", lambda: True)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.STOPPING_SKIP
+    assert loads == []

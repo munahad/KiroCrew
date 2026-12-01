@@ -70,6 +70,12 @@ class ChannelTurn:
     """A :class:`kiro_crew.messaging.renderer.Renderer`."""
 
     approval_mode: str
+    owner: str
+    """The token this channel's Stop path builds for the sender
+    (``messaging.queue_drain.owner_token``, the one its queue clear uses), so the
+    sender's Stop ends this message while it waits for Shared Crew fair
+    admission and another person's Stop on a shared key does not. ``""`` means
+    no Stop can reach the message's wait."""
     decider: Optional[Any] = None
     """``None`` for channels with no interactive approval affordance
     (deny-by-default for INTERACTIVE mode; ``auto``/``trust`` still work)."""
@@ -134,6 +140,11 @@ class ChannelTurn:
     generated (an auto-nudge cycle) puts its own header before the words the
     operator wrote, and a trigger must not fire on that header. ``None`` matches
     ``user_text``, so every existing adopter is byte-identical."""
+
+    quick_prompts: bool = True
+    """Expand a leading quick-prompt token. A tapped chat option sets it
+    False: the model wrote that label, so it reaches the agent as written.
+    Defaults True, so every existing adopter is byte-identical."""
 
     bind_provider: Optional[Callable[[Any], None]] = None
     """``(provider) -> None``, called once the session's provider exists.
@@ -232,6 +243,17 @@ class ChannelTurn:
     """The cold start's place in the start queues: FOREGROUND only for a message a
     person sent (``person_origin`` on the inbound; rule ``kiro_crew.start_priority``)."""
 
+    still_admitted: Optional[Callable[[], bool]] = None
+    """``() -> bool``, asked in the yield-free pre-stream gate after the claim and
+    every pre-stream await, and again by the provider after its own pre-prompt
+    awaits (a pending MCP change, the prompt build, the wait for the stdin write
+    lock), under that lock right before the prompt is written. ``False`` ends the
+    turn ``DENIED``: the claim released, the provider never prompted, and the
+    channel's renderer left unclosed, so no reply is sent. A channel whose
+    renderer starts something in ``on_turn_start`` that only ``close`` ends (a
+    typing loop, a placeholder) must not pass it. Synchronous because both gates
+    must not await. ``None`` skips the check."""
+
 
 class Drift(Enum):
     """Where ONE dispatcher still differs from the shared pipeline's default.
@@ -311,7 +333,9 @@ class Asker:
     as the legacy ``channel_id=`` keyword. ``route`` is REQUIRED: it is what a
     shutdown refusal spools (``route.text``, never the prompt), and ``None`` says
     this message is never spooled. ``start_priority`` is REQUIRED too, because
-    only the dispatcher knows whether a person sent the message.
+    only the dispatcher knows whether a person sent the message. So is ``owner``,
+    :attr:`ChannelTurn.owner`: whose Stop ends this message while it waits for
+    admission (``""``: nobody's).
 
     ``resumed`` says the key names a session this conversation RESUMED rather than
     created: it runs under its persisted agent and owes no ``set_channel`` and no
@@ -324,12 +348,14 @@ class Asker:
     ends silently (the turn-ceiling and member-memory refusals still render).
     ``model`` reaches a session only at creation. ``agent`` is this
     conversation's own ``/agent`` pick; ``None`` runs the pipeline's agent.
+    ``still_admitted`` is :attr:`ChannelTurn.still_admitted`.
     """
 
     session_key: str
     conversation_id: str
     route: InboundRoute | None
     start_priority: StartPriority
+    owner: str
     audit_caller: str = ""
     reply_to: Any = None
     audience: Audience = Audience.OWNER
@@ -339,6 +365,7 @@ class Asker:
     display_name: str | None = None
     model: str | None = None
     agent: str | None = None
+    still_admitted: Callable[[], bool] | None = None
 
     @property
     def can_prompt(self) -> bool:
@@ -467,6 +494,10 @@ RendererSource = Renderer | Callable[[bool], Awaitable[Renderer]]
 
 class _MonitorGenerationChanged(Exception):
     """The exact conversation a monitor wake was authorized for was replaced."""
+
+
+class _SenderNoLongerAdmitted(Exception):
+    """``ChannelTurn.still_admitted`` answered False at the pre-stream or prompt gate."""
 
 
 def _monitor_result(verdict: Verdict, *, accepted: bool, acquired: bool) -> MonitorDispatchResult:

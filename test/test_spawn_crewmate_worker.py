@@ -188,7 +188,7 @@ async def test_the_worker_run_takes_its_crewmates_backend_route(monkeypatch):
     from kiro_crew.members import is_crewmate_worker_session
 
     _home(owns_file=True)
-    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda backend: None)
+    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: None)
     sessions = _sessions()
     manager = SubagentManager(sessions=sessions, ctx_builder=None)
 
@@ -208,7 +208,7 @@ async def test_a_worker_run_records_its_activity_under_the_crewmate(monkeypatch)
     from kiro_crew import members
 
     _home(owns_file=True)
-    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda backend: None)
+    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: None)
     recorded: list[str] = []
 
     def _record(member, *args, **kwargs):
@@ -231,7 +231,7 @@ async def test_a_worker_run_records_its_activity_under_the_crewmate(monkeypatch)
 async def test_a_worker_run_on_a_backend_without_its_kit_is_refused_by_name(monkeypatch):
     _home(owns_file=True)
     monkeypatch.setattr(
-        mate_worker, "worker_kit_backend_refusal", lambda backend: "set agent.member_acp_backend"
+        mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: "set agent.member_acp_backend"
     )
     sessions = _sessions()
     manager = SubagentManager(sessions=sessions, ctx_builder=None)
@@ -240,3 +240,93 @@ async def test_a_worker_run_on_a_backend_without_its_kit_is_refused_by_name(monk
 
     assert "capability_harness_unsupported: set agent.member_acp_backend" in (info.error or "")
     sessions.get_or_create.assert_not_called()
+
+
+def _pin_harness(stored: str) -> None:
+    """Store crewmate ``alpha``'s own harness pin (``agents.alpha.acp_backend``)."""
+    path = config_dir() / "config.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["agents"]["alpha"]["acp_backend"] = stored
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    loader._invalidate_config_cache()
+
+
+@pytest.fixture
+def _kit_backends(monkeypatch):
+    """Record the backend the worker run is judged on, and let every one through."""
+    from kiro_crew.agent_sdk import backends
+
+    monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas", "claude"}))
+    judged: list[str] = []
+
+    def _judge(backend, *_args, **_kwargs):
+        judged.append(backend)
+        return None
+
+    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", _judge)
+    return judged
+
+
+@pytest.mark.asyncio
+async def test_an_unpinned_worker_run_is_judged_on_the_member_route(_kit_backends):
+    """The crew spawn path hands the WHOLE config to the worker's backend helper:
+    with no pin a default config answers the member route (KAS), never ``""``."""
+    _home(owns_file=True)
+    manager = SubagentManager(sessions=_sessions(), ctx_builder=None)
+
+    info = await _run(manager)
+
+    assert _kit_backends == ["kas"]
+    assert "capability_harness_unsupported" not in (info.error or "")
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_worker_run_is_judged_on_its_crewmates_pin(_kit_backends):
+    _home(owns_file=True)
+    _pin_harness("claude")
+    manager = SubagentManager(sessions=_sessions(), ctx_builder=None)
+
+    await _run(manager)
+
+    assert _kit_backends == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_run_on_an_unstartable_pin_is_refused_before_it_starts(_kit_backends):
+    """A pinned harness this gateway cannot start refuses the run; nothing falls
+    back to another harness and no session is opened."""
+    _home(owns_file=True)
+    _pin_harness("codex")
+    sessions = _sessions()
+    manager = SubagentManager(sessions=sessions, ctx_builder=None)
+
+    info = await _run(manager)
+
+    assert "crewmate_harness_unavailable" in (info.error or "")
+    assert _kit_backends == []
+    sessions.get_or_create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_run_its_pin_cannot_carry_is_refused_naming_the_pin():
+    """The pin, not ``agent.member_acp_backend``, put the worker on the kiro-cli v2
+    launch, so the refusal names the pin; the setting it would otherwise name
+    cannot move it."""
+    _home(owns_file=True)
+    _pin_harness("kiro")
+    sessions = _sessions()
+    manager = SubagentManager(sessions=sessions, ctx_builder=None)
+
+    info = await _run(manager)
+
+    assert "capability_harness_unsupported: " in (info.error or "")
+    assert "alpha is pinned to" in info.error and "(agents.alpha.acp_backend)" in info.error
+    assert "agent.member_acp_backend" not in info.error
+    sessions.get_or_create.assert_not_called()
+
+
+def test_the_worker_backend_refuses_a_config_section():
+    """Handing the helper ``config.agent`` instead of the config is a type error,
+    not a silent "no pin, no member route" answer."""
+    with pytest.raises(TypeError):
+        mate_worker.crewmate_worker_backend(KiroCrewConfig().agent)

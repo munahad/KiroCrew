@@ -39,6 +39,19 @@ commit that touches it. The API needs Chrome/Edge 105, Safari 17.2 or Firefox
 140; older browsers paint no highlight, while match counting and stepping to
 the current match keep working (`utils/domHighlight.ts`).
 
+A `::highlight()` rule is attached to a class (`.code-block::highlight(…)`) or
+limited to `[data-hl-scope]`, written for the scope element and its descendants
+both: `[data-hl-scope]::highlight(name), [data-hl-scope] ::highlight(name)`. A
+bare `::highlight(name)` matches every element of the page, so every style
+recalc builds a highlight style for the sidebar, the menus and the rest of the
+chrome, where nothing is ever highlighted. `data-hl-scope` goes on the element
+a registrar walks for text: the chat bubbles, the previews `ContentRenderer`
+renders, the remote artifact body. Ranges registered outside one paint
+nothing, so a new registrar marks its root. Firefox and Safari do not pass a
+highlight style down to descendants, so neither `:root::highlight(name)` nor
+the scope element alone is enough. `src/test/styleRecalcScope.test.ts` enforces
+the selector shape and the attribute on each root.
+
 Pierre draws a fenced code block into a shadow root. A `TreeWalker` never
 enters it, and a document selection reports a drag inside it as collapsed.
 `utils/pierreShadow.ts` therefore reads the block's source lines for the preview
@@ -63,6 +76,10 @@ hand-rolling:
 There is deliberately no `Select` primitive: use `SimpleSelect`,
 `SettingsSelect`, `SearchableSelect`, or `SettingsMultiSelect` for a searchable
 checkbox list in Settings.
+
+`SettingsToggle` accepts a `labelBadge` for status such as Preview, placed after
+the label and before its info tip. Keep `label` plain text so settings search and
+the switch's accessible name remain unchanged.
 
 `SimpleSelect` accepts optional decorative `optionIcons` alongside its text
 labels. Desktop rows and the selected value show those identities; touch devices
@@ -97,6 +114,9 @@ Other shared modules:
   constrain the text column's height while reserving room for the hand-off.
   `messagePlacement` is `'beside'` by default; `'below'` puts the raw message on
   its own line under a plain-language `title`, and is ignored without a `title`.
+  `actionPlacement="below-on-phone"` puts the hand-off under the message only
+  below `sm` and beside it from `sm` up, in both variants, so a notice that
+  spans a settings card keeps its sentence the row's width on a phone.
 - `Clickable.tsx` (accessible clickable div; see below)
 - `SegmentedControl.tsx` (sliding pill, Framer Motion) — see the switcher rule below.
   It is a WAI-ARIA radiogroup: each segment is `role="radio"` with `aria-checked`
@@ -113,6 +133,10 @@ Other shared modules:
 - `InfoTip.tsx` (the one help-tip pattern: hover or focus reveals, click or tap
   pins, Escape dismisses, and the tip text is the glyph's accessible
   description — see [below](#help-text-description-or-infotip)),
+  `TruncatedText.tsx` (one line cut off with an ellipsis whose full text shows
+  in an `InstantTip` on hover and on keyboard focus; use it instead of
+  `truncate` plus a native `title`, which the macOS desktop app often does not
+  paint and no browser shows on focus),
   `MarkdownRenderer.tsx` (the markdown renderer, with highlight.js
   syntax highlighting; its owners are mapped [below](#the-markdown-renderer)),
   `TypewriterText.tsx`
@@ -191,7 +215,11 @@ a cost, where data goes, a status such as "disabled by instance config". `hint`
 renders an `InfoTip` beside the label; it is for what the control IS, which a
 reader wants once and never again. A row that always shows two lines of prose
 spends attention whether or not it is being read, so the default for an
-explanatory sentence is `hint`, one catalog string per tip. An error is neither: it renders through
+explanatory sentence is `hint`, one catalog string per tip. A long choice-making
+paragraph becomes one short `description` sentence with the full paragraph as the
+`hint`. `SecretField` and `TagListEditor` take the same `hint`, and a
+`SettingsSection` takes one for its introduction, drawn beside the heading instead
+of as a paragraph above the first card. An error is neither: it renders through
 `ErrorNotice` (`AUTOSDE.yaml`, `errors-use-error-notice`), never behind a tip.
 
 `InfoTip` is accessible by construction — keyboard focusable, named by a short
@@ -204,21 +232,34 @@ hover.
 replays for a tap are ignored, because a hint appearing mid-tap can cost the click
 (a real mouse on a touch device still hovers). An anchor whose bubble outranks its
 click — one with no click action, or whose tip carries a warning the user must see
-before acting — opts in with `openOnTap`.
+before acting — opts in with `openOnTap`. Its hint then opens from the replayed
+hover/focus, before the click (FeedbackPill's usage warning does this).
+
+An anchor with no click action at all can instead pass `openOnTouchRelease`,
+false by default, which opens the hint on the touch pointerup itself. It still
+ignores the replayed mouseenter/focus, so it works on a first tap that delivers
+no focus event (Safari need not focus a tapped button) and on a retap of a
+still-focused anchor after a scroll. That hint survives the replay's trailing
+mouseleave and closes on blur, Escape, an anchor-moving scroll or a
+capture-phase pointerdown outside its anchor; a held outcome keeps its hold.
+Only the read-only Conductor mode bolt (`CrewModeMarks`) uses it, and it changes
+nothing for `openOnTap` consumers.
 
 ### The markdown renderer
 
 `components/MarkdownRenderer.tsx` is the renderer's only import path. Its default
 export (the memoized component), its named exports and its module id are what
-the consumers import and what about 150 specs mock, so all three stay there. It
+the consumers import and what more than 250 specs mock, so all three stay there. It
 is also the composition root: what has to be decided in one place lives in it,
 and every other concern has one owner under `components/markdown/`.
 
 | Owner | Holds |
 |---|---|
 | `MarkdownRenderer.tsx` | the ordered remark and rehype chains, and the parser built from them that the source repairs read (`AUTOLINK_PARSER`); `MD_COMPONENTS`, the element-to-renderer map, with the fence `code` override and the link overrides `MdAnchor` / `MdParagraph`; the per-block source passes and their order (`MarkdownBlock`); fence dispatch (`BlockRenderer`); the root component and its providers |
+| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, in that order) that the renderer and the rich-text copy share |
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
+| `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
@@ -229,7 +270,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle |
 | `markdown/useMarkdownTableColumns.tsx` | resizable table columns (the second `ColumnResizer` consumer) |
 | `markdown/markdownSniff.ts` | whether an untagged or generic-tagged fence holds a markdown document, so the transcript may offer it the Formatted \| Raw card |
-| `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images (local-path routing, the layout reserve, the broken-image chip) and the click-to-load gate for remote images, video and audio |
+| `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
 | `markdown/MermaidBlock.tsx` | lazily loaded mermaid, its `initialize` config (`securityLevel: 'strict'`), and the diagram's box and font gates, source view and downloads |
 | `markdown/Lightbox.tsx` | the image viewer and `dispatchLightbox` |
 
@@ -239,16 +280,17 @@ stub in every spec that mocks the renderer. Consumers keep importing from the
 facade for the same reason. The one exception is `markdown/typography.ts`, which
 `FileRenderers.tsx` imports directly: it is plain data with no imports of its
 own, and reading it through the facade would hand the Office preview the
-renderer's stub in every spec that mocks the renderer. Three things must stay in the facade's own text: the
-seven remark/rehype package imports (`test/test_source_providers.py` pins that
-set against the backend converter), `import '../utils/hljs'`
+renderer's stub in every spec that mocks the renderer. Three things must stay in the facade's own text, or
+beside it: the seven remark/rehype package imports, split between the facade and
+`markdown/remarkBase.ts` (`test/test_source_providers.py` reads both files and pins
+that set against the backend converter), `import '../utils/hljs'`
 (`hljsCoreOnly.test.ts`), and the two lines the i18n added-line gate counts, in
 `MdAnchor` and `stripStrayToolUseTags`.
 
 ### The file panel, the chat pane and the browser panel
 
 `components/MarkdownPanel.tsx` (a side-panel file tab), `components/ChatPane.tsx`
-(one chat session in split view or a mate's chat) and
+(one chat session in split view or a Bot's chat) and
 `components/WebPreviewPanel.tsx` (the Browser tab) are facades over sibling owners
 in `components/`. Each facade keeps its module id, its default export and every
 named export: hosts import it, and the specs that mount a host mock it by that id,
@@ -260,6 +302,7 @@ so the panel's effects keep one order.
 |---|---|
 | `MarkdownPanel.tsx` | `Props`, the panel and its two layouts (side panel, full screen), the edit, save, close and navigate guards, comment drafts and their anchor highlight, the line reveal |
 | `MarkdownPanelHeader.tsx` | the header's controls: the breadcrumb, the artifact and knowledge toggles, the ⋯ menu |
+| `markdownPanelPrint.ts` | the ⋯ menu's Print or save as PDF: the live preview marked for the print stylesheet in `sidebar-and-side-panel.css`; Pierre's code wraps on paper through `PIERRE_PRINT_WRAP_CSS` (`pierre/config.ts`) |
 | `useMarkdownPanelFileState.ts` | the file's knowledge-library and artifact-library state |
 | `MarkdownPanelBody.tsx` | the body's blocks: comment hint, missing-file banner, empty-diff notice, diff view, comment overlay, find bar |
 | `markdownPanelSourcePos.ts` | where a selection sits in the source (`resolveSourcePos`, `findCoords`) |
@@ -272,6 +315,7 @@ so the panel's effects keep one order.
 | `useChatPaneDraft.ts` | the pane-local composer draft, parked and restored per slot |
 | `useChatPaneUploads.ts` | uploads, drops, and their per-slot notices |
 | `useChatPanePickers.ts`, `ChatPanePickerMenus.tsx` | the agent and model pickers' data and actions, and their two portaled menus |
+| `ChatPaneCrewModeChip.tsx` | the Conductor Mode chip row above the composer on a new session, run through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
 | `useChatPaneSend.ts` | send, steer, the slash commands the pane intercepts, the message quote, the question card's one-click answer (its 404 fallback, `onFallbackSend`, stays in `ChatPane.tsx`) |
 | `useChatPaneTurnControl.ts` | the Stop press protocol and the run-state reconciliation |
 | `useChatPaneContinue.ts` | the pane's side of Resume: the composer's and the newest error row's offer for the pane's own slot, and the notice when the gateway refuses it. The press and its spinner are `hooks/useContinuePress.ts`, the one ChatPage's `useTurnRecovery` uses too |
@@ -380,12 +424,14 @@ component moved whole, so each one registers its hooks in its BASE order.
 | `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers, the sign-in failure sentences |
 | `RemoteCrewPanelLaunch.tsx` | the setup tab's size, provisioner and prerequisite cards, the launch progress card, the sign-in block |
 | `RemoteCrewPanelCrewRow.tsx` | one crew row (badges, lifecycle actions, inline edit) and the fargate turn-API URL field |
+| `RemoteCrewPanelRestartBanner.tsx` | the "on, but not active yet" banner and its gateway restart button |
 
 The edges between owners are `SecurityPanelTailnet.tsx` to `SecurityPanelPosture.tsx`,
 `SecurityPanelGovernance.tsx` to `SecurityPanelDeniedCommands.tsx`,
 `SecurityPanelDeniedCommands.tsx` to `SecurityPanelTrust.tsx`, and the two Remote Crew
 component owners to `remoteCrewPanelModel.ts` (with `RemoteCrewPanelCrewRow.tsx` to
-`RemoteCrewPanelLaunch.tsx` for the sign-in block). Unlike the panels above, these
+`RemoteCrewPanelLaunch.tsx` for the sign-in block, and `RemoteCrewPanelRestartBanner.tsx`
+to `RemoteCrewPanelCrewRow.tsx` for the banner id Connect names). Unlike the panels above, these
 owners keep their own Settings* primitives and settings-search anchors: each `.tsx`
 owner is mapped to its facade's tab in `PANEL_TAB_MAP`
 (`website/scripts/settingsExtract.ts`), so the extractor and the manual-anchor check
@@ -432,7 +478,17 @@ Rules:
   from the page's global chords — but that isolation follows the React tree, so
   an overlay rendered as a *sibling* of `<Modal>` is outside it. See
   [Keyboard isolation](#keyboard-isolation-dialogs-and-the-overlays-above-them).
-- Dynamic content that updates in place (streaming messages, notifications) uses
+- A dialog a Radix menu item opened returns focus to the menu's trigger on
+  close, and does so from its own unmount, never from the close handler: the
+  dialog's focus restore runs at unmount and would undo an earlier move. The
+  menu side is `useMenuOpensDialog`; the dialog side is `onCloseAutoFocus` on a
+  Radix `DialogContent` (`onDialogCloseAutoFocus`) or `returnFocusTo` on a
+  `Modal` (`openerRef`).
+- A virtualized transcript is not a live region. Scrolling mounts and unmounts
+  rows, so `aria-live` on the scroller would announce old messages again. New
+  messages are spoken through the one stable, offscreen polite live region in
+  `TranscriptLiveRegion`, with `useTranscriptAnnouncement` deciding when its
+  text changes. Small status regions that update in place still use
   `aria-live="polite"`.
 - A navigation rail (a column of buttons that each open a section or page) gives the
   row of the open destination `aria-current="page"` and no other row. A class or an
@@ -442,6 +498,10 @@ Rules:
   `aria-current="true"`.
 - Do not use a raw `<button>`. Use `Btn` / `SendBtn` / `IconButton` (which carry
   the styling), or `Clickable` for a div-based control.
+- A sideways scroller around a table whose cells hold nothing focusable becomes a
+  named Tab stop (`tabIndex={0}`, `role="region"`, an `aria-label`) while it hides
+  columns, as `MarkdownTable.tsx` does. One whose rows hold a control gets none,
+  since focus on the control already scrolls it.
 
 Tooling: `eslint-plugin-jsx-a11y` reports violations at lint time, and
 `@axe-core/react` scans the live DOM in dev mode (findings land in the browser
@@ -480,7 +540,7 @@ Both of those overlays portal to the body-level overlay root (see *Floating
 layers and Crew switches* below) and both paint above the dialog
 at the same `z-[9999]`. Only one of them is inside the boundary. **Sharing a
 stacking context is a paint-order fact and implies nothing about event
-routing** — conflating the two is what kept #6833 open, so do not reason about
+routing** — so do not reason about
 coverage from a z-index.
 
 A dialog rendered inside the App root rather than portalled to the body level
@@ -550,7 +610,8 @@ A bypass is an XSS bug, so there is no "just this once" case.
 The markdown renderer sets no `dangerouslySetInnerHTML`. Raw HTML in markdown
 prose enters its tree only through `rehype-raw`. In the chain
 `MarkdownRenderer.tsx` composes (`rehypeBoundRawDepth`, `rehype-raw`,
-`rehypeMarkFencedCode`, `rehypeUnwrapBlocks`, `rehypeSanitize`, `rehype-katex`)
+`rehypeMarkFencedCode`, `rehypeUnwrapBlocks`, `rehypeSanitize`,
+`rehypeSessionRefPunctuation`, `rehype-katex`)
 the two passes between `rehype-raw` and `rehypeSanitize` only mark and restructure
 the tree; they add no attribute the sanitizer would not judge. Every pass that injects
 elements of its own (the streaming effects, the redaction markers, the stable
@@ -584,17 +645,45 @@ Add a new protocol to `ALLOWED_PROTOCOLS` in that file, and only there. Each
 addition widens what a model-authored or user-pasted link can launch on the host,
 so treat it as a security change, not a formatting one.
 
-How a refused destination RENDERS is part of the contract (issue #9925): the
+In a desktop-app pane (`isDesktopAppPane`), `MdAnchor` opens an editor link
+with `window.open` on a plain click, because the frame's CSP `frame-src`
+refuses an in-place navigation to a custom scheme. Other pages keep in-place
+navigation. In the desktop app that call reaches the window-open handler in
+`website/electron/external-scheme.js`, which asks the user before opening it.
+`DiffBlock` sends that handler a `vscode://file` link to the file it probed when
+a Cmd+click (Ctrl+click off macOS) lands on its Open control or on a new-side
+line number, in a desktop-app window whose gateway the shell confirms is on this
+machine (`canPickFolderNatively`); a plain click is unchanged. A line number takes
+it only where every hunk header carries numbers, and never on a tool call's edit
+card, which counts the replaced text from 1.
+
+How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
-href resolves to the current page — matching `md-notebook/Preview.tsx`'s
-`href ? <a …> : <span>` trade. A test that pins an anchor existing for a
-destination the transform rejects is pinning a defect.
+href resolves to the current page — the `href ? <a …> : <span>` trade. A test
+that pins an anchor existing for a destination the transform rejects is pinning
+a defect.
+
+The inert label is not silent in the chat renderers (`MdAnchor` and Mochi's
+`ChatPanelMarkdown`): it wears a muted dotted underline built from existing
+tokens, and the generic reason `components.markdownRenderer.refused_link_destination`
+as its hover `title` and as visually-hidden text, so touch, keyboard and
+screen-reader users get it too. In `MdAnchor` that text is a `::after`
+pseudo-element fed from `data-refused-reason`, never a text node, so the
+label's DOM text stays what the source renders (inline commenting's
+`resolveSourcePos` aligns text nodes against the source span) and a copied
+message carries no reason; Mochi, which has no stylesheet for it, uses an
+unselectable visually-hidden span. The reason never names the destination. The
+cue covers every input that reaches the guard: the `''` sentinel, an href the
+sanitizer deleted (`javascript:`, `data:`), and a raw `<a>` with no href, which
+arrives in the same absent shape. A named in-page anchor (`name` or `id`) and
+an anchor with no content are targets, not links, and keep the plain span
+(`components/markdown/refusedLinkCue.ts`).
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image
 `src` only**, because `defaultUrlTransform` parses `C:` as an unknown scheme and
-would blank the sender's own uploaded image (issue #3497). The invariant that
+would blank the sender's own uploaded image. The invariant that
 makes it safe: `ImgWithFallback` (`components/markdown/ImgWithFallback.tsx`)
 routes every local path to the same-origin `/api/file-raw` endpoint, so the raw
 filesystem path never reaches the DOM, and
@@ -608,7 +697,7 @@ A root-relative image (`/images/a.png`) inside a previewed file (a
 directory above the file, nearest first, up to eight levels
 (`siteRootImageCandidates`). The leading `/` there usually names the root of the
 repository or site the markdown belongs to — GitHub, Zenn and Docusaurus all
-write images that way (issue #23623) — and nothing in the file says where that
+write images that way — and nothing in the file says where that
 root is. A same-named image in a nearer directory therefore wins over one at
 the real root. Every candidate still goes through `/api/file-raw`, so the fallback
 reads nothing the absolute path could not already ask for. When every candidate
@@ -616,11 +705,10 @@ fails, the broken-image fallback names and probes the path as written, as it
 does for any other image, so its "no longer exists" wording speaks for that path
 alone. That fallback states the failure through an inline `ErrorNotice` beside
 a chip that copies the on-disk path. The notice offers no agent hand-off: the
-renderer also previews unsaved drafts (the meeting note's Preview), and the
+renderer also previews unsaved drafts (the Meetings app's note Preview), and the
 navigation would unmount one. Every surface that
-provides `BasePathCtx` gets this (the file preview, the file explorer, the
-meeting notes sidebar); outside them (chat, artifacts) a leading-slash path
-stays absolute only.
+provides `BasePathCtx` gets this (the file preview, the file explorer); outside
+them (chat, artifacts) a leading-slash path stays absolute only.
 
 To SHOW a gateway path's file name, use `pathBasename` (and
 `stripTrailingSeparators` for a directory) from `utils/pathBasename.ts`, never
@@ -639,7 +727,7 @@ exposes it as `BASE_PATH` (`''` in the stock root build, so every helper is the
 identity).
 
 The transport shims (`installBasePathShims`) and DOM shims
-(`installBasePathDomShims`) rebase `fetch`, `WebSocket`, `EventSource` and
+(`installBasePathDomShims`) rebase `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` and
 URL-valued attributes automatically, so most call sites need no change. But a
 dynamic `import()`, a `window.location` navigation, an `AudioWorklet.addModule`
 load and a direct `window.location.pathname` read reach neither hook: wrap a
@@ -665,7 +753,9 @@ parameters a fetch varies on, so a stale entry cannot serve a different subject.
 Real-time updates arrive on a single WebSocket at `/api/ws`, read through
 `useWebSocket`, which reconnects with capped exponential backoff (1s doubling to a
 10s ceiling) and re-fetches state through Redux on reconnect instead of reloading
-the page.
+the page. The slot list is the exception: the new socket's connect snapshot
+carries it, so the reconnect catch-up reads it over HTTP only when that snapshot
+is empty or does not come (`createReconnectSnapshotWait` in `reconnectCatchUp.ts`).
 
 `src/hooks/useWebSocket.ts` is the composition point and the only import path:
 it holds the frame routing table (one `case` per frame type), the silence
@@ -682,7 +772,8 @@ approvals; question, follow-up and folder cards), `slotList.ts`,
 `bundleReload.ts` (the `dashboard` status frame), `serverState.ts` (the
 server-owned caches), `automationSeed.ts` and `voicePlayback.ts`;
 `workflowRuns.ts` reconciles the workflow rows those frames fold, `attention.ts`
-owns the unread / read-relay rules and the focus senders, and `browserEvents.ts`
+owns the unread / read-relay rules and the focus senders, `serverReads.ts` applies
+the gateway's read times after each slot list, and `browserEvents.ts`
 owns the window events that re-broadcast a frame. `frames.ts` decodes the
 `/api/ws` envelope and types its `FrameData` for the router, and `retiredIds.ts`
 holds the watermarked retired-id logs `approvals.ts` and `composerCards.ts`
@@ -719,6 +810,7 @@ family imports an owner. A module beside them in `src/types/` that is not named
 | `index.chat.ts` | the chat slot row (`ChatSlot`) with its turn identity and the `chat_done` payload, its todo list, MCP report and channel links; sidebar folders, tags and board lanes; transcript messages and the slot detail read; subagent and tool activity; content blocks; notifications and their channels; approvals; history session rows |
 | `index.sources.ts` | pull requests, issues, the source provider id, an app repository's contributors |
 | `index.artifacts.ts` | artifacts and their publication, publishing providers, forks, remote listings, session docs, folders, events, comments, web-app metadata |
+| `index.sharedCrew.ts` | Shared Crew attribution: the browser-facing principal and its display snapshot, a session's creator, availability and trigger |
 
 Redux Toolkit (`src/store/index.ts`) holds the cross-page shell state in **four**
 slices:
@@ -788,6 +880,11 @@ Two habits belong to the same concern:
 
 - Framer Motion for orchestrated component transitions: enter/exit, layout
   animations, gesture-driven motion.
+- `src/AppMotionConfig.tsx` wraps the whole render tree in
+  `<MotionConfig reducedMotion="user">`, so under the system "reduce motion"
+  setting Framer skips position and size animations (`x`/`y`, scale, rotate,
+  `width`/`height`, `top`/`left`, layout) and keeps opacity and colour, so a
+  new component needs no `useReducedMotion()` of its own for those.
 - Tailwind `transition-*` for simple state changes (hover, toggle, color).
 - Tailwind `animate-*` for simple indicators (spin, pulse) and the shared
   `animate-rise` / `animate-scale-in` entrances.
@@ -855,8 +952,9 @@ files own it:
   the same rule through `hooks/useTouchReplay.ts`: spread its `pointerProps` on
   the anchor and return early while `fromTouch()` is true, as `useNavTip`,
   `useHoverIntent`, `RefLink` and `MarkdownToc` do), and
-  emits the iOS safe-area utilities (`p-safe`, `top-safe-offset-*`, …) as
-  `@utility` blocks. Adding a utility for a new token means adding one
+  emits the iOS safe-area utilities (`p-safe`, `p-safe-or-*`, `top-safe-offset-*`, …) as
+  `@utility` blocks; `--safe-area-x` in `src/styles/design-tokens.css` is the wider
+  side inset, for a width taken from the viewport. Adding a utility for a new token means adding one
   `--color-<token>: var(--<token>)` line here; `scripts/check-phantom-classes.mjs`
   compiles against this file to catch a utility whose token was never declared.
 - `src/index.css` — the entry, read top to bottom in cascade order. First the
@@ -864,7 +962,10 @@ files own it:
   layers, emits `@tailwind utilities` UNLAYERED (see the header comment there:
   the component CSS after it was written against v3's unlayered utilities and
   must keep competing with them on plain specificity), and lists the template
-  sources with `@source`. Then the Preflight compensation, three v3 Preflight
+  sources with `@source`. It also imports `src/tailwind-adopted-app-classes.css`,
+  the generated, append-only list of utilities adopted former built-ins use
+  (theming-contract, *Adopted apps' utilities*); never hand-edit it. Then the
+  Preflight compensation, three v3 Preflight
   defaults restored as token-backed base rules (default border colour
   `var(--border)`, placeholder colour `var(--muted)`, `cursor: pointer` on
   enabled buttons). Then the imports of `font-faces.css`, `design-tokens.css` and
@@ -872,7 +973,7 @@ files own it:
   global `:focus-visible` ring, the reduced-motion cut, the scroll-only
   scrollbar)
   and, unlayered, the ambient backdrop and the app-icon tints; then the imports
-  of the other eight partials. Tailwind inlines each `@import` where it stands,
+  of the other ten partials. Tailwind inlines each `@import` where it stands,
   so the import order IS the cascade order: never reorder the imports, and put a
   new rule in the partial that owns its surface.
 - `src/styles/*.css` — the partials `index.css` imports, listed here in import
@@ -886,8 +987,9 @@ files own it:
   - `chat-transcript.css` owns what a chat message paints and how it streams in.
     Strays: the composer's prompt-optimize overlay and approval glow, the update
     card's indeterminate progress bar, `.animate-shimmer`, the custom-font
-    ligature toggle, the Kiro-theme overrides of nav, session-row and shell
-    chrome, and the workspace-tree token mapping.
+    ligature toggle, the rich-text composer's font stacks, the Kiro-theme
+    overrides of nav, session-row and shell chrome, and the workspace-tree token
+    mapping.
   - `scrollbars-and-touch-hit.css` owns the horizontal edge-fade mask for code
     and diff blocks and the 44px touch hit areas. Strays: the send-button sweep (`.btn-sweep`), the card
     hover glow (`.card-glow`) and the stat top-line accent (`.stat-accent`).
@@ -897,9 +999,13 @@ files own it:
     the focus rings and the swatch hover cue. Strays: table striping, the
     follow-up chip width cap, the skill-load heading sizes and the highlight.js
     colours.
-  - `sidebar-and-side-panel.css` owns session and folder rows, the list dock and
-    the side-panel tab strip. Strays: the inline lucide icon size and the
-    panel-icon pane morph.
+  - `sidebar-and-side-panel.css` owns session and folder rows, the list dock,
+    the side-panel tab strip and the file preview's print layout. Strays: the
+    inline lucide icon size and the panel-icon pane morph.
+  - `crew-mode.css` owns conductor mode's marks: the accent token, the ghost
+    badge (`.crew-grad`), the text gradient on the welcome title and the pressed
+    composer chip, the current crew card, the progress track and the turn-on
+    effect.
   - `highlights-and-page-zoom.css` owns search, find and comment highlights and
     the coarse-pointer rules that stop page zoom. Strays: the artifact toolbar
     button heights and the mobile sessions-drawer width.
@@ -908,13 +1014,39 @@ files own it:
     settings icon-tile and goal-mark tokens, the dock pass-through and the
     global reduced-motion transition reset.
   - `content-fit.css` owns the rules that make content fit its box: font-metric
-    compensation on the nav rail, the crew-chip cut edge, image and spacer
-    reservations, the pane-dim token and the markdown-table breakout.
+    compensation on the nav rail, the Hindi and Bengali letter-spacing reset,
+    the crew-chip cut edge, image and spacer reservations, the pane-dim token
+    and the markdown-table breakout.
+  - `layout-morph.css` owns the view-transition keyframes for the phone/desktop
+    form switch (`lib/layoutFormTransition.ts`), scoped to `[data-layout-morph]`
+    so nothing in it applies at rest.
 
   `cli-mode.css`, `message-font-size.css` and `crew-notes.css` in the same
   directory are imported by `main.tsx` instead. A test that measures the
   stylesheet's source text reads it through `src/test/indexCssSource.ts`
   (`readIndexCss()`), which splices every partial in at its import.
+
+  No selector may continue past a `[style…]` attribute match (`[style*="x"] .y`).
+  Chrome keys such a rule on the `style` attribute, so every inline style write on
+  any element (each Framer animation frame, a drawer drag) restyles that element's
+  whole subtree. Anchor on a data attribute instead, as `cli-mode.css` does with
+  `[data-chat-scope]`. `src/test/styleAttributeSelectorAnchor.test.ts` enforces it.
+
+  Three more rules keep one inserted node from restyling the whole app. Every
+  Radix layer inserts a focus guard at the start of `<body>` when it opens, so
+  each of these costs a full style recalc per open and per close;
+  `src/test/styleRecalcScope.test.ts` enforces them.
+  - No sibling combinator between two compounds that name no class, id, tag or
+    attribute (`* + *`, `:not(…) ~ :not(…)`, the `[&>*+*]:` variant). Chrome has
+    nothing to key such a rule on, so a node inserted anywhere restyles the whole
+    subtree of the elements after it. Write "all but the first" as
+    `:not(:first-child)`, or give the left side a class.
+  - `#root` is never the first element of `<body>` (`index.html` keeps an empty
+    hidden element before it): the element that loses `:first-child` to the focus
+    guard has its subtree restyled.
+  - The custom property the scroll lock writes on `<body>`
+    (`--removed-body-scroll-bar-size`) stays registered with `@property` as
+    non-inherited. Unregistered, it inherits to every element.
 
 The build runs through `@tailwindcss/vite`; there is no PostCSS config. A
 downstream edition's sources are added to the content scan by
@@ -1037,7 +1169,11 @@ path with unchanged ranges folded. The content limit is measured in JavaScript U
 code units rather than encoded bytes so the guard stays allocation-free while an
 editor changes. Editable live diffs use the same
 predicate and degrade to the ordinary editable file surface rather than becoming
-read-only. Do not duplicate or weaken the limits at call sites.
+read-only; the editor reports that drop through `onLiveDiffDegraded`, and a
+Files panel tab in diff mode then shows a clean buffer's read-only diff view in
+its place. There, and only on the visible tab, the pair starts its worker diff
+without the click (`autoLineByLine`); chat file cards and the Turn Diff tab stay
+click-to-start. Do not duplicate or weaken the limits at call sites.
 
 ## Typography scale
 
@@ -1061,7 +1197,12 @@ To add one:
 2. Export it as the module default.
 3. Add one entry to `BUILTIN_COMPONENT_REGISTRY` (a `BuiltinAppEntry`):
    `'/my-app': { component: lazy(() => import('./my-app/MyAppPage')), appId: '<app.json name>' }`.
-   `appId` must equal the `name` in the app's `app.json` manifest.
+   `appId` must equal the `name` in the app's `app.json` manifest. A page that
+   opens an absolute path handed to it in its URL also sets `opensPathParam` to
+   the query parameter it reads (`<route>?<param>=<path>`). The file viewer's ⋯
+   menu then offers "Open in <app>" for it through `src/apps/pathOpener.ts`,
+   which names no app: it takes the first such entry whose app is enabled and
+   routed natively.
 4. Declare `ui.pages` in the app's `app.json` manifest, and its `ui.icon` name.
 5. If the icon is not already in `src/apps/builtinIcons.tsx`, add it to
    `BUILTIN_ICON_REGISTRY` (Lucide element, `size={16}`).
@@ -1072,6 +1213,13 @@ against `location.pathname` only, so a multi-segment, query, or hash route would
 register and then never resolve. The same constraint and the reasoning behind it
 are in [extension-seams](extension-seams.md), which covers registering routes and
 icons from a downstream edition instead of editing the seed maps.
+
+A builtin page still renders while its app is off, and the app's proxied API
+(`/apps/<name>/api/*`) then refuses every call with `code: "app_not_enabled"`.
+Throw `toApiError` from the page's fetch helpers so the code survives, test it
+with `isAppNotEnabledError` (`src/api/apiError.ts`), and show the disabled-app
+copy (`components.appHost.this_app_is_disabled`) with a way to Apps instead of
+the call's error. File Explorer and Workflows do this.
 
 ## Crew capability drafts
 

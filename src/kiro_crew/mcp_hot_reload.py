@@ -16,6 +16,12 @@ that engine watches a file: :func:`live_sessions_apply_mcp_live` is the gate
 over both mechanisms, and the dashboard marks every re-injecting provider in
 the same breath as it skips the reset.
 
+Strands applies it by a third: its CLI reads MCP servers once, from the
+``--mcp-config`` file written at launch, so Crew relaunches the process with a
+fresh file at the session's next turn boundary and ``session/load``-s the same
+id (:data:`ACP_BACKENDS_MCP_RELAUNCH_RELOAD`, performed by
+:mod:`kiro_crew.acp.relaunch_reload`). The writer marks those providers too.
+
 Everything here is the gate for skipping that reset, so it fails CLOSED: a
 session on a backend outside both sets, one whose handshake reported no
 version, or one below the hot-reload floor all answer False and the reset keeps
@@ -157,38 +163,78 @@ def provider_reinjects_mcp(provider: Any) -> bool:
     return getattr(provider, "mcp_config_wire_reinject", False) is True
 
 
+def provider_relaunches_for_mcp(provider: Any) -> bool:
+    """Whether ONE live provider relaunches and reloads its session at its next turn.
+
+    Reads ``LLMProvider.mcp_config_relaunch_reload`` (default False, harness-parity
+    H14); the ACP implementation answers from :data:`ACP_BACKENDS_MCP_RELAUNCH_RELOAD`
+    membership. Only a literal ``True`` counts, and a provider with no such
+    attribute answers False.
+    """
+    return getattr(provider, "mcp_config_relaunch_reload", False) is True
+
+
 def live_sessions_apply_mcp_live(providers: Iterable[Any]) -> bool:
     """Whether EVERY live provider applies an MCP config change without a reset.
 
-    Each may do so by either mechanism: its process reconciles the file itself
-    (:func:`provider_hot_reloads`) or Crew re-sends its projection at the next
-    turn boundary (:func:`provider_reinjects_mcp`). The all-or-nothing shape and
-    the empty-means-True answer are :func:`live_sessions_hot_reload`'s, for the
-    same reasons. Deciding is all this does: a caller that skips the reset on a
-    True answer MUST then call :func:`mark_reinjecting_providers`, or the
-    re-injecting sessions keep their old set with nothing red to say why.
+    Each may do so by any of three mechanisms: its process reconciles the file
+    itself (:func:`provider_hot_reloads`), Crew re-sends its projection at the
+    next turn boundary (:func:`provider_reinjects_mcp`), or Crew relaunches its
+    process and reloads the session at the next turn boundary
+    (:func:`provider_relaunches_for_mcp`). The all-or-nothing shape and the
+    empty-means-True answer are :func:`live_sessions_hot_reload`'s, for the same
+    reasons. Deciding is all this does: a caller that skips the reset on a True
+    answer MUST then call :func:`mark_reinjecting_providers`, or the marked kinds
+    keep their old set with nothing red to say why.
     """
     for provider in providers:
-        if not (provider_hot_reloads(provider) or provider_reinjects_mcp(provider)):
+        if not (
+            provider_hot_reloads(provider)
+            or provider_reinjects_mcp(provider)
+            or provider_relaunches_for_mcp(provider)
+        ):
             return False
     return True
 
 
 def mark_reinjecting_providers(providers: Iterable[Any]) -> int:
-    """Tell every re-injecting provider that an MCP config change is due.
+    """Tell every provider that applies a change at its next turn that one is due.
 
-    Returns how many were marked. A provider that does not re-inject is left
-    alone: a hot-reloading one is already watching the file, and the gate that
-    led here refused anything else. The mark is a flag the provider applies at
-    its own next turn boundary, so this is synchronous and never touches the
-    wire.
+    Covers the re-injecting and the relaunching providers. Returns how many were
+    marked. Any other provider is left alone: a hot-reloading one is already
+    watching the file, and the gate that led here refused anything else. The mark
+    is a flag the provider applies at its own next turn boundary, so this is
+    synchronous and never touches the wire.
     """
     marked = 0
     for provider in providers:
-        if not provider_reinjects_mcp(provider):
+        if not (provider_reinjects_mcp(provider) or provider_relaunches_for_mcp(provider)):
             continue
         mark = getattr(provider, "mark_mcp_config_changed", None)
         if callable(mark):
             mark()
             marked += 1
+    return marked
+
+
+def mark_sessions_for_mcp_change(sessions: Any) -> int:
+    """Mark every open and pre-warmed session that applies an MCP change at its next turn.
+
+    *sessions* is the gateway's session manager. Its registered providers and its
+    warm pool are marked through :func:`mark_reinjecting_providers`; a warm-pool fill
+    between its start and its enqueue is in neither snapshot, so the manager's own
+    ``mark_mcp_config_changed`` fence is bumped too and the pool marks that provider
+    at its enqueue. Every other session is left as it is: this never resets one.
+    Returns how many were marked.
+    """
+    marked = mark_reinjecting_providers(
+        list(sessions.active_providers()) + list(sessions.warm_providers())
+    )
+    fence = getattr(sessions, "mark_mcp_config_changed", None)
+    if callable(fence):
+        fence()
+    if marked:
+        logger.info(
+            "MCP config changed: %d live session(s) will apply it at their next turn", marked
+        )
     return marked

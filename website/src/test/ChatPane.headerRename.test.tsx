@@ -65,7 +65,7 @@ function makeStore() {
   })
 }
 
-function renderPane() {
+function renderPane(onSplitRight?: () => void) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = makeStore()
   const utils = render(
@@ -73,7 +73,7 @@ function renderPane() {
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={SLOT} onRemove={() => {}} />
+            <ChatPane slotKey={SLOT} onRemove={() => {}} onSplitRight={onSplitRight} />
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -158,7 +158,7 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     act(() => { fireEvent.change(input, { target: { value: 'Never lands' } }) })
     act(() => { fireEvent.blur(input) })
     const notice = await screen.findByTestId('chat-pane-title-error')
-    expect(notice.textContent).toContain("Couldn't rename the session")
+    expect(notice.textContent).toContain("Couldn't rename the session to “Never lands”")
     await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
     expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
   })
@@ -175,7 +175,7 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     act(() => { fireEvent.blur(input) })
     expect(storeTitle(store)).toBe('Refused offline')
     const notice = await screen.findByTestId('chat-pane-title-error')
-    expect(notice.textContent).toContain("Couldn't rename the session")
+    expect(notice.textContent).toContain("Couldn't rename the session to “Refused offline”")
     expect(notice.textContent).toContain('gateway down')
     await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
     expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
@@ -208,6 +208,13 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     await act(async () => { release({ title: 'Generated title' }) })
     expect(await screen.findByText('Generated title')).toBeTruthy()
     expect(screen.queryByTestId('chat-pane-title-error')).toBeNull()
+  })
+})
+
+describe('ChatPane header — split-right control', () => {
+  it('names the split chord the keyboard has in its hover text', async () => {
+    renderPane(() => {})
+    expect((await screen.findByRole('button', { name: 'Split right' })).getAttribute('title')).toBe('Split right (Ctrl+D)')
   })
 })
 

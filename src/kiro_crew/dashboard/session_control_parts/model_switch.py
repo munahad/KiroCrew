@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -30,11 +31,12 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.target_authorization import authorize_target
+from kiro_crew.dashboard.session_control_parts.turn_control import _name_attached
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import slot_switch_session_lock
 from kiro_crew.members import select_provider_backend
 from kiro_crew.messaging.link import is_channel_session_key
-from kiro_crew.security import redact
+from kiro_crew.security import redact, refuses
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -71,7 +73,7 @@ async def set_model_target(
     to force it stops the target first (``session_stop``) and retries. A later
     pick replaces an earlier one that has not been applied yet.
 
-    Two picks the picker allows are refused here. "Auto (Jev)" arms per-turn
+    Two picks the picker allows are refused here. "Auto (decision model)" arms per-turn
     routing, which the model route keeps owner-only. A crew-bound (remote)
     target runs its turns on the peer, where this pick would never be applied.
 
@@ -138,13 +140,13 @@ async def set_model_target(
             or folded in _JEV_ROUTE_SPELLINGS
         ):
             raise SessionControlError(
-                "Auto and Auto (Jev) can only be picked by the owner from the model picker",
+                "Auto and Auto (decision model) can only be picked by the owner from the model picker",
                 code="model_owner_only",
                 status=403,
             )
         if not model:
             raise SessionControlError("model is required", code="model_rejected", status=400)
-        if redact(model) != model:
+        if refuses(model, redact):
             # The pick is stored on the slot and broadcast to every dashboard, so a
             # credential-shaped argument is refused rather than persisted.
             raise SessionControlError(
@@ -153,8 +155,10 @@ async def set_model_target(
                 status=400,
             )
         model_name = _normalize_model(model)
+    loaded_cfg = None
     try:
-        agent_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).agent
+        loaded_cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        agent_cfg = loaded_cfg.agent
         provider = agent_cfg.provider
         member_backend, default_backend = agent_cfg.member_acp_backend, agent_cfg.acp_backend
     except Exception:  # pragma: no cover - config load is resilient
@@ -183,7 +187,31 @@ async def set_model_target(
     # resolved through the same member-aware gate the provider factory uses: a
     # member DM routes to agent.member_acp_backend, which can differ from the
     # configured default, and a Claude backend takes canonical keys as wire ids.
-    backend = select_provider_backend(effective_session_key(slot), member_backend, default_backend)
+    # A crewmate's own harness pin outranks both, and one that cannot start
+    # refuses the pick (fail closed) rather than judging it for another harness.
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_backend_pin
+
+    target_key = effective_session_key(slot)
+    # A session created on a harness is judged on that harness.
+    from kiro_crew.members import session_backend_pick
+
+    pick = session_backend_pick(target_key)
+    try:
+        backend = (
+            select_provider_backend(
+                target_key,
+                member_backend,
+                default_backend,
+                backend_override=pick,
+                crew_backend=crewmate_backend_pin(loaded_cfg, target_key) if pick is None else None,
+            )
+            if loaded_cfg is not None
+            else select_provider_backend(
+                target_key, member_backend, default_backend, crew_backend=None
+            )
+        )
+    except CrewmateHarnessUnavailable as exc:
+        raise SessionControlError(str(exc), code=exc.code, status=409) from None
     target_provider = (
         provider if is_claude_code(provider) else capabilities_for(backend).provider_seam
     )
@@ -213,7 +241,7 @@ async def set_model_target(
             raise _target_busy_error()
         children = await _subagents_attached_response(state, slot, session_key, "set_model")
         if children is not None:
-            raise _target_busy_error()
+            raise _target_busy_error(json.loads(children.text or "{}"))
         # The await above can let a turn start, or the target be replaced,
         # linked or mirrored; re-run the idle check and the gate synchronously
         # right before storing the pick.
@@ -225,8 +253,9 @@ async def set_model_target(
         # the generation inside that window would store a value the rollback
         # then invalidates, and the next turn would silently drop the pick.
         # Nothing awaits between here and the store below, so this check
-        # holds until the pick is recorded.
-        if slot._model_pick_lock.locked():
+        # holds until the pick is recorded. The generation is shared by every tab
+        # on the conversation, so a picker running through any of them counts.
+        if _picker_in_flight(state, slot):
             raise _target_busy_error()
         # The effort dropdown holds the per-session switch lock across its
         # commit, its live push and any rollback. A level captured inside that
@@ -419,18 +448,26 @@ def model_switch_deferred(state: "DashboardState", slot: "_ChatSlot") -> str:
     deferred reset: a queued ``session_set_model`` pick and an Issue Radar crew's
     triage switch. Two reasons, both about a switch the next turn would not see:
 
-    * a model-picker switch is mid-transaction -- its pick generation is
-      provisional and may still roll back, so the next turn start decides against
-      the settled generation;
+    * a model-picker switch is mid-transaction through any tab on the
+      conversation -- its pick generation is provisional and may still roll back,
+      so the next turn start decides against the settled generation;
     * another slot drives the same session and has a turn in flight (or is
       cold-starting it) -- a commit now would reset nothing that turn can see, since
       get_or_create attaches to that session on its old model.
     """
-    if slot._model_pick_lock.locked():
+    if _picker_in_flight(state, slot):
         return "picker in flight"
     if _another_alias_is_mid_turn(state, slot):
         return "alias mid-turn"
     return ""
+
+
+def _picker_in_flight(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether a model-picker transaction holds the pick lock of any tab sharing *slot*'s pick."""
+    # Imported here: an owner's module-level name is served by the session_control facade.
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
+    return any(tab._model_pick_lock.locked() for tab in binding_tabs(state, slot))
 
 
 def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
@@ -439,12 +476,17 @@ def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
     Armed only when a session can still be on the old model: one already
     registered, or an eager spawn in flight that may register one before
     get_or_create. With neither, get_or_create cold-starts on the new model, and
-    an armed reset would tear that session down at turn end for nothing.
+    an armed reset would tear that session down at turn end for nothing. Armed for
+    every tab holding *slot*'s binding, as a project change is: they share the
+    model and the session, so a peer left unarmed would reuse it on the old model.
     """
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
     key = effective_session_key(slot)
     eager = slot._eager_spawn_task
     if state.sessions.get_provider(key) is not None or (eager is not None and not eager.done()):
-        slot._pending_reset_history_key = slot._pending_reset_history_key or key
+        for tab in binding_tabs(state, slot):
+            tab._pending_reset_history_key = tab._pending_reset_history_key or key
 
 
 async def apply_deferred_model_switch(
@@ -477,8 +519,8 @@ async def apply_deferred_model_switch(
     available — no ACP provider, an unrepresentable target, a failed call, or a
     model the account cannot run, where the cold start's withheld-pin handling
     is the surface that tells the user. A session still busy — another alias
-    mid-turn, or a picker transaction holding ``_model_pick_lock`` — keeps the
-    pick deferred for a later boundary; the committed ``slot.model`` is what
+    mid-turn, or a picker transaction holding any tab's ``_model_pick_lock`` — keeps
+    the pick deferred for a later boundary; the committed ``slot.model`` is what
     any cold start reads meanwhile, so a restart loses nothing.
 
     ``session_lock_held`` is passed by ``turn_admission``, which has ALREADY
@@ -516,7 +558,7 @@ async def apply_deferred_model_switch(
         subagents_attached_async,
     )
 
-    if slot._model_pick_lock.locked() or _another_alias_is_mid_turn(state, slot):
+    if _picker_in_flight(state, slot) or _another_alias_is_mid_turn(state, slot):
         logger.info("Slot %s deferred model switch waits: session still busy", slot.key)
         return False
     # The marker is NOT cleared here. Everything below can be cancelled at the
@@ -562,7 +604,9 @@ async def apply_deferred_model_switch(
         model = slot.model or "auto"
         provider = state.sessions.get_provider(session_key)
         try:
-            went_live = await _try_live_model_switch(slot.key, slot, provider, model)
+            # The pick as committed, not ``model``: on KAS ``""`` (Inherited) is no
+            # Auto pick and lands by the reset, as the idle pick does.
+            went_live = await _try_live_model_switch(slot.key, slot, provider, slot.model)
         except AcpModelUnavailable as exc:
             # The reset below cold-starts on the committed pin; the account
             # cannot run it, so the cold start withholds it and the slot's
@@ -767,14 +811,12 @@ def apply_pending_model_pick(state: "DashboardState", slot: "_ChatSlot") -> bool
         return False
     changed = False
     if model is not None:
-        # A fallback serving the session means the wire model differs from the
-        # pin, so an equal pin still needs the session reset, as the picker
-        # treats it.
-        changed = (
-            (slot.model or "") != model
-            or bool(slot._active_fallback_model)
-            or bool(slot._refusal_fallback_primary)
-        )
+        # A fallback serving the session, recorded on any tab sharing the pick,
+        # means the wire model differs from the pin, so an equal pin still needs
+        # the session reset, as the picker treats it.
+        from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
+
+        changed = (slot.model or "") != model or fallback_serves_binding(state, slot)
         slot.model = model
         # A concrete pick answers the routing question, as it does from the picker.
         slot.jev_route = False
@@ -908,12 +950,28 @@ async def land_model_pick_after_channel_turn(state: "DashboardState", slot: "_Ch
     # starts while the switch awaits its reply would read the same stdout.
     # Taken without waiting: a turn that already holds the lease lands the pick
     # at its own release.
-    lease_key = state.sessions._fold_key(effective_session_key(slot))
-    if slot_switch_session_lock(effective_session_key(slot)).locked():
-        # A dashboard switch or turn start holds the session lock and may be
-        # waiting for this lease; taking the lease first would deadlock it.
+    session_key = effective_session_key(slot)
+    lease_key = state.sessions._fold_key(session_key)
+    if slot_switch_session_lock(session_key).locked():
+        # Taking the lease while a dashboard switch or turn start holds the
+        # session lock would leave the live switch below waiting for that lock
+        # with the lease held.
         return
     if not await state.sessions.try_acquire(lease_key):
+        return
+    if (
+        state.sessions._fold_key(effective_session_key(slot)) != lease_key
+        or slot_switch_session_lock(session_key).locked()
+    ):
+        # ``try_acquire`` awaits the Kiro account check before taking the lease.
+        # The slot can be rebound or the session lock taken during that wait.
+        # Without this check, the live switch could act without its session's
+        # lease or wait for the lock while holding this lease, which makes every
+        # other caller see the session as busy.
+        #
+        # Release before registering this landing so the release observer
+        # schedules another attempt. It returns above while the lock stays held.
+        state.sessions.release(lease_key, wake_queue=True)
         return
     _LANDING_LEASES.add(lease_key)
     try:
@@ -937,17 +995,24 @@ def landing_holds_lease(key: str) -> bool:
     return key in _LANDING_LEASES
 
 
-#: Lowercased spellings of the picker's Jev entry that ``session_set_model``
-#: refuses alongside the exact sentinel: its display label and any case of the
-#: sentinel id. Owner-only, like the sentinel itself.
-_JEV_ROUTE_SPELLINGS = frozenset({"auto (jev)", "auto:jev"})
+#: Lowercased spellings of the picker's decision-model entry that
+#: ``session_set_model`` refuses alongside the exact sentinel: its display
+#: label (the current one and the one older clients still show) and any case of
+#: the sentinel id. Owner-only, like the sentinel itself.
+_JEV_ROUTE_SPELLINGS = frozenset({"auto (decision model)", "auto (jev)", "auto:jev"})
 
 
-def _target_busy_error() -> SessionControlError:
-    """The refusal ``set_model_target`` gives a target with work in flight."""
+def _target_busy_error(body: dict[str, Any] | None = None) -> SessionControlError:
+    """The refusal ``set_model_target`` gives a target with work in flight.
+
+    *body* is the refusing 409's, so a sub-agent refusal names what to stop.
+    """
     return SessionControlError(
-        "session busy, model not changed: it has a turn or sub-agents in flight. "
-        "Stop it with session_stop and retry once it is idle.",
+        _name_attached(
+            "session busy, model not changed: it has a turn or sub-agents in flight. "
+            "Stop it with session_stop and retry once it is idle.",
+            body,
+        ),
         code="target_busy",
         status=409,
     )

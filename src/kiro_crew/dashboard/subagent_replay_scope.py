@@ -17,6 +17,10 @@ the data home:
    replays for one socket on one background task, so the socket's receive loop
    never waits on a fold and a re-subscribe or a focus change while a replay runs
    is queued behind it instead of starting a second one beside it.
+4. **Its own pool.** The replay reads run on :func:`replay_executor`, never on the
+   loop's default executor, which DNS and every ``asyncio.to_thread`` endpoint
+   share, nor on ``discovery_executor``, which chat turns and ``/`` wait on. A
+   reconnect burst from many tabs queues among itself.
 
 This module owns no permission decision. Every frame the replay produces still
 goes through the socket's ownership and scope gates in ``ws.py``.
@@ -25,11 +29,13 @@ goes through the socket's ownership and scope gates in ``ws.py``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -305,7 +311,7 @@ class UnitRowsCache:
 
     def __init__(self, *, max_units: int = _MAX_UNITS) -> None:
         self._lock = threading.Lock()
-        self._rows: OrderedDict[str, tuple[tuple, str | None, dict, float]] = OrderedDict()
+        self._rows: OrderedDict[str, tuple[tuple, str | None, dict, float, bool]] = OrderedDict()
         self._folding: dict[str, threading.Event] = {}
         self._max_units = max_units
         #: Folds actually run, for tests and benchmarks.
@@ -316,7 +322,7 @@ class UnitRowsCache:
             self._rows.clear()
             self.folds = 0
 
-    def _cached(self, directory: str, identity: tuple) -> tuple[str | None, dict] | None:
+    def _cached(self, directory: str, identity: tuple) -> tuple[str | None, dict, bool] | None:
         with self._lock:
             held = self._rows.get(directory)
             if held is None or held[0] != identity:
@@ -324,23 +330,26 @@ class UnitRowsCache:
             if held[1] is None and time.monotonic() - held[3] >= UNOWNED_RETRY_SECS:
                 return None
             self._rows.move_to_end(directory)
-            return held[1], held[2]
+            return held[1], held[2], held[4]
 
-    def _fold(self, unit_id: str) -> tuple[str | None, dict]:
-        """The owner and ``subagents`` rows, folded now."""
+    def _fold(self, unit_id: str) -> tuple[str | None, dict, bool]:
+        """The owner, ``subagents`` rows and whether the fold's retain cap cut a finished run."""
         from kiro_crew.crew_log import projection as _projection
         from kiro_crew.crew_log import read as _crew_log_read
+        from kiro_crew.crew_log.projection_side_panel import OPEN_RETAIN_LIMIT
 
         recorded = _crew_log_read.recorded_class(unit_id)
-        rows = (
-            _projection.fold_session(unit_id, ("subagents",))
-            .projection("subagents")
-            .value.get("by_id")
-            or {}
-        )
+        value = _projection.fold_session(unit_id, ("subagents",)).projection("subagents").value
+        rows = value.get("by_id") or {}
+        # Past the limit the fold keeps the FIRST dispatches, so the cut ones are
+        # the newest and no row count here can say how many of them are finished;
+        # a cut one that finished left a closer that matched no row.
+        retained = len(rows) + int(value.get("dismissed") or 0)
+        unmatched = int((value.get("totals") or {}).get("closed_unmatched") or 0)
+        capped = retained >= OPEN_RETAIN_LIMIT and bool(value.get("omitted")) and unmatched > 0
         with self._lock:
             self.folds += 1
-        return (None if recorded is None else str(recorded.get("app") or "")), rows
+        return (None if recorded is None else str(recorded.get("app") or "")), rows, capped
 
     def rows(self, unit_id: str) -> tuple[str | None, dict]:
         """``(owner app or None, rows by agent id)`` for *unit_id*.
@@ -350,6 +359,11 @@ class UnitRowsCache:
         card. A unit whose identity cannot be read is folded and not cached. Raises
         what the folds raise. Blocking; call it off the event loop.
         """
+        app, rows, _capped = self.rows_and_cap(unit_id)
+        return app, rows
+
+    def rows_and_cap(self, unit_id: str) -> tuple[str | None, dict, bool]:
+        """:meth:`rows`, plus whether the unit's own retain cap cut a finished run."""
         directory, identity = _unit_identity(unit_id)
         while True:
             if identity is None:
@@ -366,13 +380,13 @@ class UnitRowsCache:
             running.wait()
             directory, identity = _unit_identity(unit_id)
         try:
-            app, rows = self._fold(unit_id)
+            app, rows, capped = self._fold(unit_id)
             with self._lock:
-                self._rows[directory] = (identity, app, rows, time.monotonic())
+                self._rows[directory] = (identity, app, rows, time.monotonic(), capped)
                 self._rows.move_to_end(directory)
                 while len(self._rows) > self._max_units:
                     self._rows.popitem(last=False)
-            return app, rows
+            return app, rows, capped
         finally:
             with self._lock:
                 self._folding.pop(directory, None)
@@ -381,6 +395,23 @@ class UnitRowsCache:
 
 #: The process's one row cache, shared by every socket.
 UNIT_ROWS = UnitRowsCache()
+
+#: Two workers let one cold fold overlap a cached one; a burst past that waits here.
+_REPLAY_WORKERS = 2
+_replay_pool: ThreadPoolExecutor | None = None
+_replay_pool_lock = threading.Lock()
+
+
+def replay_executor() -> ThreadPoolExecutor:
+    """The pool every replay read runs on (rule 4), created on first use."""
+    global _replay_pool
+    if _replay_pool is None:
+        with _replay_pool_lock:
+            if _replay_pool is None:
+                _replay_pool = ThreadPoolExecutor(
+                    max_workers=_REPLAY_WORKERS, thread_name_prefix="mc-replay"
+                )
+    return _replay_pool
 
 
 def live_subagent_ids(state: Any) -> set[str]:
@@ -422,24 +453,47 @@ def requested_slots(value: object) -> list[str] | None:
     return out
 
 
+#: Longest a replay waits for the boot restore, the same bound the boot orphan
+#: notices hold on that event (``_ORPHAN_NOTICE_HOLD_SECS``).
+STARTUP_RESTORE_WAIT_SECS = 300.0
+
+
+def startup_restore_wait(state: Any) -> Callable[[], Awaitable[object]] | None:
+    """What a socket's first replay waits on when it subscribed before ``ready``.
+
+    A restarted gateway accepts sockets before its boot restore puts the slots
+    back, so a tab reconnecting at once names slots that are not open yet. A
+    socket that subscribes once the dashboard is ready, or on a state that never
+    began a rebuild, does not wait.
+    """
+    if state.ready or not state.slot_list_rebuilding:
+        return None
+    rebuilt = state.startup_tabs_rebuilt
+    return lambda: asyncio.wait_for(rebuilt.wait(), STARTUP_RESTORE_WAIT_SECS)
+
+
 class SubagentReplayQueue:
     """Runs one socket's durable replays one at a time, on one background task.
 
     :meth:`request` adds the slots not yet replayed in this subscription and starts
     the task if it is idle. A request that arrives while a replay runs is merged
-    into the next batch, so at most one replay per socket is ever in flight.
+    into the next batch, so at most one replay per socket is ever in flight. With
+    *ready*, the first batch waits for it, and the slots asked for meanwhile are
+    admitted once it returns (or times out).
     """
 
     def __init__(
         self,
         run: Callable[[list[str]], Awaitable[None]],
         admit: Callable[[str], bool] = lambda _slot: True,
+        ready: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._run = run
         #: Whether a slot name may be kept at all: the caller passes "is an open
-        #: slot this socket may see", so a client cannot make the queue hold names
-        #: that are not real slots.
+        #: slot this socket may see", so once *ready* has returned a client cannot
+        #: make the queue hold names that are not real slots.
         self._admit = admit
+        self._ready = ready
         #: Names refused because the subscription already holds
         #: :data:`MAX_SUBSCRIPTION_SLOTS`, for the operator and for tests.
         self.dropped = 0
@@ -484,7 +538,9 @@ class SubagentReplayQueue:
         if not self._active:
             return
         for slot in slots:
-            if not slot or slot in self._done or not self._admit(slot):
+            if not slot or slot in self._done:
+                continue
+            if self._ready is None and not self._admit(slot):
                 continue
             if len(self._done) >= MAX_SUBSCRIPTION_SLOTS:
                 if not self.dropped:
@@ -505,6 +561,12 @@ class SubagentReplayQueue:
         return self._task is not None and not self._task.done()
 
     async def _drain(self) -> None:
+        if self._ready is not None:
+            with contextlib.suppress(TimeoutError):
+                await self._ready()
+            held, self._pending, self._ready = self._pending, [], None
+            self.forget(held)
+            self.request(held)
         while self._pending:
             batch, self._pending = self._pending, []
             self.batches += 1

@@ -1,17 +1,24 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../../../api/client'
-import type { CrewWorker } from '../../../types'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { isPermissionRefusal } from '../../../api/apiError'
+import { crewBoardQueryKey } from '../../../api/crewBoard'
+import { refreshDashboardReads } from '../../../api/dashboardRefresh'
+import type { ChatSlot, CrewWorker } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { fmtRelativeTime } from '../sessionOrder'
-import { useAppDispatch, useAppSelector, useAppStore, type RootState } from '../../../store'
-import { closeActivityPanel, openActivityPanel, resumeFromHistory, switchSlot } from '../../../store/chatSlice'
-import { useIsMobile } from '../../../hooks/useIsMobile'
+import { Btn } from '../../../components/ui'
+import { SearchFilterBar } from '../../../components/SearchFilterBar'
+import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
+import { useAppDispatch, useAppSelector, type RootState } from '../../../store'
+import { closeActivityPanel, openActivityPanel, resumeFromHistory, selectSidebarAutomationRunningKeys, selectSidebarWorkflowActiveKeys, switchSlot } from '../../../store/chatSlice'
+import { normalizeRunSessionKey } from '../../../components/workflows/runModel'
 import { openPanelView } from '../../../hooks/usePanelTabs'
-import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
-import { CREW_GROUP_LABEL_KEY, crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, groupCrewWorkers, liveCrewWorkers, mergeCrewWorkers, orderUnderDispatcher } from '../../../lib/crewWorkers'
-import CrewTimeline from './CrewTimeline'
+import { ChevronLeft } from 'lucide-react'
+import { useCrewBack } from '../../../components/crew/useCrewBack'
+import { crewRouteNotServed, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
+import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
+import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
+import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 
 /** The status labels, keyed by the wire value `GET .../crew-workers` sends. */
 export const CREW_WORKER_STATUS_KEY: Record<CrewWorker['status'], string> = {
@@ -25,17 +32,148 @@ export const CREW_WORKER_STATUS_KEY: Record<CrewWorker['status'], string> = {
 /** The query key of one root's worker list, for anything that must re-read it. */
 export const crewWorkersQueryKey = (root: string) => ['crew-workers', root] as const
 
+/** Where the Done group's open/closed choice is kept (closed by default). */
+export const CREW_FINISHED_OPEN_KEY = 'mc-crew-workers-finished-open'
+
+/** The search box shows from this many workers up: a shorter list is read at a glance. */
+export const CREW_WORKER_SEARCH_MIN = 6
+
+/** Where a root's search query is kept for this tab: opening a match switches
+ *  the slot and remounts the list, and the person keeps their search. */
+export const crewWorkerQueryKey = (root: string) => `mc-crew-workers-search:${root}`
+
+export function useCrewWorkerQuery(root: string): [string, (query: string) => void] {
+  const [query, setState] = useState(() => safeGetSessionItem(crewWorkerQueryKey(root)) || '')
+  const set = useCallback((next: string) => {
+    setState(next)
+    // Storage off: the query lives as long as the list.
+    safeSetSessionItem(crewWorkerQueryKey(root), next)
+  }, [root])
+  return [query, set]
+}
+
 /** `crewRouteNotServed`, for the worker list route. */
 const routeNotServed = crewRouteNotServed
 
-/** One root's worker list, re-read every 5s while shown. Shared by the side panel
- *  and the worker view's breadcrumb, so both name a worker the same way. */
+/** The list is re-read when the store says the crew moved (`useCrewWorkersPush`);
+ *  this slow timer only catches what no push carries, such as a write to a closed
+ *  sub-conductor's ledger. */
+export const CREW_WORKERS_FALLBACK_POLL_MS = 60_000
+
+/** A failed read is asked again this soon, so its notice goes when the gateway
+ *  answers instead of a minute later. A permission refusal answers the same
+ *  every time and keeps the slow timer. */
+export const CREW_WORKERS_FAILED_POLL_MS = 10_000
+
+/** The wait before the next timed re-read of *root*'s list. */
+export function crewWorkersPollMs(root: string, state: { status: string; error?: unknown }): number {
+  const failed = state.status === 'error' && !isPermissionRefusal(state.error)
+  return crewWorkersGapMs(root, failed ? CREW_WORKERS_FAILED_POLL_MS : CREW_WORKERS_FALLBACK_POLL_MS)
+}
+
+/** A burst of pushes (a lead opening six workers) is one re-read after this long. */
+export const CREW_WORKERS_PUSH_COALESCE_MS = 250
+
+/** What the slot store says about *root*'s crew that the worker list also answers:
+ *  each crew row's key, state, title and parent, and the `crew_work` of the root and
+ *  of each sub-conductor (a ledger's open items, pushed when they move: a
+ *  grandchild's report lands on its sub-conductor's ledger). A changed value means
+ *  a re-read. */
+export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): string {
+  if (!root) return ''
+  const parts: string[] = []
+  for (const s of slots) {
+    if (s.key === root) {
+      parts.push(JSON.stringify([
+        s.crew_work ?? null, s.running ? 1 : 0, s.subagents_running ? 1 : 0,
+        s.subagents_queued || 0, s.preparing ? 1 : 0, s.compacting ? 1 : 0,
+      ]))
+    } else if (s.crew_root === root || s.mate_root === root) {
+      parts.push([
+        s.key, s.running ? 1 : 0, s.subagents_running ? 1 : 0, s.subagents_queued || 0,
+        s.preparing ? 1 : 0, s.compacting ? 1 : 0, s.queue_depth || 0, s.queue_held_depth || 0,
+        s.pending_approval ? 1 : 0, s.pending_approval_info?.request_id || '',
+        s.needs_input ? 1 : 0, s.title || '', s.last_turn_ts || '', s.parent?.slot || '', s.created_by || '',
+        s.crew_work ? JSON.stringify(s.crew_work) : '',
+      ].join('|'))
+    }
+  }
+  return parts.join('\n')
+}
+
+/** The full key that wakes the worker and board reads: slot activity plus the
+ * workflow and automation stores, whose events do not change a slot row. */
+export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
+  if (!root) return ''
+  const slots = state.dashboard.slots
+  const crewKeys = new Set([root])
+  for (const slot of slots) {
+    if (slot.crew_root === root || slot.mate_root === root) crewKeys.add(slot.key)
+  }
+  const normalized = new Set([...crewKeys].map(normalizeRunSessionKey))
+  const workflows = selectSidebarWorkflowActiveKeys(state)
+    .filter(key => normalized.has(key))
+    .sort()
+  const automations = selectSidebarAutomationRunningKeys(state)
+    .filter(key => crewKeys.has(key))
+    .sort()
+  return JSON.stringify({
+    slots: crewWorkersPushKey(slots, root),
+    workflows,
+    automations,
+  })
+}
+
+const pendingRefresh = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Re-read *root*'s worker list and work board whenever its crew moves in the slot
+ *  store: the session tree's lineage push, a conductor's `crew_work` push, a worker's
+ *  state. Every hook mounted for one root shares one coalesced re-read. */
+export function useCrewWorkersPush(root: string, enabled: boolean): void {
+  const queryClient = useQueryClient()
+  const key = useAppSelector(s => (enabled ? crewWorkersRuntimePushKey(s, root) : ''))
+  // `null` until the first enabled run: a list cached by an earlier mount may predate
+  // pushes that landed while nothing was mounted (queries never go stale on their own).
+  const seen = useRef<string | null>(null)
+  // A re-read never cancels one in flight (no overlap): a push that lands during a read
+  // owes exactly one more read once it settles (`refreshDashboardReads`). Waits while the
+  // page is hidden.
+  const reread = useCallback(() => {
+    if (document.visibilityState === 'hidden') return
+    refreshDashboardReads(queryClient, crewWorkersQueryKey(root))
+    // The Status view's milestones read the board's `alive`, the same slot facts:
+    // re-read it on the same push, so Status and the List move together.
+    refreshDashboardReads(queryClient, crewBoardQueryKey(root))
+  }, [queryClient, root])
+  useEffect(() => {
+    if (!enabled || !root) return
+    // Showing the page again reads once, then the pushes it missed are in.
+    document.addEventListener('visibilitychange', reread)
+    return () => document.removeEventListener('visibilitychange', reread)
+  }, [enabled, root, reread])
+  useEffect(() => {
+    if (!enabled || !root) return
+    const first = seen.current === null
+    if (seen.current === key) return
+    seen.current = key
+    if (first && queryClient.getQueryData(crewWorkersQueryKey(root)) === undefined) return
+    if (pendingRefresh.has(root)) return
+    pendingRefresh.set(root, setTimeout(() => {
+      pendingRefresh.delete(root)
+      reread()
+    }, crewWorkersGapMs(root, CREW_WORKERS_PUSH_COALESCE_MS)))
+  }, [key, enabled, root, queryClient, reread])
+}
+
+/** One root's worker list while shown, re-read on every push for its crew. Shared by
+ *  the side panel and the worker view's breadcrumb, so both name a worker the same way. */
 export function useCrewWorkers(root: string, active: boolean) {
+  useCrewWorkersPush(root, active)
   return useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => api.crewWorkers(root),
+    queryFn: () => readCrewWorkers(root),
     enabled: active && !!root,
-    refetchInterval: query => (active && !routeNotServed(query.state.error) ? 5000 : false),
+    refetchInterval: query => (active && !routeNotServed(query.state.error) ? crewWorkersPollMs(root, query.state) : false),
   })
 }
 
@@ -47,20 +185,25 @@ export function useLiveCrewWorkers(root: string): CrewWorker[] {
 }
 
 /** One root's workers for its session-list summary and the breadcrumb: the same
- *  query (and cache) the panel reads, re-read every 15s when the panel is not.
+ *  query (and cache) the panel reads, re-read on every push for its crew.
  *  `failed` is true while the latest read failed: the caller says so rather than
  *  showing counts from an older read, or nothing at all. */
 export function useCrewWorkerSummary(root: string): {
   workers: CrewWorker[] | undefined; failed: boolean; savedTitle: string
+  /** Pause all stands on this crew (the latest read said so). */
+  paused: boolean
   /** The last list a read gave, kept through a failed poll (the cache's data),
    *  with the open live rows the store carries on its own. */
   lastWorkers: CrewWorker[] | undefined
+  /** Closed workers the latest read left out (older than every closed one in it). */
+  closedOmitted: number
 } {
+  useCrewWorkersPush(root, true)
   const query = useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => api.crewWorkers(root),
+    queryFn: () => readCrewWorkers(root),
     enabled: !!root,
-    refetchInterval: query => (routeNotServed(query.state.error) ? false : 15_000),
+    refetchInterval: query => (routeNotServed(query.state.error) ? false : crewWorkersPollMs(root, query.state)),
   })
   const live = useLiveCrewWorkers(root)
   // A closed root's list is read from saved data and names the root's saved title.
@@ -70,7 +213,7 @@ export function useCrewWorkerSummary(root: string): {
   // A route the gateway does not serve is no data, not a failed read: the row
   // shows what the live rows say and raises no notice.
   const failed = query.isError && !routeNotServed(query.error)
-  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers }
+  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers, paused: !!query.data?.paused, closedOmitted: query.data?.closed_omitted ?? 0 }
 }
 
 /** Open one of a root's sessions -- a worker, or the root itself -- in the main
@@ -83,7 +226,9 @@ export function useCrewWorkerSummary(root: string): {
  *  open -- the panel is opened on the target too, so the Workers list stays beside
  *  the worker. A phone passes false: there the panel is a sheet over the chat. */
 export function openCrewSession(dispatch: ReturnType<typeof useAppDispatch>, key: string, keepPanel = false) {
-  openPanelView(key, 'workers')
+  // Held: the target's history loads after the switch, and a PR link in it
+  // must not move the panel off Workers, where the way back lives.
+  openPanelView(key, 'workers', { hold: true })
   dispatch(switchSlot({ key, announceOnMissing: true, gesture: true }))
   // `switchSlot.pending` has already made `key` the active slot and restored ITS
   // remembered panel state. Desktop keeps the panel beside the chat; a phone
@@ -128,141 +273,75 @@ export async function reopenCrewSession(
   }
 }
 
-/**
- * A Crew Mode root's workers in the side panel: cards grouped Approval needed, Working,
- * Waiting, Done, each heading with its count, what needs the person first. A
- * card opens that worker in the MAIN pane like any session; the card for the
- * worker on screen is marked current, so moving between workers is one click.
- *
- * Props:
- * - `root` -- the Crew Mode root's slot key (`crew_mode_root` on its row, or the
- *   `crew_root` a worker row names).
- * - `viewing` -- the slot the main pane shows: the root or one of its workers.
- * - `active` -- the panel is on screen; the list is re-read only while it is.
- *
- * A **List | Timeline** switch on top swaps the cards for the root's timeline
- * (`CrewTimeline`); List is the default. A phone has no switch: its panel is a
- * sheet too narrow for lanes, so it always shows the list.
- */
-export default function CrewWorkerList({ root, viewing, active }: {
-  root: string
-  viewing: string | null
-  active: boolean
-}) {
+/** "Show N more" under a Done group the list answer cut short (`closed_omitted`):
+ *  every later read of the root's list carries one more page of older closed workers. */
+export function CrewShowOlder({ root, omitted }: { root: string; omitted: number }) {
   const { t } = useTranslation()
-  const dispatch = useAppDispatch()
-  const store = useAppStore()
-  // On a phone the panel is a sheet over the chat: opening a worker closes it, so
-  // the worker fills the screen and its breadcrumb's Back is the way out.
-  const isMobile = useIsMobile()
-  const [reopenFailed, setReopenFailed] = useState(false)
-  // Stable across renders, so the timeline's memoised lanes keep their props. A
-  // closed worker (its tab is gone) is reopened from its saved transcript first.
-  const open = useCallback((key: string, title = '', closed = false) => {
-    if (!closed) {
-      openCrewSession(dispatch, key, !isMobile)
-      return
-    }
-    setReopenFailed(false)
-    void reopenCrewWorker(dispatch, store.getState, key, title, !isMobile).then(ok => { if (!ok) setReopenFailed(true) })
-  }, [dispatch, store, isMobile])
-  const [view, setView] = useState<'list' | 'timeline'>('list')
-  const showTimeline = view === 'timeline' && !isMobile
-  // Read only while the cards are on screen: the timeline has its own read. The
-  // root's open workers come from the slot store whatever the read does, so a
-  // worker left out of the person's lists is always listed here.
-  const workers = useCrewWorkers(root, active && !showTimeline)
-  const live = useLiveCrewWorkers(root)
-  const all = mergeCrewWorkers(workers.data?.workers, live)
-  const groups = groupCrewWorkers(all)
-  // A sub-conductor's crew: one indent step and a "from <dispatcher>" note,
-  // whatever the depth. The note names it for readers too, not the indent alone.
-  const titleOf = (key: string) => all.find(w => w.key === key)?.title || t('commandCenter.worker_untitled')
-  return <div className="h-full flex flex-col min-w-0" data-testid="crew-worker-list">
-    {!isMobile && <CrewViewSwitch view={view} onChange={setView} />}
-    {/* A failed reopen, above both views so the Timeline's lanes report it too.
-        Nothing to lose: the composer's draft is saved per chat (utils/chatDrafts),
-        so the hand-off may navigate. */}
-    {reopenFailed && <div className="px-3 pt-3"><ErrorNotice message={t('commandCenter.worker_reopen_failed')} askAgent /></div>}
-    {showTimeline
-      ? <div className="flex-1 min-h-0 overflow-y-auto"><CrewTimeline root={root} viewing={viewing} active={active} onOpen={open} /></div>
-      : <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
-      {/* A read failure with nothing to lose: the composer's draft is saved per
-          chat (utils/chatDrafts), so the hand-off may navigate. */}
-      {workers.isError && !routeNotServed(workers.error) && <ErrorNotice message={t(live.length ? 'commandCenter.workers_error_live' : 'commandCenter.workers_error')} askAgent />}
-      {/* The first read is in flight and the store names no worker yet: say so,
-          so a slow read is not an empty panel. */}
-      {workers.isPending && live.length === 0 && <p role="status" aria-busy="true" className="text-sm text-muted" data-testid="crew-workers-loading">{t('commandCenter.workers_loading')}</p>}
-      {(workers.isSuccess || routeNotServed(workers.error)) && groups.length === 0 && <p className="text-sm text-muted">{t('commandCenter.workers_empty')}</p>}
-      {groups.map(({ group, workers: rows }) => (
-        <section key={group} aria-labelledby={`crew-group-${group}`} data-testid="crew-worker-group" data-group={group}>
-          <h3 id={`crew-group-${group}`} className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
-            {t(CREW_GROUP_LABEL_KEY[group])} · {rows.length}
-          </h3>
-          <ul className="space-y-2">
-            {orderUnderDispatcher(rows, root).map(w => {
-              const by = crewSubDispatcher(w, root)
-              return <CrewWorkerCard key={w.key} worker={w} current={w.key === viewing} from={by ? titleOf(by) : ''} onOpen={() => open(w.key, w.title, w.status === 'closed')} />
-            })}
-          </ul>
-        </section>
-      ))}
-    </div>}
-    <p className="shrink-0 border-t border-border px-3 py-2 text-[12px] text-muted" data-testid="crew-projects-soon">{t('commandCenter.projects_coming_soon')}</p>
+  const queryClient = useQueryClient()
+  if (omitted <= 0) return null
+  const more = () => {
+    const answer = queryClient.getQueryData<{ workers?: CrewWorker[] }>(crewWorkersQueryKey(root))
+    showOlderCrewWorkers(root, (answer?.workers ?? []).filter(w => w.status === 'closed').length)
+    refreshDashboardReads(queryClient, crewWorkersQueryKey(root))
+  }
+  return <Btn type="button" data-testid="crew-show-older" className="mt-1 text-[12px]" onClick={more}>
+    {t('pages.settings.releases.show_more', { count: Math.min(CREW_CLOSED_PAGE, omitted) })}
+  </Btn>
+}
+
+/** The List's search box (from `CREW_WORKER_SEARCH_MIN` crew members up). */
+export function CrewWorkerSearch({ query, onChange }: { query: string; onChange: (query: string) => void }) {
+  const { t } = useTranslation()
+  return <div className="shrink-0" role="search">
+    <SearchFilterBar
+      value={query}
+      onChange={onChange}
+      placeholder={t('commandCenter.workers_search_placeholder')}
+      clearLabel={t('commandCenter.workers_search_clear')}
+      aria-label={t('commandCenter.workers_search_label')}
+      inputTestId="crew-search"
+      className="px-3 pt-3"
+      onKeyDown={e => {
+        // Esc clears a typed query; on an empty box it is left to the panel.
+        if (e.key === 'Escape' && query) {
+          e.preventDefault()
+          e.stopPropagation()
+          onChange('')
+        }
+      }}
+    />
   </div>
 }
 
-/** The panel's List | Timeline switch: two radio-like buttons in one group. */
-function CrewViewSwitch({ view, onChange }: { view: 'list' | 'timeline'; onChange: (view: 'list' | 'timeline') => void }) {
+/** The one way back to the root while one of its workers is on screen: "Back"
+ *  (its tooltip says "Back to main chat"), or "Open main chat" while the root is closed. The worker view's
+ *  breadcrumb names the sessions and has no control of its own. Desktop keeps
+ *  the panel open on the root. */
+export function CrewPanelBack({ root }: { root: string }) {
   const { t } = useTranslation()
-  const option = (value: 'list' | 'timeline', label: string) => (
-    <button
-      type="button"
-      aria-pressed={view === value}
-      data-testid={`crew-view-${value}`}
-      onClick={() => onChange(value)}
-      className={`flex-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${view === value ? 'bg-bg-elevated text-text shadow-sm' : 'text-muted hover:text-text'}`}
-    >{label}</button>
-  )
+  const { back, label, rootClosed, reopenFailed } = useCrewBack(root)
   return <div className="shrink-0 px-3 pt-3">
-    <div role="group" aria-label={t('commandCenter.workers_view_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="crew-view-switch">
-      {option('list', t('commandCenter.workers_view_list'))}
-      {option('timeline', t('commandCenter.workers_view_timeline'))}
-    </div>
+    <button type="button" onClick={back} data-testid="crew-panel-back" data-root-closed={rootClosed ? 'true' : undefined} title={rootClosed ? undefined : label}
+      className="w-full min-h-11 flex items-center gap-2 rounded-lg border border-border bg-bg-elevated px-2.5 py-2 text-left text-[13px] text-text hover:bg-bg-hover cursor-pointer">
+      <ChevronLeft size={14} aria-hidden="true" className="shrink-0 text-muted" />
+      <span className="font-medium truncate">{rootClosed ? label : t('app.nav_back')}</span>
+    </button>
+    {reopenFailed && <div className="pt-2"><ErrorNotice variant="inline" message={t('commandCenter.worker_reopen_failed')} askAgent /></div>}
   </div>
 }
 
-function CrewWorkerCard({ worker, current, from, onOpen }: { worker: CrewWorker; current: boolean; from: string; onOpen: () => void }) {
-  const { t } = useTranslation()
-  const closed = worker.status === 'closed'
-  const title = worker.title || t('commandCenter.worker_untitled')
-  const meta = [
-    worker.last_activity ? fmtRelativeTime(worker.last_activity) : '',
-  ].filter(Boolean).join(' · ')
-  const body = <>
-    <span className="flex items-center gap-2 min-w-0">
-      <span className="font-medium text-text truncate">{title}</span>
-      <span className="ml-auto"><CrewStatusDot group={crewWorkerGroup(worker)} /></span>
-    </span>
-    {from && <span className="block text-[11px] text-muted truncate" data-testid="crew-worker-from">{t('commandCenter.worker_dispatched_by', { name: from })}</span>}
-    {worker.summary && <span className="block text-[12px] text-text/80 truncate mt-0.5" data-testid="crew-worker-summary">{worker.summary}</span>}
-    {meta && <span className="block text-[12px] text-muted truncate mt-0.5">{meta}</span>}
-  </>
-  const cls = `block w-full text-left rounded-lg border px-3 py-2.5 text-sm transition-colors ${current ? 'crew-card' : 'border-border bg-bg-elevated/40 hover:bg-bg-hover'}`
-  // A closed worker opens too: from its saved transcript, under this root.
-  return <li data-testid="crew-worker-row" data-worker={worker.key} data-indent={from ? '1' : undefined} className={from ? 'ml-4' : undefined}>
-    {closed
-      ? <button type="button" className={`${cls} cursor-pointer min-h-11`} aria-label={from ? `${t('commandCenter.worker_reopen', { title })} · ${t('commandCenter.worker_dispatched_by', { name: from })}` : t('commandCenter.worker_reopen', { title })} data-testid="crew-worker-reopen" onClick={onOpen}>{body}</button>
-      : <button type="button" className={`${cls} cursor-pointer min-h-11`} aria-current={current ? 'true' : undefined} onClick={onOpen}>{body}</button>}
-  </li>
-}
-
-/** The side panel's Workers tab for `slot`: its root's worker list when the slot
- *  is a Crew Mode root or one of its workers, and one line saying so otherwise. */
-export function CrewWorkersTab({ slot, active }: { slot: string | null; active: boolean }) {
+/** The side panel's Crew tab for `slot`: its root's conductor mode panel when the slot
+ *  is a conductor mode root or one of its crew members, and one line saying so otherwise. */
+export function CrewWorkersTab({ slot, active, onAct }: { slot: string | null; active: boolean; onAct?: (text: string) => void }) {
   const { t } = useTranslation()
   const row = useAppSelector(s => (slot ? s.dashboard.slots.find(item => item.key === slot) : undefined))
-  const root = row?.crew_mode_root ? row.key : row?.crew_root || ''
+  const root = crewModeRoot(row) && row ? row.key : crewRootOf(row)
+  // A brand-new chat whose conductor mode switch is landing has no root
+  // stamp yet; show its (empty) conductor mode panel instead of "not a conductor mode chat".
+  // A chat with messages that was just switched on is in the same gap: it already
+  // runs conductor mode while the root stamp has not reached the row.
+  if (!root && row && !row.crew_root && (!row.messages
+    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
-  return <CrewWorkerList root={root} viewing={slot} active={active} />
+  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} />
 }

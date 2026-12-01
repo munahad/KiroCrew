@@ -32,11 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- the autouse fixture of test_acp_pi_backend.py and the suites split out of it, moved verbatim; none of them calls monkeypatch.undo()
-def _no_ambient_pi_env(monkeypatch):
+def _no_ambient_pi_env(_floor_monkeypatch):
     """Neither override may leak in from the developer's own shell."""
-    monkeypatch.delenv(_ENV_PI_ACP_BIN, raising=False)
-    monkeypatch.delenv(_ENV_PI_COMMAND, raising=False)
+    _floor_monkeypatch.delenv(_ENV_PI_ACP_BIN, raising=False)
+    _floor_monkeypatch.delenv(_ENV_PI_COMMAND, raising=False)
 
 
 def _registry(*entries: tuple[str, str | None]) -> list:
@@ -127,8 +126,8 @@ class _PiLaunchRig:
             _record("wrap", list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.CLEANUP
 
-        def _verify(session, backend, argv, extension_path):
-            _record("verify", list(argv), extension_path, session, backend)
+        def _verify(session, backend, argv, extension_path, worker=False):
+            _record("verify", list(argv), extension_path, session, backend, worker)
             return routing
 
         def _unlink(path):
@@ -145,14 +144,14 @@ class _PiLaunchRig:
         monkeypatch.setattr(pi_mod, "_verify_pi_gate", _verify)
         monkeypatch.setattr(launch_mod, "_unlink_readback_launcher", _unlink)
 
-    def run(self):
+    def run(self, agent: str = "kirocrew"):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
             self.loop_thread = threading.get_ident()
             return await self.adapter.resolve_spawn(
                 SpawnContext(
-                    agent="kirocrew",
+                    agent=agent,
                     work_dir=self._tmp_path,
                     model=None,
                     environ={},

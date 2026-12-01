@@ -1,24 +1,30 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import MarkdownRenderer from './MarkdownRenderer'
 import ErrorNotice from './ErrorNotice'
-import { InAppUpdateFlow } from '../pages/settings/AboutPanel'
+import InfoTip from './InfoTip'
+import { InAppUpdateFlow } from '../pages/settings/AboutPanelUpdateFlow'
 import { updateInfoQuery } from '../api/updateInfoQuery'
 import { failedWithNoData } from '../api/queryState'
 import { useIsPolicyGoverned } from '../utils/updateSwitches'
 import { Download, X, Copy, Check } from 'lucide-react'
 
 import { api, ApiError } from '../api/client'
-import { useAppSelector } from '../store'
+import { WorkConfirmDeclined } from '../utils/workInFlight'
+import { useAppSelector, useAppStore } from '../store'
+import { sseStatus } from '../store/dashboardSlice'
+import type { StatusData } from '../types'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
 import { updateAffordance } from '../utils/updateAffordance'
-import { settingsPath } from './settingsPath'
-import { shouldNudge, snoozeRecord, skipRecord, type UpdateNudgeRecord } from '../utils/updateNudge'
+import { shouldNudge, snoozeRecord, skipRecord, type UpdateNudgeRecord, type UpdateNudgeVerdict } from '../utils/updateNudge'
 import { foldStableStamp } from '../utils/displayVersion'
-import type { UpdateState } from '../hooks/useUpdateSubscription'
+import { stagedConsumesOffer } from '../utils/releaseVersion'
+import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { reportForError } from '../utils/errorReport'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -46,6 +52,11 @@ import type { UpdateState } from '../hooks/useUpdateSubscription'
  * installs from merely showing this modal.
  */
 
+/** How long the primary button ignores clicks after an arm made here turns it
+ *  into "Restart to update", so the second click of a double click on "Update
+ *  when I restart" cannot restart the gateway. */
+const RESTART_GUARD_MS = 1_000
+
 function getUpdateApi(): UpdateAPI | undefined {
   return window.updateAPI
 }
@@ -69,9 +80,13 @@ type Candidate = {
    *  snooze/skip records, and a fold there would make dismissing `0.4.0`
    *  swallow the next release's `0.4.0rcN` candidate too. */
   displayVersion: string
+  /** Gateway only: the candidate IS the running version (a git checkout
+   *  that is only behind its upstream), so the text names no version. */
+  sameAsRunning?: boolean
   notes?: string
-  /** Gateway only: which action the primary slot offers. */
-  affordance?: 'apply' | 'arm' | 'command'
+  /** Gateway only: which action the primary slot offers. `restart`: the new version
+   *  is already installed beside the running one, and only a restart is left. */
+  affordance?: 'apply' | 'arm' | 'command' | 'restart'
   command?: string
 }
 
@@ -80,9 +95,7 @@ type Candidate = {
  * mounted, so its per-version session state survives, and opens once released.
  */
 export default function UpdateFoundModal({ held = false }: { held?: boolean } = {}) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const dialogRef = useRef<HTMLDivElement | null>(null)
   const { data: desktop } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],
     queryFn: () => null,
@@ -95,10 +108,30 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // Backend-folded sibling for DISPLAY (clean base on the stable channel).
   // Raw fallback below covers a gateway that predates the field.
   const gwVersionDisplay = useAppSelector(s => s.dashboard.status?.update_latest_version_display) || ''
+  const runningVersion = useAppSelector(s => s.dashboard.status?.version) || ''
   const gwCanApply = useAppSelector(s => s.dashboard.status?.update_can_apply)
   const gwCanArm = useAppSelector(s => s.dashboard.status?.update_can_arm)
   const gwCommand = useAppSelector(s => s.dashboard.status?.update_command) || ''
   const gwRequired = useAppSelector(s => s.dashboard.status?.update_required === true)
+  // The unattended paths never restart a running gateway: a staged update waits
+  // for the person's restart, and this is where they take it.
+  const gwRestartReady = useAppSelector(s => s.dashboard.status?.update_restart_ready === true)
+  const gwRestartReadyVersion = useAppSelector(s => s.dashboard.status?.update_restart_ready_version) || ''
+  // A versionless note covers assets_gone and older gateways. A versioned note
+  // counts only when the staged version is the raw offer: a restart reaches it
+  // then. Any other staged version keeps the install action: an older one
+  // because a restart would start it instead of the offer, a newer one because
+  // it was staged from another lane and a restart would skip the switch
+  // (`stagedConsumesOffer`).
+  const gwRestartReadyForOffer = gwRestartReady
+    && (!gwRestartReadyVersion || stagedConsumesOffer(gwRestartReadyVersion, gwVersion))
+  // The person armed the update: it applies at the next start, never while the
+  // gateway runs. Only their own restart (or quit) brings it in.
+  const gwArmedVersion = useAppSelector(s => s.dashboard.status?.update_armed_version) || ''
+  // The last boot-time apply failed and the old version is running.
+  const gwApplyError = useAppSelector(s => s.dashboard.status?.pending_apply_error) || ''
+  // A policy `updates` provider owns this install's update (its own command).
+  const gwManagedByCommand = useAppSelector(s => s.dashboard.status?.update_managed_by === 'command')
   const gwMinVersion = useAppSelector(s => s.dashboard.status?.update_min_version) || ''
   // True when the policy provider governs this bundled install.
   // Read from the main-process-confirmed update-state (useIsPolicyGoverned).
@@ -146,12 +179,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // defers its own check (`managed_by_app`), so the two cannot both report.
   // When a security policy provider governs the install, the Electron feed lane
   // stands down (feed-lane.js), so the desktop candidate is skipped here too.
+  // It is skipped as well when the edition's own update widget owns the prompts
+  // (editionOwnsUpdatePrompts): that widget offers the found build itself.
   // Candidacy waits for a read finished since this build was found (or for it
   // to fail), otherwise the popup opens for a frame on a stale preference and
   // then vanishes when the current one lands.
   const preferenceSettled = foundKey !== null && readForKey === foundKey && (bridgeInfo !== undefined || preferenceUnread)
   let candidate: Candidate | null = null
-  if (!gwPolicyManaged && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
+  if (!gwPolicyManaged && !editionOwnsUpdatePrompts(desktop) && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
     // Desktop-reported version never crosses the gateway, so the fold is
     // computed locally, keyed on the followed channel like the backend's.
     candidate = {
@@ -167,7 +202,13 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       candidate = {
         source: 'gateway', version: gwVersion,
         displayVersion: gwVersionDisplay || gwVersion,
-        affordance: afford, command: gwCommand,
+        sameAsRunning: gwVersion === runningVersion,
+        // An in-app arm of THIS offer for the next start (a gateway on the
+        // stable link) leaves only the restart too; a mandatory dialog must not
+        // keep the arm step, which then has no button.
+        affordance: gwRestartReadyForOffer || (afford === 'apply' && !!gwArmedVersion)
+          || (afford === 'arm' && gwArmedVersion === gwVersion) ? 'restart' : afford,
+        command: gwCommand,
       }
     }
   }
@@ -216,7 +257,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // The agent hand-off is one more dismissal, so it is confined to the
   // voluntary branch: a mandatory prompt that a failed apply could wave away
   // would enforce nothing.
-  const open = !!candidate && !held
+  // Settings > About shows voluntary updates with their notes and controls,
+  // so the popup stands down there. The desktop About page draws a gateway
+  // update only when a policy provider governs the install; an attached
+  // gateway it does not bundle (adopted or remote) keeps the popup.
+  // Mandatory updates still enforce their non-dismissible prompt.
+  const onAboutPage = useLocation().pathname.replace(/\/+$/, '') === '/settings/about'
+  const aboutShowsCandidate = candidate?.source === 'desktop' || !getUpdateApi() || gwPolicyManaged
+  const open = !!candidate && !held && (required || !onAboutPage || !aboutShowsCandidate)
     && (required || (
       !handedOff
       && recordLoaded
@@ -226,7 +274,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
 
   // Gateway notes are fetched only when the modal actually opens: the status
   // frame deliberately omits the changelog blob, and GET /api/update/check
-  // runs a real check per call — affordable once per shown version, not per
+  // can run a real check per call — affordable once per shown version, not per
   // status tick.
   const { data: gwCheck } = useQuery({
     queryKey: ['update-found-notes', candidate?.version ?? ''],
@@ -236,22 +284,25 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   })
 
   const persist = useMutation({
-    mutationFn: async (rec: Required<UpdateNudgeRecord>) => {
+    mutationFn: async (rec: UpdateNudgeVerdict) => {
       // ONE atomic PATCH of the whole record. Per-field writes would open a
       // crash window (old verdict paired with a new version) and let two
       // concurrent dashboards interleave fields into a verdict nobody
       // expressed — the record only means anything as a unit.
-      await api.patchConfig('dashboard.update_nudge', rec)
-      return rec
+      const cfg = await api.patchConfig('dashboard.update_nudge', rec) as
+        { dashboard?: { update_nudge?: UpdateNudgeRecord } } | undefined
+      return cfg?.dashboard?.update_nudge
     },
-    // Mirror the write into the cache: the record query's staleTime means a
-    // later candidate in this same page session would otherwise read the
-    // pre-snooze record. Cancel any in-flight refetch first — a focus-refetch
+    // Cache the record the PATCH answered with: the route merges this verdict
+    // into the saved skips, so a later candidate in this page session reads
+    // the gateway's record, not this verdict alone, and needs no second read
+    // that could fail. Cancel any in-flight refetch first — a focus-refetch
     // started before the click would otherwise resolve after this write and
     // put the pre-verdict record back.
-    onSuccess: async (rec) => {
+    onSuccess: async (stored) => {
       await queryClient.cancelQueries({ queryKey: ['mc-config-update-nudge'] })
-      queryClient.setQueryData(['mc-config-update-nudge'], rec)
+      if (stored) queryClient.setQueryData(['mc-config-update-nudge'], stored)
+      else void queryClient.invalidateQueries({ queryKey: ['mc-config-update-nudge'] })
     },
   })
 
@@ -273,6 +324,10 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const attemptRef = useRef(false)
   const [attemptActive, setAttemptActive] = useState(false)
   const sawLiveStepRef = useRef(false)
+  // Set by a click on "Update when I restart"; read by the restart guard below.
+  const armClickedRef = useRef(false)
+  // The status the store held when the arm was clicked; read when the arm answers.
+  const statusAtClickRef = useRef<StatusData | null>(null)
   const beginAttempt = () => {
     attemptRef.current = true
     sawLiveStepRef.current = false
@@ -284,25 +339,88 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     setRestarting(false)
   }
 
+  // Read at the moment a Restart request fails, not from this render's closure.
+  const appStore = useAppStore()
   const gwApply = useMutation({
-    mutationFn: () => api.applyUpdate(),
+    // Update ARMS the update for the next start and restarts nothing; Restart goes
+    // through the client's one work-in-flight confirmation (`api/client/updates.ts`).
+    // The intent is fixed by the click (the mutate variable), never re-read from the
+    // affordance: a status frame that reports the update armed flips the affordance
+    // to 'restart' while the arm's own response is still on its way.
+    mutationFn: (kind: 'arm' | 'restart') => (kind === 'restart' ? api.restartGateway() : api.applyUpdate()),
     // The attempt may already have ended on a terminal step that beat the
     // answer here; re-raising the restarting latch then would hide the
-    // failure that just rendered.
-    onSuccess: () => { if (attemptRef.current) setRestarting(true) },
-    onError: (e: unknown) => {
-      // Same contract as the About panel's apply: a bare network failure is
-      // the gateway restarting out from under the POST — the success path —
-      // and only a real server rejection (ApiError) is worth surfacing. A
-      // rejection means no worker ran, so the attempt is over.
-      if (e instanceof ApiError) {
+    // failure that just rendered. An armed update has nothing more to wait for.
+    onSuccess: (data, kind) => {
+      if (kind === 'arm') {
         endAttempt()
-        setApplyError(e.message || i18nT('components.updateFoundModal.update_failed'))
+        // The restart guard below engages even when a status push already
+        // reported the arm while the request was in flight: the answer can still
+        // land between the two clicks of a double click.
+        // The gateway writes the arm before it answers 202 {armed, version}, so
+        // record that answer in the status store now instead of waiting for the
+        // next status push (up to 5 s later). The store stays the one source of
+        // truth, and the next push overwrites it as usual. Only when no frame
+        // has replaced the status since the click: a frame that did is newer
+        // than this answer (it may already show the arm, or its cancel).
+        const answer = data as { armed?: boolean; version?: string } | undefined
+        const current = appStore.getState().dashboard.status
+        if (answer?.armed === true && answer.version && current && current === statusAtClickRef.current) {
+          appStore.dispatch(sseStatus({ ...current, update_armed_version: answer.version }))
+        }
+      } else if (attemptRef.current) setRestarting(true)
+    },
+    onError: (e: unknown, kind) => {
+      if (kind === 'arm') armClickedRef.current = false
+      // The person declined the "work is running" confirmation: a quiet cancel.
+      if (e instanceof WorkConfirmDeclined) {
+        endAttempt()
+        return
+      }
+      // A bare network failure is the gateway restarting out from under the
+      // POST (the success path) only for a Restart request, and only once the
+      // dashboard socket has dropped too: the gateway answers the Restart
+      // before it restarts, so a failed request with the socket still connected
+      // means the gateway is up and no restart is coming. Arming restarts
+      // nothing, so there a transport failure is a plain failure to surface;
+      // a server rejection (ApiError) means no worker ran. Either way the
+      // attempt is over, so Dismiss and retry come back.
+      // shortcut: a restart started elsewhere (another tab, Settings, the CLI)
+      // can exec while this request is in flight, and its rejection can land
+      // before the socket's close; the popup then shows "Update failed" during
+      // a real restart until the reconnect reloads this tab. Upgrade to a
+      // bounded re-check on the next disconnect if that window shows up.
+      if (e instanceof ApiError || kind === 'arm' || appStore.getState().dashboard.connected) {
+        endAttempt()
+        setApplyError(
+          (e instanceof ApiError && e.message) || i18nT('components.updateFoundModal.update_failed'),
+        )
       } else if (attemptRef.current) {
         setRestarting(true)
       }
     },
   })
+
+  // When the primary button turns into "Restart to update" after an arm
+  // clicked here was answered, it ignores clicks for RESTART_GUARD_MS: the
+  // same button now restarts the gateway, and the second click of a double
+  // click on "Update when I restart" must not do that. A layout effect, so the
+  // button is never painted enabled in between.
+  const primaryIsRestart = candidate?.source === 'gateway' && candidate.affordance === 'restart'
+  const [restartGuard, setRestartGuard] = useState(false)
+  useLayoutEffect(() => {
+    if (!armClickedRef.current || gwApply.isPending || !primaryIsRestart) return
+    armClickedRef.current = false
+    setRestartGuard(true)
+  }, [primaryIsRestart, gwApply.isPending])
+  useEffect(() => {
+    if (!restartGuard) return
+    const t = setTimeout(() => setRestartGuard(false), RESTART_GUARD_MS)
+    return () => clearTimeout(t)
+  }, [restartGuard])
+
+  // Take the armed update back: the next start applies nothing.
+  const gwCancelArm = useMutation({ mutationFn: () => api.disarmUpdate() })
 
   // Any dismissal is a snooze, never a plain close: an un-persisted dismiss
   // would re-interrupt on the next reload, and nagging is the one behaviour
@@ -315,7 +433,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // Escape overwrite a pending skip with a snooze. A ref is immune to stale
   // closures: it is set before mutate() returns and read at call time.
   const persistInFlight = useRef(false)
-  const verdict = (rec: Required<UpdateNudgeRecord>) => {
+  const verdict = (rec: UpdateNudgeVerdict) => {
     if (!candidate || restarting || persistInFlight.current) return
     // After a write already failed, dismissal degrades to session-only: the
     // user has SEEN the couldn't-save note, so closing without persistence is
@@ -335,20 +453,15 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const dismiss = () => { if (candidate && !required) verdict(snoozeRecord(candidate.version, Date.now() / 1000)) }
   const skip = () => { if (candidate && !required) verdict(skipRecord(candidate.version)) }
 
-  useEffect(() => {
+  // A layout effect, so Escape is armed in the commit that shows the modal: a
+  // passive effect can run a task later and miss a press made in between.
+  useLayoutEffect(() => {
     if (!open || required) return
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, required, candidate?.version, restarting])
-
-  // Move focus INTO the dialog when it opens: aria-modal hides the background
-  // from assistive tech, so focus stranded out there points at content the
-  // screen reader was just told does not exist.
-  useEffect(() => {
-    if (open) dialogRef.current?.focus()
-  }, [open])
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
@@ -420,16 +533,13 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       // `downloaded` — the state change also closes this modal by itself.
       getUpdateApi()?.download?.()
       setDismissedVersion(candidate.version)
-    } else if (candidate.affordance === 'apply') {
+    } else if (candidate.affordance === 'apply' || candidate.affordance === 'restart') {
       setApplyError('')
       beginAttempt()
-      gwApply.mutate()
+      armClickedRef.current = candidate.affordance === 'apply'
+      statusAtClickRef.current = appStore.getState().dashboard.status
+      gwApply.mutate(candidate.affordance === 'restart' ? 'restart' : 'arm')
     }
-  }
-
-  const goToAbout = () => {
-    dismiss()
-    navigate(settingsPath({ tab: 'about' }))
   }
 
   return (
@@ -447,17 +557,12 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     // is not the reference: it portals to a separate stacking context, while a
     // z-[100] here would tie a DOM-earlier takeover and win on document order.
     <div
-      className="fixed inset-0 z-[65] bg-bg/80 backdrop-blur-xs flex items-center justify-center animate-rise"
+      className="fixed inset-0 z-[65] bg-bg/80 backdrop-blur-xs flex items-center justify-center animate-rise p-safe"
       role="presentation"
       onClick={e => { if (e.target === e.currentTarget && !required) dismiss() }}
     >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
-        role="dialog"
-        aria-modal="true"
-        aria-label={required
+      <UpdateFoundDialog
+        label={required
           ? i18nT('components.updateFoundModal.update_required')
           : i18nT('components.updateFoundModal.update_available')}
       >
@@ -469,6 +574,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 ? i18nT('components.updateFoundModal.update_required')
                 : i18nT('components.updateFoundModal.update_available')}
             </span>
+            {/* Where this update waits once the dialog is put away: a hint, not
+                a step, so it sits in the info button beside the title. */}
+            {!required && <InfoTip text={i18nT('components.updateFoundModal.you_can_update_anytime_from_settings_about')} />}
           </div>
           {!required && (
             <button
@@ -484,6 +592,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
         </div>
 
         <div className="px-4 py-3 text-sm text-text">
+          {/* No body sentence where the one button names the version (the in-app
+              Update): the title and that button say it all. */}
+          {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
           <p>
             {/* One interpolated key, not fixed JSX fragments: the version slot
                 sits in locale-specific positions (sentence-medial in ja/ko,
@@ -491,12 +602,17 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 ASCII joiner spaces cannot express. The bold wrapper is the
                 NUMBERED tag <0> because the catalog integrity gate forbids
                 letter-named closing tags in values. */}
-            <Trans
-              i18nKey="components.updateFoundModal.version_is_available"
-              values={{ version: candidate.displayVersion }}
-              components={[<span key="v" className="font-semibold" />]}
-            />
+            {candidate.sameAsRunning
+              ? i18nT('pages.settings.aboutPanel.a_newer_version_is_available')
+              : (
+                <Trans
+                  i18nKey="components.updateFoundModal.version_is_available"
+                  values={{ version: candidate.displayVersion }}
+                  components={[<span key="v" className="font-semibold" />]}
+                />
+              )}
           </p>
+          )}
           {required && (
             // Why the modal cannot be dismissed. `update_min_version` is
             // non-empty whenever `update_required` is true (both authorities
@@ -524,7 +640,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             <div className="mt-2">
               <InAppUpdateFlow
                 version={candidate.displayVersion}
-                manualCommand=""
+                rawVersion={candidate.version}
                 onHandoff={required ? undefined : () => setHandedOffVersion(candidate.version)}
                 askAgent={!required}
               />
@@ -571,18 +687,43 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             testId="update-found-persist-error"
           />
           {restarting && <p className="mt-2 text-[12px] text-muted">{i18nT('components.updateFoundModal.updating_and_restarting')}</p>}
+          {candidate.affordance === 'restart' && !restarting && (
+            <p data-testid="update-restart-ready-note" className="mt-2 text-[12px] text-muted">
+              {gwArmedVersion && !gwRestartReadyForOffer
+                ? i18nT('components.updateFoundModal.update_armed_note')
+                : i18nT('components.updateFoundModal.update_installed_restart_note')}
+              {gwArmedVersion && (
+                <button
+                  type="button"
+                  data-testid="update-cancel-armed"
+                  className="ml-2 underline text-muted hover:text-text bg-transparent border-none p-0 text-[12px] cursor-pointer"
+                  onClick={() => gwCancelArm.mutate()}
+                  disabled={gwCancelArm.isPending}
+                >
+                  {i18nT('components.updateFoundModal.cancel_update')}
+                </button>
+              )}
+            </p>
+          )}
+          <ErrorNotice
+            variant="inline"
+            className="mt-2"
+            message={gwApplyError ? i18nT('components.updateFoundModal.update_apply_failed', { error: gwApplyError }) : null}
+            askAgent={!required}
+            onHandoff={required ? undefined : () => setHandedOffVersion(candidate.version)}
+            testId="update-apply-error-note"
+          />
+          <ErrorNotice
+            variant="inline"
+            className="mt-2"
+            message={gwCancelArm.isError ? i18nT('components.updateFoundModal.cancel_update_failed') : null}
+            report={gwCancelArm.isError ? reportForError(gwCancelArm.error) : undefined}
+            askAgent={!required}
+            onHandoff={required ? undefined : () => setHandedOffVersion(candidate.version)}
+            testId="update-cancel-armed-error"
+          />
           {!required && (
           <p className="mt-2 text-[12px] flex items-center gap-3">
-            {/* One full-sentence key, not a prefix + link-text pair: the link
-                phrase sits sentence-finally in ja/ko, so a split key cannot be
-                translated with correct word order. */}
-            <button
-              type="button"
-              className="underline text-muted hover:text-text cursor-pointer bg-transparent border-none p-0 text-[12px] text-left"
-              onClick={goToAbout}
-            >
-              {i18nT('components.updateFoundModal.you_can_update_anytime_from_settings_about')}
-            </button>
             {/* Skip lives with the low-emphasis prose, keeping the footer at
                 its two-action maximum — a three-button footer row makes the
                 dismissal read as the primary choice. */}
@@ -592,7 +733,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
               onClick={skip}
               disabled={restarting || persist.isPending}
             >
-              {i18nT('components.updateFoundModal.skip_this_version')}
+              {candidate.source === 'gateway' && gwManagedByCommand
+                ? i18nT('components.updateFoundModal.dont_remind_me_about_version', { version: candidate.displayVersion })
+                : i18nT('components.updateFoundModal.skip_this_version')}
             </button>
           </p>
           )}
@@ -626,17 +769,62 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 type="button"
                 className="px-3 py-1.5 text-sm rounded-md bg-accent text-accent-fg hover:opacity-90 cursor-pointer disabled:opacity-50"
                 onClick={primary}
-                disabled={gwApply.isPending || restarting}
+                disabled={gwApply.isPending || restarting || (restartGuard && primaryIsRestart)}
               >
                 {candidate.source === 'desktop'
                   ? i18nT('components.updateFoundModal.download')
                   : restarting || gwApply.isPending
                     ? i18nT('components.updateFoundModal.updating')
-                    : i18nT('components.updateFoundModal.update_now')}
+                    : candidate.affordance === 'restart'
+                      ? i18nT('components.updateFoundModal.restart_to_update')
+                      : i18nT('components.updateFoundModal.update_when_i_restart')}
               </button>
             )}
         </div>
-      </div>
+      </UpdateFoundDialog>
+    </div>
+  )
+}
+
+// Escape stays on this modal's own window listener, which a required update
+// never arms, so the trap is wired with Escape off and a stable no-op in its place.
+const NO_ESCAPE = () => {}
+
+/**
+ * Keep keystrokes inside the dialog away from the page's global shortcuts, as
+ * `Modal` does: one of those would open a second overlay whose own trap then
+ * fights this one for focus. Escape is left to travel to the window listener.
+ */
+function isolateKeys(e: ReactKeyboardEvent) {
+  if (e.key !== 'Escape') e.stopPropagation()
+}
+
+/**
+ * The "update found" dialog node. Mounted only while the dialog is open, so the
+ * focus trap's focus-in and focus-restore run on the dialog's own open and close.
+ */
+function UpdateFoundDialog({ label, children }: { label: string; children: ReactNode }) {
+  // Tab stays inside and focus returns on close.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Focus lands on the dialog node rather than its first control, so opening
+  // it puts no focus ring on a button. Declared after the trap, so it runs
+  // after the trap's focus-in and the trap still holds the element to restore.
+  useEffect(() => {
+    dialogRef.current?.focus()
+  }, [])
+  return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      onKeyDown={isolateKeys}
+    >
+      {children}
     </div>
   )
 }

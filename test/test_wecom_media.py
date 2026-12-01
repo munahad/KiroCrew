@@ -208,6 +208,25 @@ class TestAttachmentAdapter:
         ((att, _),) = to_attachments(body)
         assert att.mimetype == "image/png"
 
+    @pytest.mark.parametrize(
+        ("body", "suffix"),
+        [
+            # An unnamed video is named "wecom-video": no extension, so the kind's
+            # mimetype supplies one instead of the kind word.
+            ({"msgtype": "video", "video": {"url": "u", "aeskey": "k"}}, ".mp4"),
+            ({"msgtype": "file", "file": {"url": "u", "aeskey": "k"}}, ".bin"),
+            (
+                {"msgtype": "file", "file": {"url": "u", "aeskey": "k", "filename": "spec.pdf"}},
+                ".pdf",
+            ),
+        ],
+    )
+    def test_the_temp_suffix_comes_from_the_name_then_the_mimetype(
+        self, body: dict, suffix: str
+    ) -> None:
+        ((att, _),) = to_attachments(body)
+        assert att.suffix_hint == suffix
+
     def test_a_non_numeric_size_does_not_raise(self) -> None:
         body = {"msgtype": "file", "file": {"url": "u", "aeskey": "k", "filesize": "big"}}
         ((att, _),) = to_attachments(body)
@@ -395,6 +414,32 @@ class TestDownloadIsPinnedToTheVettedAddress:
         assert caller.calls[0]["proxy"] == "http://proxy.example:3128"
         assert caller.calls[0]["allow_redirects"] is False
         assert caller.calls[0]["url"].startswith("https://cdn.example/o")
+
+    @pytest.mark.parametrize("no_proxy", ["cdn.example", ".example", "cdn.example:443", "*"])
+    def test_a_no_proxy_host_goes_direct_on_the_pinned_session(self, monkeypatch, no_proxy) -> None:
+        # The client's reply POST and WebSocket already go direct for a NO_PROXY
+        # host; the media fetch must too, or a proxy that refuses the CDN drops
+        # every inbound picture while the channel stays connected.
+        monkeypatch.setenv("NO_PROXY", no_proxy)
+        pinned = _Pinned(monkeypatch, resolve="93.184.216.34")
+        caller = _FakeSession()
+        with pytest.raises(WeComMediaError):
+            self._run(caller, proxy="http://proxy.example:3128")
+
+        assert caller.calls == [], "a NO_PROXY host must not reach the proxy"
+        assert isinstance(pinned.resolver, link_unfurl.PinnedResolver)
+        assert pinned.session.calls[0]["url"].startswith("https://cdn.example/o")
+        assert "proxy" not in pinned.session.calls[0]
+
+    def test_a_no_proxy_list_naming_another_host_keeps_the_proxy(self, monkeypatch) -> None:
+        monkeypatch.setenv("NO_PROXY", "other.example,cdn.example:8443")
+        pinned = _Pinned(monkeypatch)
+        caller = _FakeSession()
+        with pytest.raises(WeComMediaError):
+            self._run(caller, proxy="http://proxy.example:3128")
+
+        assert pinned.connector_kwargs == {}
+        assert caller.calls[0]["proxy"] == "http://proxy.example:3128"
 
 
 class TestMediaUrlVetting:

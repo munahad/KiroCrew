@@ -285,8 +285,8 @@ class TestRealFailurePropagation:
         err = capsys.readouterr().err
         # The daemon's own words survive the whole stack.
         assert "access denied" in err
-        # And the remedy this repo's classifier adds is there too.
-        assert "--operator" in err
+        # And the remedy this repo's classifier adds is there too, in this OS's terms.
+        assert ("Administrator terminal" if sys.platform == "win32" else "--operator") in err
         # The command writes no config at all, so the operator's own setting is
         # exactly as they left it — a failed publish cannot corrupt or flip it.
         assert _config(env)["dashboard"]["tailscale"]["enabled"] is True
@@ -331,7 +331,7 @@ class TestAgainstARealDaemon:
 
     def test_a_resolved_name_agrees_with_the_daemons_own_suffix(self) -> None:
         raw = subprocess.run(  # noqa: S603 - vetted path from the product's own allowlist
-            [str(_REAL_CLI), "status", "--json"], capture_output=True, text=True, timeout=10
+            [str(_REAL_CLI), "status", "--json"], capture_output=True, text=True, encoding="utf-8", timeout=10
         )
         if raw.returncode != 0:
             pytest.skip("daemon not answering; nothing to compare against")

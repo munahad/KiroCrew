@@ -19,14 +19,19 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_wire_helpers import SlackWire, slack_wire
 
 from conftest import MockSlackClient
 from kiro_crew import agent_discovery
-from kiro_crew.config.loader import ConfigReadError
+from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
 from kiro_crew.messaging import auto_title
 from kiro_crew.messaging import commands as mc
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import handler as h
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 # ──────────────────────────────────────────────────────────────────────
 # doubles
@@ -38,6 +43,22 @@ from kiro_crew.slack import handler as h
 #: pin. ``maybe_auto_title`` requires it, which is what stops a call site
 #: from reading the record inside the task and reopening the window.
 _PRESENT_PIN = auto_title.RecordPin(auto_title.RECORD_PRESENT, "")
+
+
+def _wire_trace(wire: SlackWire) -> list[tuple[str, str, str]]:
+    """``(method, channel, text-or-reaction)`` of every request the real client sent."""
+    return [(c.method, c.get("channel"), c.get("text") or c.get("name")) for c in wire.calls]
+
+
+def _remove_reaction_raises(monkeypatch: pytest.MonkeyPatch, wire: SlackWire) -> None:
+    """The real remove reaches the wire, then raises as a client that does not swallow would."""
+    real_remove = wire.client.remove_reaction
+
+    async def _remove_then_raise(*args, **kwargs):
+        await real_remove(*args, **kwargs)
+        raise RuntimeError("slack remove_reaction unavailable")
+
+    monkeypatch.setattr(wire.client, "remove_reaction", _remove_then_raise)
 
 
 class FlakySlack(MockSlackClient):
@@ -139,6 +160,7 @@ def sessions():
     sm._session_map = None
     sm.try_acquire = AsyncMock(return_value=True)
     sm.has_session = MagicMock(return_value=False)
+    sm.is_retiring = MagicMock(return_value=False)
     sm.release = MagicMock()
     sm.destroy = AsyncMock()
     sm.discard_conversation = AsyncMock()
@@ -214,6 +236,42 @@ class TestConfigWriteFailures:
         monkeypatch.setattr(h, "update_config_locked", _boom)
         with pytest.raises(ValueError, match="Failed to write config"):
             h._persist_channel_config("C1", agent="kirocrew")
+
+    @pytest.mark.parametrize("cmd", ["!channel observe", "!agent off", "!voice global on"])
+    @pytest.mark.parametrize(
+        "error,shown,logged",
+        [
+            (
+                OSError(28, "No space left on device", "/home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            (
+                ConfigReadError("could not read config at /home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            # A refused value tells the owner what to fix: its text still reaches the chat.
+            (ConfigWriteRefused("agent.env FOO reaches no agent"), "agent.env FOO", ""),
+        ],
+        ids=["write", "read", "refused"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_its_detail_out_of_the_chat(
+        self, cmd, error, shown, logged, monkeypatch, sessions, owner, caplog
+    ):
+        # A read or write error names a host path: the chat gets a fixed line, the log the detail.
+        def _boom(_path, *, mutate):
+            raise error
+
+        monkeypatch.setattr(h, "update_config_locked", _boom)
+        caplog.set_level("WARNING", logger=h.logger.name)
+        slack = MockSlackClient()
+        await h._handle_slash_command(cmd, slack, sessions, "C1", "t1", "m1", "slack:t1", owner)
+        posted = _texts(slack)
+        assert shown in posted
+        assert "/home/someone" not in posted and "No space left" not in posted
+        assert logged in caplog.text
 
     def test_persist_channel_config_merges_both_fields(self, monkeypatch, tmp_path):
         # Real file through the real locked primitive: the write must merge
@@ -320,6 +378,18 @@ class TestIterCcAgentNames:
     def test_declared_name_is_yielded(self, tmp_path):
         assert list(h._iter_cc_agent_names(self._cc_dir(tmp_path))) == ["reviewer"]
 
+    def test_a_file_saved_with_a_utf8_byte_order_mark_is_yielded(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(
+            b"\xef\xbb\xbf---\r\nname: bom-agent\r\n---\r\nbody\r\n"
+        )
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer", "bom-agent"]
+
+    def test_a_byte_order_mark_without_frontmatter_is_still_skipped(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(b"\xef\xbb\xbfname: bom-agent\n")
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer"]
+
 
 # ──────────────────────────────────────────────────────────────────────
 # !compact — every cosmetic/teardown failure arm
@@ -348,20 +418,37 @@ class TestCompactCommandFailureArms:
     async def test_compact_failure_tears_down_even_when_every_cleanup_fails(
         self, sessions, monkeypatch
     ):
-        slack = FlakySlack("post_message", "remove_reaction")
         sessions.get_provider = MagicMock(return_value=_provider(compact_raises=True))
         sessions.discard_conversation = AsyncMock(side_effect=RuntimeError("registry locked"))
-        await h._handle_compact_command(slack, sessions, "C1", "t1", "m1", "slack:t1")
+        async with slack_wire(monkeypatch) as wire:
+            wire.fail("chat.postMessage", "channel_not_found")
+            _remove_reaction_raises(monkeypatch, wire)
+            await h._handle_compact_command(wire.client, sessions, "C1", "t1", "m1", "slack:t1")
         sessions.discard_conversation.assert_awaited_once_with("slack:t1")
         sessions.release.assert_called_once_with("slack:t1")
+        # Every report and cleanup is still attempted after each one before it failed.
+        assert _wire_trace(wire) == [
+            ("reactions.add", "C1", "recycle"),
+            ("chat.postMessage", "C1", "🔄 Compacting context…"),
+            ("chat.postMessage", "C1", "❌ Compaction failed unexpectedly."),
+            ("reactions.remove", "C1", "recycle"),
+        ]
 
     @pytest.mark.asyncio
     async def test_reporting_and_audit_failures_are_swallowed(self, sessions, monkeypatch):
-        slack = FlakySlack("post_message", "remove_reaction")
         sessions.get_provider = MagicMock(return_value=_provider())
         monkeypatch.setattr(h, "sel", _raising_sel(method="log_tool_invocation"))
-        await h._handle_compact_command(slack, sessions, "C1", "t1", "m1", "slack:t1")
+        async with slack_wire(monkeypatch) as wire:
+            wire.fail("chat.postMessage", "channel_not_found")
+            _remove_reaction_raises(monkeypatch, wire)
+            await h._handle_compact_command(wire.client, sessions, "C1", "t1", "m1", "slack:t1")
         sessions.release.assert_called_once_with("slack:t1")
+        assert _wire_trace(wire) == [
+            ("reactions.add", "C1", "recycle"),
+            ("chat.postMessage", "C1", "🔄 Compacting context…"),
+            ("chat.postMessage", "C1", "✅ Context compacted."),
+            ("reactions.remove", "C1", "recycle"),
+        ]
 
     @pytest.mark.asyncio
     async def test_failed_verdict_reports_the_backend_error(self, sessions):
@@ -635,7 +722,7 @@ class TestHandleMessageKeywordDispatch:
             ),
             pytest.param(
                 "!agent kirocrew",
-                "Owner-only command.",
+                "Only the owner can use that.",
                 id="test_owner_only_command_denied_for_a_stranger",
             ),
         ],

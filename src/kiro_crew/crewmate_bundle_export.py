@@ -46,10 +46,12 @@ from kiro_crew.crewmate_bundle import CARRIED_FILE_MAX_BYTES as MAX_FILE_BYTES
 from kiro_crew.crewmate_bundle import CREWMATE_FORMAT
 from kiro_crew.crewmate_bundle import ENTRY_MAX as MAX_ENTRIES
 from kiro_crew.crewmate_bundle import FILE_MAX_BYTES as MAX_BUNDLE_BYTES
+from kiro_crew.crewmate_bundle import FILE_SUFFIX
 from kiro_crew.crewmate_bundle import JSON_MAX_BYTES as MAX_JSON_BYTES
-from kiro_crew.crewmate_bundle import SKILL_FILE
+from kiro_crew.crewmate_bundle import MANIFEST_ENTRY, SKILL_FILE
 from kiro_crew.crewmate_bundle import SKILL_FOLDER_MAX_BYTES as MAX_SKILL_BYTES
 from kiro_crew.guide_catalog import _has_control_chars, _redacts
+from kiro_crew.platform_compat_links import names_a_verbatim_only_file, strip_extended_length_prefix
 from kiro_crew.preview_text import drop_format_chars
 
 FORMAT_VERSION = max(CREWMATE_FORMAT_VERSIONS)
@@ -198,10 +200,9 @@ def _text_refusal(value: Any) -> str | None:
 def has_exfil_url(text: str) -> bool:
     """Whether the exfiltration-URL scan flags *text*: judged, never applied, so a
     flagged text is refused instead of being redacted into shape."""
-    from kiro_crew.security import redact_exfiltration_urls
+    from kiro_crew.security import scan_exfiltration_urls
 
-    cleaned, warnings = redact_exfiltration_urls(text)
-    return bool(warnings) or cleaned != text
+    return bool(scan_exfiltration_urls(text))
 
 
 def _strip_grants(value: Any) -> Any:
@@ -289,8 +290,12 @@ def read_cron_script(spec: str, crons_root: Path) -> tuple[str, str, str] | Left
         return LeftOut("cron", "", REASON_SCRIPT_MISSING)
     except Exception:
         return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
-    path = Path(file_path)
-    root = crons_root.resolve()
+    # Admission accepts the ``\\?\`` spelling of a cron script; fold it off both
+    # sides lexically, after refusing a name only that spelling reaches.
+    if names_a_verbatim_only_file(file_path):
+        return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
+    path = Path(strip_extended_length_prefix(str(file_path)))
+    root = Path(strip_extended_length_prefix(str(crons_root.resolve())))
     if path.parent != root or not _allowed_name(path.name) or path.suffix != ".py":
         return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
     if text_refusal(path.name) or text_refusal(func):
@@ -740,7 +745,7 @@ def plan_export(
     if refusal:
         raise ExportRefused(refusal, "the name holds a credential or control character")
     if not src.name.strip():
-        raise ExportRefused("invalid_name", "the crewmate has no name")
+        raise ExportRefused("invalid_name", "the Bot has no name")
     try:
         # The name the import card takes, so a file never carries one it refuses.
         catalog._member_name({"name": src.name}, "name", max_len=_CREWMATE_NAME_MAX)
@@ -874,9 +879,7 @@ def plan_export(
         ]
     )
     if refusal:
-        raise ExportRefused(
-            refusal, "a part of this crewmate holds a credential or control character"
-        )
+        raise ExportRefused(refusal, "a part of this Bot holds a credential or control character")
     _check_importable(plan)
     return plan
 
@@ -902,7 +905,7 @@ def _over_caps(plan: ExportPlan) -> bool:
 
 def _fixed_entries(plan: ExportPlan) -> list[tuple[str, bytes]]:
     entries = [
-        ("crewmate.json", _json_bytes(plan.manifest)),
+        (MANIFEST_ENTRY, _json_bytes(plan.manifest)),
         ("agent.json", _json_bytes(plan.agent)),
     ]
     if plan.avatar:
@@ -942,7 +945,7 @@ def _fit_skills(plan: ExportPlan, skills: dict[str, dict[str, str]]) -> None:
 def _fit_parts(plan: ExportPlan) -> None:
     """Leave out a JSON part over its 64 KiB cap; refuse a manifest over it."""
     if len(_json_bytes(plan.manifest)) > MAX_JSON_BYTES:
-        raise ExportRefused(REASON_TOO_LARGE, "the crewmate's description is too long to export")
+        raise ExportRefused(REASON_TOO_LARGE, "the Bot's description is too long to export")
     if plan.rules is not None and len(_json_bytes({"rules": plan.rules})) > MAX_JSON_BYTES:
         plan.rules = None
         plan.left_out.append(LeftOut("rules", "", REASON_TOO_LARGE))
@@ -1015,6 +1018,7 @@ def _preview_body(plan: ExportPlan) -> dict[str, Any]:
         "filename": bundle_filename(plan.name),
         "description": plan.manifest.get("description", ""),
         "model": plan.manifest.get("modelHint", ""),
+        "reasoning_effort": plan.manifest.get("reasoningEffortHint", ""),
         "dashboard": plan.manifest.get("dashboardTemplate", ""),
         "avatar": avatar_kind,
         "avatar_digest": hashlib.sha256(avatar_bytes).hexdigest() if avatar_bytes else "",
@@ -1039,12 +1043,12 @@ def _preview_body(plan: ExportPlan) -> dict[str, Any]:
 
 
 def bundle_filename(name: str) -> str:
-    """An ASCII-safe ``<name>.crewmate`` for the download's plain ``filename``."""
+    """An ASCII-safe ``<name>.kirobot`` for the download's plain ``filename``."""
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "crewmate"
-    return f"{stem[:64]}.crewmate"
+    return f"{stem[:64]}{FILE_SUFFIX}"
 
 
 def content_disposition(name: str) -> str:
     """``attachment`` with an ASCII ``filename`` and the exact UTF-8 name in ``filename*``."""
-    exact = quote(f"{name}.crewmate", safe="")
+    exact = quote(f"{name}{FILE_SUFFIX}", safe="")
     return f"attachment; filename=\"{bundle_filename(name)}\"; filename*=UTF-8''{exact}"

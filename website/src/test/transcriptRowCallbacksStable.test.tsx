@@ -71,23 +71,26 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('row callbacks keep their identity across streamed frames', () => {
-  it('useRegenerate: handleRegenerate is stable and truncates against the newest rows', () => {
-    const dispatch = vi.fn()
+  it('useRegenerate: handleRegenerate is stable and reads the newest rows', () => {
     const base = {
-      dispatch: dispatch as never, activeSlot: 'slot-a', slotRunning: false, activeSlotRemoteBound: false,
+      activeSlot: 'slot-a', slotRunning: false, activeSlotRemoteBound: false,
       isStreaming: false, setRefusedPress: vi.fn(), showRefusedPress: vi.fn(),
     }
+    // A frame whose newest turn is a user row with no reply yet: nothing to regenerate.
+    const awaitingReply = [...first, msg('user', 't3', 'm3')]
     const ref = { current: first }
     const { result, rerender } = renderHook((p: { messages: ChatMessage[] }) => useRegenerate({ ...base, ...p, messagesRef: latest(ref, p.messages) }), {
       initialProps: { messages: first },
     })
     const before = result.current.handleRegenerate
+    rerender({ messages: awaitingReply })
+    expect(result.current.handleRegenerate).toBe(before)
+    // The first frame held a reply; the newest does not, so the press is a no-op.
+    act(() => { result.current.handleRegenerate() })
+    expect(calls.regenerateSlot).not.toHaveBeenCalled()
     rerender({ messages: next })
     expect(result.current.handleRegenerate).toBe(before)
     act(() => { result.current.handleRegenerate() })
-    // The newest turn is regenerated: truncate after the LAST user row (index 2),
-    // which only the second frame holds.
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/truncateAfterIndex', payload: 3 }))
     expect(calls.regenerateSlot).toHaveBeenCalledWith('slot-a')
   })
 
@@ -113,11 +116,13 @@ describe('row callbacks keep their identity across streamed frames', () => {
 
     act(() => { result.current.handleRegenerate() })
 
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/truncateAfterIndex', payload: 1 }))
+    // Nothing is removed on press: the rows after the request wait to be replaced.
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/truncateAfterIndex' }))
+    expect([...result.current.replacingMids]).toEqual(['m2', 'm3'])
     expect(calls.regenerateSlot).toHaveBeenCalledWith('slot-a')
   })
 
-  it('useRegenerate: truncates before a taken-back steer when a later reply exists', () => {
+  it('useRegenerate: marks the reply after a taken-back steer for replacement', () => {
     const dispatch = vi.fn()
     const messages = [
       msg('user', 't1', 'm1'),
@@ -140,12 +145,37 @@ describe('row callbacks keep their identity across streamed frames', () => {
 
     act(() => { result.current.handleRegenerate() })
 
-    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/truncateAfterIndex', payload: 1 }))
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/truncateAfterIndex' }))
+    expect([...result.current.replacingMids]).toEqual(['m2', 'm3', 'm4'])
     expect(calls.regenerateSlot).toHaveBeenCalledWith('slot-a')
   })
 
+  it('useRegenerate: offers Regenerate only on a reply in the turn a press re-runs', () => {
+    const base = {
+      activeSlot: 'slot-a', slotRunning: false, activeSlotRemoteBound: false,
+      isStreaming: false, setRefusedPress: vi.fn(), showRefusedPress: vi.fn(),
+    }
+    const hidden = (ts: string): ChatMessage => ({ ...msg('assistant', ts), content: '\u200b' })
+    const workflow: ChatMessage = { ...msg('inject', 't3'), meta: { injectKind: 'workflow' } }
+    const ref = { current: first }
+    const { result, rerender } = renderHook((p: { messages: ChatMessage[] }) => useRegenerate({ ...base, ...p, messagesRef: latest(ref, p.messages) }), {
+      initialProps: { messages: [...first, msg('user', 't3'), hidden('t4')] },
+    })
+    // The newest turn's only reply is hidden: the press re-runs that turn, so the
+    // reply drawn above it must not carry the button.
+    expect(result.current.lastTextIdx).toBe(1)
+    expect(result.current.regenerateIdx).toBe(-1)
+    rerender({ messages: [...first, workflow, hidden('t4')] })
+    expect(result.current.lastTextIdx).toBe(1)
+    expect(result.current.regenerateIdx).toBe(-1)
+    // A quiet monitor cycle's nudge opens no turn the press stops at.
+    rerender({ messages: [...first, msg('nudge', 't3'), hidden('t4')] })
+    expect(result.current.lastTextIdx).toBe(1)
+    expect(result.current.regenerateIdx).toBe(1)
+  })
+
   it('useTranscriptPins: handleJumpToQuote is stable and finds a row only the newest frame holds', () => {
-    const navToDisplayIndex = vi.fn()
+    const navToMessage = vi.fn(() => true)
     const ref = { current: first }
     // Every non-row prop keeps one identity across renders, as ChatPage's do:
     // only `messages` moves between the two renders.
@@ -153,8 +183,8 @@ describe('row callbacks keep their identity across streamed frames', () => {
       embedded: false, dispatch: vi.fn() as never, isMobile: false, activeSlot: 'slot-a',
       slotRunning: false, splitMode: false, crewWindow: null, slotHasMore: false, slotOldestIndex: 0,
       cursorIsForActiveSlot: true, loadingOlder: false, activeViewIsBoundedPage: false, isWelcomeState: false, activeSlotRemoteBound: false,
-      scrollerRef: { current: null }, search: { isOpen: false } as never, navToDisplayIndex, pinnedJumpChrome: () => 0,
-      scrollToPinnedPrompt: vi.fn(), setHighlightTs: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
+      scrollerRef: { current: null }, search: { isOpen: false } as never, navToDisplayIndex: vi.fn(), navToMessage, pinnedJumpChrome: () => 0,
+      scrollToPinnedPrompt: vi.fn(), markStep: vi.fn(), markJump: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
       editSeqRef: { current: 0 },
     }
     const build = (messages: ChatMessage[]) => ({
@@ -168,14 +198,14 @@ describe('row callbacks keep their identity across streamed frames', () => {
     rerender({ messages: next })
     expect(result.current.handleJumpToQuote).toBe(before)
     act(() => { result.current.handleJumpToQuote({ ts: 't4', mid: 'm4' } as never) })
-    expect(navToDisplayIndex).toHaveBeenCalledWith(3, expect.anything())
+    expect(navToMessage).toHaveBeenCalledWith(next[3], expect.anything())
   })
 
   it('useMessageActions: handleEditResend is stable and snapshots the newest rows', () => {
     const base = {
       dispatch: vi.fn() as never, navigate: vi.fn() as never, filteredSlotsRef: { current: [] }, connected: true, activeSlot: 'slot-a',
       slotRunning: false, activityOpen: false, activeSlotRef: { current: 'slot-a' }, activeSlotRemoteBound: false,
-      showActionError: vi.fn(), handleFileOpen: vi.fn() as never, handleFolderOpen: vi.fn(), search: { isOpen: false } as never,
+      showActionError: vi.fn(), showRefusedPress: vi.fn(), handleFileOpen: vi.fn() as never, handleFolderOpen: vi.fn(), search: { isOpen: false } as never,
       tabsCtl: {} as never, sessionTitles: new Map(), selectSessionTab: vi.fn(), linkPreviewsOn: false, planTaskId: '',
       setSidebarPinned: vi.fn(), sidebarAutoHidden: { current: null }, sidebarWidth: 280, setRegenerating: vi.fn(),
     }
@@ -189,10 +219,45 @@ describe('row callbacks keep their identity across streamed frames', () => {
     act(() => { result.current.handleEditResend(2, 't3', 'edited') })
     expect(calls.rewindWithRollback).toHaveBeenCalledTimes(1)
     // The rollback restores the snapshot taken at press time: the newest frame's rows.
-    const rollback = calls.rewindWithRollback.mock.calls[0][3] as () => void
+    const rollback = calls.rewindWithRollback.mock.calls[0][3] as (e: unknown) => void
     const dispatch = base.dispatch as unknown as ReturnType<typeof vi.fn>
     dispatch.mockClear()
-    act(() => { rollback() })
+    const refusal = new Error('slot is running')
+    act(() => { rollback(refusal) })
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/replaceMessages', payload: next }))
+    expect(base.showRefusedPress).toHaveBeenCalledWith('edit_resend', refusal)
+  })
+
+  it('useMessageActions: edit-and-resend speaks the resent text', () => {
+    const announceSent = vi.fn()
+    const base = {
+      dispatch: vi.fn() as never, navigate: vi.fn() as never, filteredSlotsRef: { current: [] }, connected: true, activeSlot: 'slot-a',
+      slotRunning: false, activityOpen: false, activeSlotRef: { current: 'slot-a' }, activeSlotRemoteBound: false,
+      showActionError: vi.fn(), handleFileOpen: vi.fn() as never, handleFolderOpen: vi.fn(), search: { isOpen: false } as never,
+      tabsCtl: {} as never, sessionTitles: new Map(), selectSessionTab: vi.fn(), linkPreviewsOn: false, planTaskId: '',
+      setSidebarPinned: vi.fn(), sidebarAutoHidden: { current: null }, sidebarWidth: 280, setRegenerating: vi.fn(), announceSent,
+    }
+    const { result } = renderHook(() => useMessageActions({ ...base, messages: first, messagesRef: { current: first } }), { wrapper })
+    act(() => { result.current.handleEditResend(2, 't3', 'edited') })
+    expect(announceSent).toHaveBeenCalledWith('edited')
+  })
+
+  it('useMessageActions: a refused edit-and-resend answers false so the open editor keeps its draft', () => {
+    // An editor opened before a turn started stays open with Send enabled. When
+    // the turn is running at the press, nothing is sent; UserMessage keeps the
+    // editor only on `=== false`, so any other answer closes it and drops the text.
+    const base = {
+      dispatch: vi.fn() as never, navigate: vi.fn() as never, filteredSlotsRef: { current: [] }, connected: true, activeSlot: 'slot-a',
+      activityOpen: false, activeSlotRef: { current: 'slot-a' }, activeSlotRemoteBound: false,
+      showActionError: vi.fn(), showRefusedPress: vi.fn(), handleFileOpen: vi.fn() as never, handleFolderOpen: vi.fn(), search: { isOpen: false } as never,
+      tabsCtl: {} as never, sessionTitles: new Map(), selectSessionTab: vi.fn(), linkPreviewsOn: false, planTaskId: '',
+      setSidebarPinned: vi.fn(), sidebarAutoHidden: { current: null }, sidebarWidth: 280, setRegenerating: vi.fn(),
+    }
+    const { result } = renderHook(() => useMessageActions({ ...base, slotRunning: true, messages: first, messagesRef: { current: first } }), { wrapper })
+    calls.rewindWithRollback.mockClear()
+    let answer: unknown
+    act(() => { answer = result.current.handleEditResend(2, 't3', 'edited') })
+    expect(answer).toBe(false)
+    expect(calls.rewindWithRollback).not.toHaveBeenCalled()
   })
 })

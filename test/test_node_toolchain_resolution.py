@@ -10,6 +10,7 @@ reported "no trusted executable for 'npm'".
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,7 +58,8 @@ def isolated_home(tmp_path, monkeypatch):
     USERPROFILE (then HOMEDRIVE+HOMEPATH) and **never HOME**. Patching only HOME
     left the resolver scanning the runner's real profile — which has no version
     managers — so every layout assertion below saw an empty result on Windows CI
-    while passing on POSIX.
+    while passing on POSIX. ``ProgramFiles`` is cleared too, because a Windows
+    runner can hold a real nodejs.org install in ``C:\\Program Files\\nodejs``.
     """
     home = tmp_path / "home"
     home.mkdir()
@@ -65,6 +67,7 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("HOMEDRIVE", raising=False)
     monkeypatch.delenv("HOMEPATH", raising=False)
+    monkeypatch.delenv("ProgramFiles", raising=False)
     monkeypatch.delenv("KIROCREW_NODE_BIN_DIR", raising=False)
     monkeypatch.delenv("MISE_DATA_DIR", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
@@ -502,3 +505,123 @@ def test_the_all_versions_cache_is_keyed_on_the_xdg_root(nvm_home, tmp_path, mon
     assert env_mod.node_all_bin_dirs() == (str(d),)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(second))
     assert env_mod.node_all_bin_dirs() == ()
+
+
+# --- Windows default manager roots ---
+@pytest.fixture
+def windows_roots(nvm_home, tmp_path, monkeypatch):
+    """A Windows-shaped host: ``IS_WINDOWS`` on, ``APPDATA`` / ``LOCALAPPDATA`` /
+    ``ProgramFiles`` pointed at empty dirs under ``tmp_path``.
+
+    ``_fake_windows_node_bin`` writes ``node`` on a POSIX host and ``node.exe``
+    on Windows, and ``_has_node`` accepts both under ``IS_WINDOWS``, so the same
+    layout runs on Linux CI and on a real Windows runner.
+    """
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    roots = {
+        "APPDATA": tmp_path / "AppData" / "Roaming",
+        "LOCALAPPDATA": tmp_path / "AppData" / "Local",
+        "ProgramFiles": tmp_path / "Program Files",
+    }
+    for var, path in roots.items():
+        path.mkdir(parents=True)
+        monkeypatch.setenv(var, str(path))
+    return roots
+
+
+def _fake_windows_node_bin(d: Path) -> Path:
+    """A Windows ``node.exe`` stub that the REAL host's ``shutil.which`` also finds.
+
+    Under the patched ``IS_WINDOWS`` the executable check wants ``node.exe``,
+    while ``shutil.which("node")`` follows the real host and wants ``node`` on
+    POSIX, so a POSIX host gets both names.
+    """
+    d.mkdir(parents=True, exist_ok=True)
+    names = ("node.exe",) if sys.platform == "win32" else ("node.exe", "node")
+    for name in names:
+        f = d / name
+        f.write_text("#!/bin/sh\nexit 0\n")
+        f.chmod(0o755)
+    return d
+
+
+def test_windows_fnm_default_root_is_found(windows_roots):
+    """fnm on Windows keeps ``node.exe`` in ``%APPDATA%\\fnm\\node-versions\\<v>\\installation``."""
+    d = _fake_windows_node_bin(
+        windows_roots["APPDATA"] / "fnm" / "node-versions" / "v22.1.0" / "installation"
+    )
+    assert str(d) in env_mod.node_bin_dirs()
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == d
+    assert str(d) in env_mod.node_all_bin_dirs()
+
+
+def test_windows_nvm_default_root_is_found(windows_roots):
+    """nvm-windows keeps ``node.exe`` in ``%APPDATA%\\nvm\\<v>``; newest version wins."""
+    old = _fake_windows_node_bin(windows_roots["APPDATA"] / "nvm" / "v20.0.0")
+    new = _fake_windows_node_bin(windows_roots["APPDATA"] / "nvm" / "v22.11.0")
+    assert str(new) in env_mod.node_bin_dirs()
+    assert str(old) not in env_mod.node_bin_dirs()
+    all_dirs = env_mod.node_all_bin_dirs()
+    assert all_dirs.index(str(new)) < all_dirs.index(str(old))
+
+
+@pytest.mark.parametrize(
+    ("var", "parts"),
+    [("LOCALAPPDATA", ("Volta", "bin")), ("ProgramFiles", ("Volta",))],
+)
+def test_windows_volta_dirs_are_found(windows_roots, var, parts):
+    d = _fake_windows_node_bin(windows_roots[var].joinpath(*parts))
+    assert str(d) in env_mod.node_bin_dirs()
+    assert str(d) in env_mod.augmented_path("").split(os.pathsep)
+
+
+def test_windows_nodejs_installer_dir_is_found(windows_roots, monkeypatch):
+    """The nodejs.org installer keeps ``node.exe`` in ``%ProgramFiles%\\nodejs``.
+
+    An app backend whose gateway PATH predates the install falls back to
+    ``augmented_path("")``, so the dir must be on it, behind fnm's version so a
+    stale machine-wide Node never shadows it. With ``ProgramFiles`` unset the
+    entry is skipped, not formatted into a rootless path.
+    """
+    d = _fake_windows_node_bin(windows_roots["ProgramFiles"] / "nodejs")
+    fnm = _fake_windows_node_bin(
+        windows_roots["APPDATA"] / "fnm" / "node-versions" / "v22.1.0" / "installation"
+    )
+    assert str(d) in env_mod.node_bin_dirs()
+    entries = env_mod.augmented_path("").split(os.pathsep)
+    assert str(d) in entries
+    assert entries.index(str(fnm)) < entries.index(str(d))
+
+    monkeypatch.delenv("ProgramFiles")
+    entries = env_mod.augmented_path("").split(os.pathsep)
+    assert not any(os.path.basename(e) == "nodejs" for e in entries)
+
+
+def test_windows_roots_fall_back_to_the_profile_folder(windows_roots, nvm_home, monkeypatch):
+    """With ``APPDATA`` unset, ``<profile>\\AppData\\Roaming`` is the fnm root."""
+    monkeypatch.delenv("APPDATA")
+    d = _fake_windows_node_bin(
+        nvm_home / "AppData" / "Roaming" / "fnm" / "node-versions" / "v22.1.0" / "installation"
+    )
+    assert str(d) in env_mod.node_bin_dirs()
+
+
+def test_windows_roots_are_not_scanned_off_windows(windows_roots, monkeypatch):
+    """POSIX and macOS results are unchanged: the Windows roots are never read there."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    _fake_windows_node_bin(windows_roots["APPDATA"] / "fnm" / "node-versions" / "v22.1.0" / "installation")
+    _fake_windows_node_bin(windows_roots["LOCALAPPDATA"] / "Volta" / "bin")
+    assert env_mod.node_bin_dirs() == ()
+    assert env_mod.node_all_bin_dirs() == ()
+    assert env_mod.find_node_tool("node", "") is None
+
+
+def test_windows_root_carrying_a_path_separator_is_dropped(windows_roots, monkeypatch):
+    """A ``LOCALAPPDATA`` holding ``os.pathsep`` would put two PATH entries in one."""
+    _fake_windows_node_bin(windows_roots["LOCALAPPDATA"] / "Volta" / "bin")
+    monkeypatch.setenv("LOCALAPPDATA", f"{windows_roots['LOCALAPPDATA']}{os.pathsep}/evil")
+    entries = env_mod.augmented_path("").split(os.pathsep)
+    assert "/evil" not in entries and not any(e.endswith("evil/Volta/bin") for e in entries)
+    assert env_mod.node_bin_dirs() == ()

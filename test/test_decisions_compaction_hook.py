@@ -121,7 +121,6 @@ def _coordinator() -> tuple[sc.CompactionCoordinator, _Owner]:
     owner = _Owner(holder)
     deps = sc.CompactionDeps(
         logger=logging.getLogger("test.compaction"),
-        is_claude_backend=lambda _p: False,
         is_cc_managed=lambda _p: False,
         get_recorder=lambda: None,
         context_pct_is_unknown=lambda _p: False,
@@ -430,6 +429,8 @@ class TestManualCompactIsExcluded:
         pattern = re.compile(r"_compact_session\s*\(")
         allowed = {
             Path("src/kiro_crew/session_compaction.py"),
+            # The automatic idle trigger, which commits through the same funnel.
+            Path("src/kiro_crew/session_idle_compaction.py"),
             Path("src/kiro_crew/session_parts/turn_context.py"),
         }
         offenders = []

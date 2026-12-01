@@ -4,6 +4,7 @@ import { copyCode } from '../utils/clipboard'
 import { CodeBlock } from './CodeBlock'
 import { PierreEditor } from '../pierre'
 import RunInTerminalBtn, { SHELL_LANGS } from './RunInTerminalBtn'
+import RunYourselfCard, { RUN_YOURSELF_LANG, runYourselfSummary } from './RunYourselfCard'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
 
 import { i18nT } from '../i18n/t'
@@ -15,8 +16,17 @@ import { contentHash } from '../lib/contentHash'
  *  is written back to the message), useful for tweaking a snippet before
  *  copying or running it. */
 const EditableCodeBlock = memo(function EditableCodeBlock(
-  { code, lang, complete, sourceStartLine }: {
+  { code, lang, complete, sourceStartLine, runYourselfCard = false, info, unclosed = false }: {
     code: string; lang?: string; complete: boolean
+    /** Draw a ```run-yourself fence as RunYourselfCard. Only the assistant
+     *  chat transcript sets it (MarkdownRenderer `runYourselfCards`); on any
+     *  other surface the fence is someone else's text and stays a code block. */
+    runYourselfCard?: boolean
+    /** The fence's info string after the tag; RunYourselfCard reads its `summary`. */
+    info?: string
+    /** The fence never closed (`ContentBlock.unclosed`): its body may be a cut-off
+     *  command or the rest of the reply, so it is never drawn as a runnable card. */
+    unclosed?: boolean
     /** Forwarded to `CodeBlock` — the block's first content line in the raw
      *  markdown source, the handle for line-anchored code commenting (see
      *  codeComments.ts). Only set on sourcepos surfaces (artifact pages). */
@@ -26,6 +36,13 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  // The editor's scroller adds nothing to its host's content width, so in a
+  // host that sizes to its content (a crewmate bubble in the Thread panel)
+  // the block would shrink to its header line. The width the read-only block
+  // had at the click is kept as a zero-height spacer: it only sets a floor on
+  // the content width, `max-w-full` clamps it when the host narrows, and a
+  // host that already fills its width is unaffected.
+  const [blockWidth, setBlockWidth] = useState<number>()
   const valueRef = useRef(code)
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -51,7 +68,8 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   // fire for a HEADER edit on a block sitting mid-viewport (top already
   // visible, just not flush with it), yanking the page up for no reason the
   // click gave it.
-  const startEditing = useCallback(() => {
+  const startEditing = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    setBlockWidth(e.currentTarget.closest<HTMLElement>('.code-block')?.clientWidth)
     setEditing(true)
     requestAnimationFrame(() => {
       const el = wrapperRef.current
@@ -84,12 +102,18 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   const headerActions = complete ? <>{showRunBtn && <RunInTerminalBtn code={code} lang={lang} />}{editBtn}</> : undefined
   const footerActions = complete ? editBtn : undefined
 
+  // A command the agent could not run itself, handed to the person as a card
+  // (RunYourselfCard). Until the fence closes it streams as a plain block.
+  if (runYourselfCard && complete && !unclosed && lang === RUN_YOURSELF_LANG) return <RunYourselfCard code={code} summary={runYourselfSummary(info)} />
+
   if (!editing) {
     return <CodeBlock code={code} lang={lang} complete={complete} headerActions={headerActions} footerActions={footerActions} sourceStartLine={sourceStartLine} />
   }
 
   return (
+    // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
     <div ref={wrapperRef} className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden">
+      {blockWidth !== undefined && <div aria-hidden data-testid="editor-width-spacer" className="h-0 max-w-full" style={{ width: blockWidth }} />}
       {/* The header closes off the scroll box below it: once the editor scrolls,
           a partly visible first line meets the header edge, and without a rule
           between them it reads as text sliding under the title bar. Same token
@@ -120,6 +144,7 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
           it a definite max height, so it scrolls under the pointer. */}
       <PierreEditor
         file={{ name: `snippet.${lang || 'txt'}`, contents: code, cacheKey: `chat-edit:${lang}:${code.length}:${contentHash(code)}` }}
+        langHint={lang}
         onChange={v => { valueRef.current = v }}
         className="max-h-[480px]"
       />

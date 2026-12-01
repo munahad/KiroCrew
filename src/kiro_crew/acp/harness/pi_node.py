@@ -19,6 +19,10 @@ Left exactly as it was, so the gate read-back still decides: Windows (the
 ``pi.cmd`` shim picks its own Node), a ``pi`` that is not a Node script, a shebang
 this module does not parse, and a Node whose version cannot be read.
 
+It also answers, for any Node script, whether its shebang finds a ``node`` at all
+(:func:`shebang_node_missing`): the Claude adapter's launch asks that before it
+spawns, so a host with no Node.js gets a refusal that says so.
+
 Blocking throughout (file reads and short ``node --version`` children); callers
 run it off the loop.
 """
@@ -41,6 +45,7 @@ __all__ = [
     "ProbeWrap",
     "choose_pi_node",
     "node_engine_floor",
+    "shebang_node_missing",
 ]
 
 # Wraps a probe argv for the life of its child: yields the argv to run and cleans
@@ -81,7 +86,9 @@ def node_engine_floor(spec: object) -> tuple[int, int, int] | None:
     """The lowest Node an ``engines.node`` range admits, or ``None`` if unreadable.
 
     The minimum across ``||`` alternatives; a missing minor or patch, or a
-    ``x``/``*`` in it, reads as 0.
+    ``x``/``*`` in it, reads as 0. A number of more than nine digits in any
+    alternative makes the whole range unreadable (``None``, never 0, which would
+    lower the floor).
     """
     if not isinstance(spec, str) or not spec.strip():
         return None
@@ -90,6 +97,8 @@ def node_engine_floor(spec: object) -> tuple[int, int, int] | None:
         alternative = alternative.strip()
         match = _RANGE_LOWER_RE.match(alternative)
         if not match or not _RANGE_UPPER_RE.fullmatch(alternative[match.end() :]):
+            return None
+        if any(p and len(p) > 9 for p in match.groups()):
             return None
         major, minor, patch = (int(p) if p and p.isdigit() else 0 for p in match.groups())
         floors.append((major, minor, patch))
@@ -128,6 +137,34 @@ def _nodes_on_path(search_path: str) -> list[str]:
     return found
 
 
+def shebang_node_missing(script: str, search_path: str) -> bool:
+    """Whether *script* is a Node script whose shebang will find no ``node`` at all.
+
+    ``#!/usr/bin/env node`` looks ``node`` up on *search_path*, the PATH the child
+    inherits; ``#!/.../node`` names one file. Such a child can only die at exec
+    (``env: node: No such file or directory``, exit 127) before it reads a byte, so a
+    caller asks this first and names the missing runtime instead. Anything this
+    cannot tell -- not a Node shebang, an unreadable file, Windows, where a ``.cmd``
+    shim picks its own Node, or a relative or empty *search_path* entry, which
+    ``env`` resolves against the child's working directory, not this process's --
+    answers ``False`` and the launch goes ahead.
+    Presence only: the version is not read, so this starts no child.
+
+    Blocking (a short file read and PATH stats); callers run it off the loop.
+    """
+    if platform_compat.IS_WINDOWS:
+        return False
+    interpreter = _shebang_node(script)
+    if interpreter is None:
+        return False
+    name, looked_up = interpreter
+    if looked_up:
+        if not all(os.path.isabs(entry) for entry in search_path.split(os.pathsep)):
+            return False
+        return not _nodes_on_path(search_path)
+    return not platform_compat.is_executable_file(name)
+
+
 def _nodes_beside_pi(pi_bin: str) -> Iterator[str]:
     """The Node that installed *pi_bin*: beside its link, then in its npm prefix."""
     yield os.path.join(os.path.dirname(os.path.abspath(pi_bin)), _NODE)
@@ -155,10 +192,13 @@ def _node_version(
         env["HOME"] = os.environ["HOME"]
     try:
         with wrap([node, "--version"]) as argv:
-            completed = subprocess_mod.run(
+            # In its own process group, so a timeout also ends what a shim started.
+            completed = platform_compat.run_killing_tree_on_timeout(
                 argv,
                 cwd=cwd or None,
                 env=env,
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 stdin=subprocess_mod.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -174,7 +214,10 @@ def _node_version(
 
 
 def _too_old_issue(
-    found: str, version: tuple[int, int, int] | None, floor: tuple[int, int, int]
+    found: str,
+    version: tuple[int, int, int] | None,
+    floor: tuple[int, int, int],
+    label: str = "pi",
 ) -> str:
     floor_text = format_node_version(floor)
     if found and version is not None:
@@ -184,8 +227,8 @@ def _too_old_issue(
         what = "no 'node' is on the session's PATH"
         where = "put it on PATH"
     return (
-        f"pi needs Node.js {floor_text} or newer (the 'engines' floor in its package.json), but {what}, and no Node.js "
-        f"that new was found beside pi or later on that PATH. Install Node.js "
+        f"{label} needs Node.js {floor_text} or newer (the 'engines' floor in its package.json), but {what}, and no Node.js "
+        f"that new was found beside {label} or later on that PATH. Install Node.js "
         f"{floor_text} or newer and {where}, then start a new chat."
     )
 
@@ -197,12 +240,14 @@ def choose_pi_node(
     *,
     cwd: str = "",
     wrap: ProbeWrap = nullcontext,
+    label: str = "pi",
 ) -> PiNodeChoice:
     """How to run *pi_bin* so the Node under it meets *floor*.
 
     *search_path* is the PATH the pi child inherits, which is what its shebang's
     ``env`` searches; *floor* is the one pi's manifest declares. *wrap* confines each ``node --version`` child
-    (:func:`_node_version`).
+    (:func:`_node_version`). *label* names the program in the refusal: the Strands
+    CLI is a Node script of the same shape and takes the same choice.
     """
     if platform_compat.IS_WINDOWS:
         return PiNodeChoice()
@@ -230,4 +275,4 @@ def choose_pi_node(
         candidate_version = _node_version(candidate, search_path, cwd, wrap)
         if candidate_version is not None and candidate_version >= floor:
             return PiNodeChoice(argv=(candidate, script))
-    return PiNodeChoice(issue=_too_old_issue(current, version, floor))
+    return PiNodeChoice(issue=_too_old_issue(current, version, floor, label))

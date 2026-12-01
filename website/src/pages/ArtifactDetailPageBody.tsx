@@ -5,6 +5,7 @@
  * chat column, the meta line, the thread popover and the activity timeline.
  */
 import { memo, useMemo, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
 import { AlertCircle, AlertTriangle } from 'lucide-react'
 import { Btn } from '../components/ui'
@@ -15,12 +16,15 @@ import { ArtifactChatPanel } from '../components/ArtifactChatPanel'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 // Artifact body renderers, extracted here so the chat side panel shares them.
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from '../components/ArtifactBody'
-import { PublishHub, publishNoticeKey } from '../components/PublishHub'
+import { PublishHub } from '../components/PublishHub'
+import ArtifactVersionCompare from '../components/ArtifactVersionCompare'
+import { COMPARE_NONE } from '../lib/artifactCompare'
+import { publishNoticeKey } from '../lib/publishHelpers'
 import type { Artifact, ArtifactEvent, ArtifactComment } from '../types'
 
 import { i18nT } from '../i18n/t'
 import { errMessage } from '../utils/thunkError'
-import { fmtDateFields } from '../i18n/format'
+import { fmtDateFields, fmtDateTime, fmtNumber } from '../i18n/format'
 import ErrorNotice from '../components/ErrorNotice'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -143,10 +147,15 @@ function formatEventTs(ts: string): string {
   })
 }
 
+/** A version number for a `v{{version}}` label: the locale's digits, no grouping. */
+function versionNumber(version: number | null | undefined): string {
+  return version == null ? '?' : fmtNumber(version, { useGrouping: false })
+}
+
 /** Lifecycle activity timeline. Renders a chronological feed of
  * created/edited/iterated/referenced/reverted events from the artifact's
  * audit log. */
-const ActivityTimeline = memo(function ActivityTimeline({
+export const ActivityTimeline = memo(function ActivityTimeline({
   events, navigateToSlot,
 }: {
   events: ArtifactEvent[]
@@ -207,12 +216,27 @@ const ActivityTimeline = memo(function ActivityTimeline({
           />
           <div className="flex-1 min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-medium text-text">{verb(ev.type, ev.metadata)}</span>
-              {ev.by && <span className="text-muted">{i18nT('pages.artifactDetailPage.by')} {ev.by}</span>}
-              {ev.type === 'comment' ? null : ev.type === 'reverted' && ev.from_version != null ? (
-                <span className="text-muted">{i18nT('pages.artifactDetailPage.v')}{ev.from_version} {i18nT('pages.artifactDetailPage.v_2')}{ev.version}</span>
+              {ev.by ? (
+                // One sentence per row, so a language can place the actor
+                // before or after the action; only the action is emphasised.
+                // Both are slot children, never values: <Trans> parses its
+                // string as markup, so a value would be parsed with it.
+                <span className="text-muted">
+                  <Trans
+                    i18nKey="pages.artifactDetailPage.action_by_actor"
+                    components={[
+                      <span key="action" className="font-medium text-text">{verb(ev.type, ev.metadata)}</span>,
+                      <span key="name">{ev.by}</span>,
+                    ]}
+                  />
+                </span>
               ) : (
-                ev.version != null && <span className="text-muted">{i18nT('pages.artifactDetailPage.v_2')}{ev.version}</span>
+                <span className="font-medium text-text">{verb(ev.type, ev.metadata)}</span>
+              )}
+              {ev.type === 'comment' ? null : ev.type === 'reverted' && ev.from_version != null ? (
+                <span className="text-muted">{i18nT('pages.artifactDetailPage.version_change', { from: versionNumber(ev.from_version), to: versionNumber(ev.version) })}</span>
+              ) : (
+                ev.version != null && <span className="text-muted">{i18nT('pages.artifactDetailPage.to_version', { version: versionNumber(ev.version) })}</span>
               )}
               <span className="text-muted ml-auto">{formatEventTs(ev.ts)}</span>
             </div>
@@ -239,7 +263,7 @@ const ActivityTimeline = memo(function ActivityTimeline({
               </button>
             ) : ev.type === 'reverted' && ev.from_version != null ? (
               <span className="text-[11px] text-muted mt-0.5">
-                {i18nT('pages.artifactDetailPage.content_copied_from_v')}{ev.from_version}
+                {i18nT('pages.artifactDetailPage.content_copied_from_version', { version: versionNumber(ev.from_version) })}
               </span>
             ) : ev.session_id === 'dashboard:ui' ? (
               <span className="text-[11px] text-muted mt-0.5">{i18nT('pages.artifactDetailPage.via_dashboard')}</span>
@@ -250,6 +274,99 @@ const ActivityTimeline = memo(function ActivityTimeline({
     </ul>
   )
 })
+
+export type UpstreamSyncBannerComponent = ComponentType<{ artifact: Artifact; busy?: boolean; onPulled: () => void; onBeforeMutate?: () => Promise<void>; onPublish?: () => void }>
+
+/** Where a fork or a publication stands against its remote copy, on both detail pages.
+ *  `onBeforeMutate` saves what the page holds unsaved before a pull, overwrite or
+ *  snapshot replaces the live content; `onPublish` opens the page's Publish panel. */
+export function ArtifactUpstreamSync({ artifact, stateRead, UpstreamSyncBanner, onBeforeMutate, onPublish }: {
+  artifact: Artifact
+  stateRead: ArtifactDetailPageStateRead
+  UpstreamSyncBanner: UpstreamSyncBannerComponent
+  onBeforeMutate: () => Promise<void>
+  onPublish?: () => void
+}) {
+  const { slug, queryClient, saving } = stateRead
+  if (!artifact.fork_metadata && !artifact.publication) return null
+  return (
+    <UpstreamSyncBanner artifact={artifact} busy={saving} onBeforeMutate={onBeforeMutate} onPublish={onPublish} onPulled={() => {
+      queryClient.invalidateQueries({ queryKey: ['artifact', slug] })
+      queryClient.invalidateQueries({ queryKey: ['upstream-status', slug] })
+    }} />
+  )
+}
+
+/** A publication's failed sync and the notice its publish left, on both detail pages.
+ *  Neither offers the hand-off: both pages hold unsaved work beside these notices (the
+ *  generic page an editor buffer and a comment draft, the canvas page the board's
+ *  waiting autosave and a comment draft), and the hand-off navigates away from it. */
+export function ArtifactPublicationNotices({ artifact, editorRead, className = '' }: {
+  artifact: Artifact
+  editorRead: ArtifactDetailPageEditorRead
+  className?: string
+}) {
+  const { reprobing, reprobeError, reprobeNotice } = editorRead
+  return (
+    <>
+      {/* Read-only publication sync-error surface: keeps a persisted sync
+          error visible (no controls) if a publishing provider is ever
+          registered. Inert in the public edition, where the registry is empty
+          and `artifact.publication` is always null. An expired copy is gone, so
+          its stored error no longer describes it. */}
+      {/* No hand-off: see the doc comment above. */}
+      <ErrorNotice
+        title={i18nT('pages.artifactDetailPage.publication_sync_issue')}
+        message={artifact.publication?.expired ? null : artifact.publication?.last_error}
+        className={className}
+      />
+
+      {/* Notice-only publication: the publish SUCCEEDED and the link is valid,
+          it just is not reachable yet (e.g. CloudFront still rolling out). That
+          is not a failure, so it renders as a neutral/warn line -- never the
+          danger surface `last_error` drives. Suppressed when a real error is
+          present, since that is the more important thing to show, and once the
+          copy expired. */}
+      {artifact.publication?.notice && !artifact.publication.last_error && !artifact.publication.expired && (
+        <div className={`${className} flex items-start gap-2 px-3 py-2 rounded-md border border-warn/30 bg-warn-subtle text-[13px] text-warn-text`}>
+          <AlertTriangle className="lucide-inline shrink-0 mt-0.5" />
+          <span className="min-w-0 flex-1">{i18nT(publishNoticeKey({
+            rolling_out: 'pages.artifactDetailPage.publication_still_rolling_out',
+            distribution_disabled: 'pages.artifactDetailPage.publication_distribution_disabled',
+            origin_mismatch: 'pages.artifactDetailPage.publication_origin_mismatch',
+            notice_generic: 'pages.artifactDetailPage.publication_notice_generic',
+          }, artifact.publication.notice_code))}</span>
+          {/* A notice is recorded once, at publish time, and the ordinary happy path
+              never revisits it -- so a link that HAS since finished rolling out kept
+              this banner forever. This asks the destination again and clears the notice
+              only when the condition really cleared. User-triggered rather than polled:
+              the answer costs a call to the destination, and a timer would either clear
+              it without checking or hammer the destination on every visit. */}
+          <Btn
+            onClick={reprobeNotice}
+            disabled={reprobing}
+            aria-label={i18nT('pages.artifactDetailPage.recheck_publication_notice')}
+            // Filled, with the strong edge: the plain edge vanishes on the tint.
+            className="border-border-strong bg-bg-elevated"
+          >
+            {reprobing
+              ? i18nT('pages.artifactDetailPage.rechecking')
+              : i18nT('pages.artifactDetailPage.check_again')}
+          </Btn>
+          {/* Rendered here, beside the button that triggered it: a re-check failure used
+              to be written to the editor's save-error channel, which both mislabelled it
+              and put it far from the control the user just pressed.
+              No hand-off: see the doc comment above. A failed re-check is retryable in
+              place by pressing the button again, so the hand-off would cost more than it
+              could recover. */}
+          {reprobeError && (
+            <ErrorNotice message={reprobeError} className="mt-2" />
+          )}
+        </div>
+      )}
+    </>
+  )
+}
 
 /** Everything below the header. */
 export function ArtifactDetailPageBody({
@@ -279,18 +396,18 @@ export function ArtifactDetailPageBody({
   sidebarUserToggledRef: MutableRefObject<boolean>
   toggleSidebar: () => void
   openCompanionChat: (opts?: { address?: boolean }) => Promise<void>
-  UpstreamSyncBanner: ComponentType<{ artifact: Artifact; busy?: boolean; onPulled: () => void; onBeforeMutate?: () => Promise<void> }>
+  UpstreamSyncBanner: UpstreamSyncBannerComponent
 }) {
   const {
-    slug, queryClient, selectedVersion, editing, previewDuringEdit, editedContent, setEditedContent, saving,
+    slug, selectedVersion, setCompareWith, editing, previewDuringEdit, editedContent, setEditedContent,
     saveError, saveConflict, contextError, setContextError, contextErrorIsRefresh, sendToSessionError,
     setSendToSessionError, showPublish, setShowPublish,
   } = stateRead
   const {
     iframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, eventsQuery, effectiveVersion,
-    isCurrent, dirty, usesIframe, contentWidthStyle,
+    isCurrent, dirty, usesIframe, contentWidthStyle, compareKey, compareArtifact, compareVersionQuery, shownKey,
   } = documentRead
-  const { reprobing, reprobeError, reprobeNotice, flushLiveEdits } = editorRead
+  const { flushLiveEdits, editorRef } = editorRead
   const {
     commentable, invalidateComments, commentActionError, setCommentActionError, addDocComment, replyComment,
     resolveComment, markReviewComment, reopenComment, removeComment, editComment,
@@ -329,18 +446,16 @@ export function ArtifactDetailPageBody({
   // (next cron run will create a newer version) without noisy chrome on
   // read-only views.
   const showCronWarning = editing && artifact.source === 'cron'
+  const hasPublishPanel = artifact.kind !== 'webapp' && artifact.kind !== 'image'
   return (
     <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
       {artifact.description && (
         <div className="mb-3 text-sm text-muted italic">{artifact.description}</div>
       )}
 
-      {(artifact.fork_metadata || artifact.publication) && (
-        <UpstreamSyncBanner artifact={artifact} busy={saving} onBeforeMutate={flushLiveEdits} onPulled={() => {
-          queryClient.invalidateQueries({ queryKey: ['artifact', slug] })
-          queryClient.invalidateQueries({ queryKey: ['upstream-status', slug] })
-        }} />
-      )}
+      {/* Opens, never toggles, the Publish panel below. */}
+      <ArtifactUpstreamSync artifact={artifact} stateRead={stateRead} UpstreamSyncBanner={UpstreamSyncBanner} onBeforeMutate={flushLiveEdits}
+        onPublish={hasPublishPanel ? () => setShowPublish(true) : undefined} />
 
       {showCronWarning && (
         <div className="mb-3 flex items-start gap-2 px-3 py-2 rounded-md border border-warn/40 bg-warn-subtle text-[13px] text-warn-text">
@@ -398,17 +513,6 @@ export function ArtifactDetailPageBody({
         className="mb-3"
       />
 
-      {/* Read-only publication sync-error surface: keeps a persisted sync
-          error visible (no controls) if a publishing provider is ever
-          registered. Inert in the public edition, where the registry is empty
-          and `artifact.publication` is always null. */}
-      {/* No hand-off: editor buffer editedContent may be dirty */}
-      <ErrorNotice
-        title={i18nT('pages.artifactDetailPage.publication_sync_issue')}
-        message={artifact.publication?.last_error}
-        className="mb-3"
-      />
-
       {/* Comments that failed to LOAD would otherwise read as "no comments"
           (the sidebar and the toolbar count both fall back to an empty list). */}
       {/* No hand-off: editor buffer editedContent may be dirty */}
@@ -425,49 +529,10 @@ export function ArtifactDetailPageBody({
         className="mb-3"
       />
 
-      {/* Notice-only publication: the publish SUCCEEDED and the link is valid,
-          it just is not reachable yet (e.g. CloudFront still rolling out). That
-          is not a failure, so it renders as a neutral/warn line -- never the
-          danger surface `last_error` drives. Suppressed when a real error is
-          present, since that is the more important thing to show. */}
-      {artifact.publication?.notice && !artifact.publication.last_error && (
-        <div className="mb-3 flex items-start gap-2 px-3 py-2 rounded-md border border-warn/30 bg-warn-subtle text-[13px] text-warn-text">
-          <AlertTriangle className="lucide-inline shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1">{i18nT(publishNoticeKey({
-            rolling_out: 'pages.artifactDetailPage.publication_still_rolling_out',
-            distribution_disabled: 'pages.artifactDetailPage.publication_distribution_disabled',
-            notice_generic: 'pages.artifactDetailPage.publication_notice_generic',
-          }, artifact.publication.notice_code))}</span>
-          {/* A notice is recorded once, at publish time, and the ordinary happy path
-              never revisits it -- so a link that HAS since finished rolling out kept
-              this banner forever. This asks the destination again and clears the notice
-              only when the condition really cleared. User-triggered rather than polled:
-              the answer costs a call to the destination, and a timer would either clear
-              it without checking or hammer the destination on every visit. */}
-          <Btn
-            onClick={reprobeNotice}
-            disabled={reprobing}
-            aria-label={i18nT('pages.artifactDetailPage.recheck_publication_notice')}
-          >
-            {reprobing
-              ? i18nT('pages.artifactDetailPage.rechecking')
-              : i18nT('pages.artifactDetailPage.check_again')}
-          </Btn>
-          {/* Rendered here, beside the button that triggered it: a re-check failure used
-              to be written to the editor's save-error channel, which both mislabelled it
-              and put it far from the control the user just pressed.
-              No hand-off: this panel sits on the artifact detail page alongside an
-              editable buffer, and `askAgent` navigates away and destroys unsaved edits.
-              A failed re-check is retryable in place by pressing the button again, so the
-              hand-off would cost more than it could recover. */}
-          {reprobeError && (
-            <ErrorNotice message={reprobeError} className="mt-2" />
-          )}
-        </div>
-      )}
+      <ArtifactPublicationNotices artifact={artifact} editorRead={editorRead} className="mb-3" />
 
       {/* Publish panel — toggled by the Publish toolbar button */}
-      {showPublish && artifact.kind !== 'webapp' && artifact.kind !== 'image' && (
+      {showPublish && hasPublishPanel && (
         <div className="mb-3">
           <PublishHub artifact={artifact} onClose={() => setShowPublish(false)} />
         </div>
@@ -485,7 +550,17 @@ export function ArtifactDetailPageBody({
             holds scroll position and, for markdown, an in-progress anchored
             comment selection, and rotating a phone crosses the breakpoint. */}
         <div className={`flex-1 min-w-0 ${narrowPanelOpen ? 'hidden' : ''}`}>
-          {artifact.kind === 'webapp' ? (
+          {compareKey !== null ? (
+            <ArtifactVersionCompare
+              shown={artifact}
+              shownKey={shownKey}
+              otherKey={compareKey}
+              other={compareArtifact}
+              loading={compareVersionQuery.isLoading}
+              error={compareVersionQuery.error}
+              onStop={() => setCompareWith(COMPARE_NONE)}
+            />
+          ) : artifact.kind === 'webapp' ? (
             <WebAppArtifactCard artifact={artifact} />
           ) : artifact.kind === 'image' ? (
             <ArtifactBodyImage artifact={artifact} slug={slug} />
@@ -514,6 +589,9 @@ export function ArtifactDetailPageBody({
               ref={bodyRef}
               className="relative"
               style={contentWidthStyle}
+              // cli-mode.css anchors its chat rules here when the reading-width
+              // style is set (see its header).
+              data-chat-scope={contentWidthStyle ? '' : undefined}
             >
               <CodeCommentsScope
                 commentable={commentable} isMarkdown={artifact.kind === 'markdown'}
@@ -532,11 +610,13 @@ export function ArtifactDetailPageBody({
                   editing={editing && (artifact.kind === 'svg' || !previewDuringEdit)}
                   onChange={setEditedContent}
                   previewRef={previewRef}
+                  editorRef={editorRef}
                   comments={overlayComments}
                   activeCommentId={activeCommentId}
                   scrollNonce={bodyScrollNonce}
                   onActivateComment={openThreadHandler}
                   unreadRootIds={unreadRootIds}
+                  headingRail
                 />
               )}</CodeCommentsScope>
               {/* Selecting text opens the type-first comment box; mounted only
@@ -562,6 +642,8 @@ export function ArtifactDetailPageBody({
             anchored add for markdown/text via the selection composer above). */}
         {panel === 'comments' && (
           <CommentsSidebar
+            // Per artifact: a box left open on the last one must not post here.
+            key={slug}
             comments={durableComments}
             onDraftDirtyChange={onSidebarDraftDirtyChange}
             discardSignal={sidebarDiscardSignal}
@@ -601,8 +683,10 @@ export function ArtifactDetailPageBody({
             {/* IN THIS COLUMN, its only mount: the remedy names the composer below it, and a
                 page-top banner puts that instruction a column away from the control it means. */}
             {contextNotice}
+            {/* Not until the create returns: the gateway lists the new session before it
+                answers, and a chat mounted from that frame never reads the prompt staged after. */}
             <ArtifactChatPanel
-              slotKey={boundSlot?.key ?? null}
+              slotKey={chatCreating ? null : boundSlot?.key ?? null}
               creating={chatCreating}
               onNewChat={() => { void newCompanionChat() }}
               onOpenFull={openChatFull}
@@ -613,7 +697,8 @@ export function ArtifactDetailPageBody({
       </div>
 
       <div className="mt-3 text-[12px] text-muted">
-        {i18nT('pages.artifactDetailPage.created')} {artifact.created_at} {i18nT('pages.artifactDetailPage.updated')} {artifact.updated_at} {"\u00b7"}{' '}
+        {i18nT('pages.artifactDetailPage.created_at_value', { date: fmtDateTime(artifact.created_at) })} {"\u00b7"}{' '}
+        {i18nT('pages.artifactDetailPage.updated_at_value', { date: fmtDateTime(artifact.updated_at) })} {"\u00b7"}{' '}
         {/* "Live" reflects the always-current state. Numbered versions
             are historical snapshots — when one is selected, isCurrent is
             false (because the dropdown is non-Live). */}
@@ -634,6 +719,8 @@ export function ArtifactDetailPageBody({
 
       {openThread && (
         <CommentThreadPopover
+          // Per artifact too: a reply typed on the last one must not count as a draft here.
+          key={slug}
           comments={durableComments}
           rootId={openThread.rootId}
           rect={openThread.rect}

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         _CREATABLE_MODES,
         _DEFERRED_PLAIN_CREATE_KNOWN_KEYS,
+        AGENT_CHECK_UNAVAILABLE,
         ARTIFACT_SLUG_RE,
         DashboardState,
         KiroCrewConfig,
@@ -30,14 +31,20 @@ if TYPE_CHECKING:
         _ChatSlot,
         _coerce_requested_mode,
         _history_key_for,
+        _loading_refusal,
         _normalize_slot_key,
+        _persisted_tag_write,
+        _read_model_field,
         _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
         _rehydrate_slot_title,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
+        _tag_vocabulary,
         _unhide_folder,
         _workspace_name_for_dir,
+        app_agent_refusal,
+        audit_app_slot_denial,
         create_session_folder,
         cron_creator_admission,
         cron_slot_creator,
@@ -45,15 +52,16 @@ if TYPE_CHECKING:
         default_template,
         deny_app_slot_session_access,
         dispatch_kiro_agent,
+        dispatch_session_lane_changed_bulk,
         drained_to_thread,
         effective_session_key,
         folder_principal,
         is_owner_dashboard_request,
-        is_sensitive_path,
         logger,
         members_mod,
         owner_start_priority,
         pin_private_agent_store,
+        probe_project_dir,
         read_bounded_json,
         redact_credentials,
         redact_exfiltration_urls,
@@ -64,13 +72,16 @@ if TYPE_CHECKING:
         restore_agent_selection,
         save_slot_off_loop,
         schedule_eager_spawn,
+        sel,
         slot_history_key,
         slot_not_found,
         tags_write_lock,
+        usable_default_project,
         validate_folder_tag_ids,
         voice_runtime_workspace_conflict,
         wait_for_memory_preparation,
     )
+    from kiro_crew.remote_dispatch_mailbox import MailboxRequest
     from kiro_crew.session_agent_selection import SelectionChange
 
 
@@ -104,6 +115,17 @@ def _created_slot_row(state: Any, request: web.Request, slot: Any) -> dict[str, 
     return row
 
 
+def _mate_home_locked_response() -> web.Response:
+    """The 403 for a create that would file a chat into, or out of, a mate's home."""
+    return web.json_response(
+        {
+            "error": "this folder belongs to a Bot and is managed for you",
+            "code": "mate_home_locked",
+        },
+        status=403,
+    )
+
+
 def _retract_failed_newborn(state: DashboardState, slot: _ChatSlot) -> bool:
     """Withdraw a slot this create minted and is answering with a failure.
 
@@ -132,17 +154,7 @@ async def _birth_default_project(cfg: KiroCrewConfig | None, workspace: str) -> 
     cfg_proj = cfg.dashboard.default_project if cfg else ""
 
     def resolve() -> str:
-        if isinstance(cfg_proj, str) and cfg_proj:
-            resolved = os.path.realpath(os.path.expanduser(cfg_proj))
-            # A configured default that overlaps the data home would be refused
-            # at spawn anyway, so it is skipped here like a sensitive path.
-            if (
-                os.path.isdir(resolved)
-                and not is_sensitive_path(resolved)
-                and voice_runtime_workspace_conflict(resolved) is None
-            ):
-                return resolved
-        return default_project_dir(workspace)
+        return usable_default_project(cfg_proj) or default_project_dir(workspace)
 
     # Off the loop: every branch, the workspace fallback included, touches the
     # disk or reloads config.
@@ -163,6 +175,7 @@ async def _check_new_slot_assignment(
     """
     from kiro_crew.dashboard.chat_persistence import (
         _member_private_selection,
+        _missing_member_database_repair,
         member_store_ownership_holds,
     )
     from kiro_crew.execution_context import resolve_member_execution
@@ -170,12 +183,15 @@ async def _check_new_slot_assignment(
 
     if agent_kind != "template":
         selected, store = _member_private_selection(agent, cfg)
-        if store and not await asyncio.to_thread(
-            member_store_ownership_holds, cfg, selected, store
+        # A deleted memory.db the assignment's pin repairs is not a refusal here.
+        if (
+            store
+            and not await asyncio.to_thread(member_store_ownership_holds, cfg, selected, store)
+            and await asyncio.to_thread(_missing_member_database_repair, cfg, selected, store)
+            is None
         ):
             raise UnknownMemoryStore(
-                f"Crew Member {selected!r} does not own its private memory store; "
-                "no session was created"
+                f"Bot {selected!r} does not own its private memory store; " "no session was created"
             )
 
     chosen = await asyncio.to_thread(
@@ -197,6 +213,110 @@ async def _check_new_slot_assignment(
         )
 
 
+async def _app_hides_own_mode(request: web.Request, body: dict[str, Any], mode: Any) -> bool:
+    """Whether *mode* is the creating app's own id and that app may hide its chats.
+
+    The creating app is the app token's (``request["app"]``), else, on the owner's
+    own request, the app whose page asks (``embed_app``). Either way the mode must
+    be that app's id, so no app can hide another app's chat or the person's.
+    """
+    request_app = request.get("app", "")
+    creator = request_app or (body.get("embed_app") if is_owner_dashboard_request(request) else "")
+    if not isinstance(mode, str) or not mode or mode != creator:
+        return False
+    from kiro_crew.apps.hidden_sessions import may_hide_sessions
+
+    return await asyncio.to_thread(may_hide_sessions, mode)
+
+
+async def _resolved_birth_project(
+    raw: Any, *, caller: str
+) -> tuple[str, tuple[int, dict[str, Any]] | None]:
+    """A create's ``project``: the resolved directory, or the status and body refusing it.
+
+    The one judgment ``POST /api/chat/slots`` and ``ChatSlotSDK.open(project=)`` ask,
+    with no request: *caller* names who asked on a refusal's audit row.
+    """
+    from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+
+    not_a_directory = (400, {"error": "Not a directory", "code": "not_a_directory"})
+    if not isinstance(raw, str) or not raw.strip():
+        return "", not_a_directory
+    # The text can come from an app, so on Windows a share outside the gateway's own
+    # roots is refused before any probe: resolving it would open SMB to that host.
+    # Off the loop: the first call resolves and caches the trusted roots.
+    if (
+        os.name == "nt"
+        and is_unc_shape(raw.strip())
+        and not await asyncio.to_thread(unc_probe_allowed, raw.strip())
+    ):
+        return "", not_a_directory
+    probed = await asyncio.to_thread(probe_project_dir, raw.strip())
+    if probed is None or not probed[1]:
+        return "", not_a_directory
+    project, _is_dir, sensitive = probed
+    refusal = "sensitive path" if sensitive else ""
+    conflict = (
+        None if sensitive else await asyncio.to_thread(voice_runtime_workspace_conflict, project)
+    )
+    if conflict is not None:
+        refusal = "voice runtime overlap"
+    if refusal:
+        sel().log_api_access(
+            caller=caller,
+            operation="chat_slot_create",
+            outcome="denied",
+            resources=f"project={project}",
+            error=refusal,
+        )
+        if sensitive:
+            return "", (403, {"error": "Access denied", "code": "sensitive_path"})
+        return "", (400, {"error": conflict, "code": "workspace_overlaps_data_home"})
+    return project, None
+
+
+async def _resolved_birth_bindings(
+    cfg: KiroCrewConfig, agent: str, *, project_dir: str | None, agent_kind: str = ""
+) -> Any:
+    """The bindings a create's *agent* resolves to, off the event loop.
+
+    The one resolution ``POST /api/chat/slots`` and ``ChatSlotSDK.open(agent=)`` ask.
+    Resolved in the STATED namespace (*agent_kind*, ``""`` for a name alone), so a
+    template pick takes the template's workspace rather than a same-name member's,
+    and in *project_dir*'s scope when given. An unresolved pick outside the member
+    namespace is resolved once more after a snapshot rescan: the snapshot may lack a
+    template whose file is on disk (a member comes from the config just loaded).
+    """
+    from kiro_crew.config.loader_snapshots import rescan_before_refusal
+
+    rescanned = False
+    while True:
+        bindings = await asyncio.to_thread(
+            resolve_agent_bindings,
+            cfg,
+            agent,
+            project_dir=project_dir or None,
+            validate_memory_files=False,
+            selection_kind=agent_kind,
+        )
+        if rescanned or agent_kind == "member" or bindings.requested_resolved:
+            return bindings
+        if not await rescan_before_refusal():
+            return bindings
+        rescanned = True
+
+
+async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
+    """A create's ``project``: the resolved directory, or the refusal the project route gives."""
+    project, refusal = await _resolved_birth_project(raw, caller=request.get("user", "dashboard"))
+    if refusal is None:
+        return project, None
+    status, payload = refusal
+    return "", web.json_response(
+        {"error": payload["error"], "code": payload["code"]}, status=status
+    )
+
+
 async def api_chat_slot_create(request: web.Request) -> web.Response:
     """POST /api/chat/slots — create a new chat slot."""
     state: DashboardState = request.app["state"]
@@ -209,6 +329,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # Refused before anything is read or written, so a stale client cannot stamp
     # a remote executor onto a new local slot. The answer is the same for every
     # caller and every state, so it discloses nothing.
+    from kiro_crew.shared_crew import admission_gate
+
+    _service = await admission_gate.current_service()
     if body.get("instance_id") or body.get("adopt_remote_slot"):
         return web.json_response(
             {
@@ -217,6 +340,23 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # The title is applied after the mint, so its type is checked here: a
+    # non-string one would raise there, a 500 after the slot was made. Falsy
+    # values (null, "", 0, []) still mean "no title", as before.
+    from kiro_crew.dashboard.handlers._shared import string_field_error
+
+    raw_title = body.get("title") or ""
+    title_error = string_field_error("title", raw_title)
+    if title_error is not None:
+        return title_error
+    # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
+    # held to that declaration before anything else is read.
+    if "app_launch" in body:
+        from kiro_crew.dashboard.app_chat_launch import app_launch_refusal
+
+        launch_refused = await app_launch_refusal(request, state, body)
+        if launch_refused is not None:
+            return launch_refused
     # Remote-dispatch preview (RFC conductor-remote-dispatch §2b): an owner's
     # work-item create on a crew short of memory, CPU or disk is refused before
     # anything is read or minted, and every owner create reply carries the
@@ -226,12 +366,27 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     busy, headroom = await create_admission(request, body)
     if busy is not None:
         return busy
+    # Remote dispatch (Feature Preview): a hub's work item this create binds, or
+    # None, which is also the answer with the preview off. Imported only for a body
+    # that names one, so a plain create and the boot path never load it.
+    work_item: MailboxRequest | None = None
+    if body.get("work_item") is not None:
+        from kiro_crew.dashboard.handlers.remote_work_item import work_item_for_create
+
+        work_item, work_item_refusal = await work_item_for_create(request, body)
+        if work_item_refusal is not None:
+            return work_item_refusal
     name = body.get("name")
     if name is not None and not isinstance(name, str):
         # `get_or_create_slot` normalizes the key with string operations, so a
         # non-string name would surface there as an unhandled 500.
         name = str(name)
-    agent = body.get("agent", "")
+    # A falsy agent (missing, null, "") keeps meaning "the default"; any other
+    # non-string would be stored on the new slot and break every read of it.
+    agent = body.get("agent") or ""
+    agent_error = string_field_error("agent", agent)
+    if agent_error is not None:
+        return agent_error
     # The selection NAMESPACE, when the caller states one. "member" names a
     # configured crew, "template" a shared provider template; an omitted kind
     # keeps the legacy name-only resolution. The kind is selection input, never
@@ -262,13 +417,21 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 status=400,
             )
         app_agent_owner = f"{app_agent_owner_raw}/{agent}"
-    model = body.get("model", "")
+    # Constructor only: a tab minted onto a live conversation keeps its model and effort.
+    model, model_warning, model_refusal = _read_model_field(body)
+    if model_refusal is not None:
+        return model_refusal
     # Folder membership at BIRTH. Assigning it afterwards (client PATCH) is
     # visibly too late: get_or_create_slot broadcasts the new slot before this
     # handler returns, so the dashboard renders it at the top level for a frame
     # or two and it then jumps into the folder. Validated exactly as
     # PATCH /api/chat/slots/{slot}/folder validates it.
     folder_id = str(body.get("folder_id") or "")
+    from kiro_crew.dashboard.mate_folders import home_owner_of, refuses_refile
+
+    if home_owner_of(state._folders, folder_id):
+        # A mate's home folder holds only the chats that mate opens.
+        return _mate_home_locked_response()
     if folder_id and not any(f["id"] == folder_id for f in state._folders):
         return web.json_response(
             {"error": "folder not found", "code": "folder_not_found"}, status=400
@@ -322,7 +485,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     if memory_mode not in ("persistent", "incognito", "temporary"):
         return web.json_response({"error": "invalid memory_mode"}, status=400)
     _mode = _coerce_requested_mode(body.get("mode", ""))
-    if _mode not in _CREATABLE_MODES:
+    if _mode not in _CREATABLE_MODES and not await _app_hides_own_mode(request, body, _mode):
         return web.json_response({"error": "invalid mode", "code": "invalid_mode"}, status=400)
     # A member-* name is RESERVED for DM threads (born only through the member
     # thread endpoint); `get_or_create_slot` below rejects it with a ValueError
@@ -370,12 +533,48 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 },
                 status=400,
             )
+    # A chat recreated in place of another (a memory mode switch) keeps that
+    # chat's project, which an agent from the project's own `.kiro` needs to
+    # resolve at all. Read from the server's slot, never from the request, so
+    # the create widens agent resolution only to a project that slot already has.
+    carried_project = ""
+    source_slot = None
+    source_key = body.get("project_from_slot")
+    if (
+        isinstance(source_key, str)
+        and source_key
+        and not name
+        and is_owner_dashboard_request(request)
+    ):
+        source_slot = state._slots.get(_normalize_slot_key(source_key))
+        source_project = getattr(source_slot, "project", "")
+        if isinstance(source_project, str) and source_project:
+            source_is_dir: bool = await asyncio.to_thread(os.path.isdir, source_project)
+            if source_is_dir:
+                carried_project = source_project
+    # A project the person's dashboard asks the new chat to start on, judged the way
+    # the project route judges a pick and applied before the chat is first published,
+    # so a refused directory leaves no session behind (an app's Sessions New row).
+    birth_project = ""
+    # Only a fresh unnamed create from the person's own dashboard reads it. Any other
+    # create ignores it, as every create did before, and is never probed for it, so no
+    # other caller gets a filesystem oracle.
+    if (
+        "project" in body
+        and not name
+        and not request_app
+        and not carried_project
+        and is_owner_dashboard_request(request)
+    ):
+        birth_project, birth_refusal = await _birth_project(request, body.get("project"))
+        if birth_refusal is not None:
+            return birth_refusal
     # Binding resolution checks memory readiness. A fresh conversation gets
     # the same bounded recovery grace as its first turn, before any slot or
     # protected assignment is published.
     if existing_slot is None and is_owner_dashboard_request(request):
         try:
-            await wait_for_memory_preparation(getattr(state, "memory_startup_task", None))
+            await wait_for_memory_preparation(lambda: getattr(state, "memory_startup_task", None))
         except MemoryStartupUnavailable as exc:
             return web.json_response({"error": str(exc), "code": "store_unavailable"}, status=503)
 
@@ -403,6 +602,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     if cfg is not None and not agent:
         agent = await asyncio.to_thread(_default_template_stamp, cfg)
         agent_kind = "template"
+    # Only an agent the app named for a slot it does not hold yet asks whether the config
+    # names the Bots: the default stamp comes from defaults, and a re-POST changes nothing.
+    named = bool(requested_agent) and getattr(existing_slot, "_app", None) != request_app
+    if cfg is None and named and request_app:
+        audit_app_slot_denial(
+            request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
+        )
+        return slot_not_found()
     # Normalize an agent nothing will dispatch to the one that WILL answer.
     # Otherwise the name is stored verbatim and resolve_agent_bindings silently
     # falls back to the default agent: the sidebar advertises the requested agent
@@ -426,18 +633,17 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             else None
         )
         try:
-            # Resolved in the STATED namespace, so a template pick takes the
-            # template's workspace rather than a same-name member's. No project
-            # scope here: a create carries no slot yet, and the catalog offers a
-            # slot-less chat global rows only, so this is the whole choice set.
-            bindings = await asyncio.to_thread(
-                resolve_agent_bindings,
-                cfg,
-                agent,
-                validate_memory_files=False,
-                selection_kind=agent_kind,
+            # Project scope only for a carried project: otherwise a create carries
+            # no slot yet, and the catalog offers a slot-less chat global rows
+            # only. The staleness check below covers the rescan's extra await.
+            bindings = await _resolved_birth_bindings(
+                cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
             )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
+            if request_app and (bot_reason := app_agent_refusal(cfg, bindings, named=named)):
+                # Owning a session is not being given a Bot (``app_names_bot``).
+                audit_app_slot_denial(request_app, "chat_slot_create", str(name or ""), bot_reason)
+                return slot_not_found()
             if agent_kind and not bindings.requested_resolved:
                 # A stated namespace never falls back to whoever answers by
                 # default -- and it is refused HERE, before get_or_create_slot,
@@ -466,6 +672,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 )
         except Exception:
             logger.warning("Failed to resolve bindings for slot create", exc_info=True)
+            if request_app and named:  # an agent that could not be judged is not "no Bot"
+                audit_app_slot_denial(
+                    request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
+                )
+                return slot_not_found()
         if resolving_key and (
             state._slots.get(resolving_key) is not resolving_slot
             or (
@@ -485,6 +696,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 {"error": "slot changed during agent resolution", "code": "session_rebound"},
                 status=409,
             )
+    if carried_project and (
+        state._slots.get(_normalize_slot_key(str(source_key))) is not source_slot
+        or getattr(source_slot, "project", None) != carried_project
+    ):
+        # The agent was resolved in a project the replaced chat does not have now.
+        return web.json_response(
+            {"error": "slot changed during agent resolution", "code": "session_rebound"},
+            status=409,
+        )
     # The owner's member assignment below can refuse a new slot's agent. Ask the
     # same question here, before the mint, the session folder or the folder
     # un-hide, so the common refusal builds nothing. The assignment still runs
@@ -495,7 +715,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         and is_owner_dashboard_request(request)
         and (not preflight_key or preflight_key not in state._slots)
     ):
-        preflight_project = folder_project or await _birth_default_project(cfg, workspace)
+        preflight_project = (
+            carried_project
+            or birth_project
+            or folder_project
+            or await _birth_default_project(cfg, workspace)
+        )
         try:
             await _check_new_slot_assignment(cfg, agent, agent_kind, preflight_project, memory_mode)
         except Exception as exc:
@@ -522,6 +747,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # from; an omitted or degenerate name is always a mint. The creator fence
     # already read any saved cron state before this decision.
     _requested_key = _normalize_slot_key(str(name)) if name else ""
+    if _requested_key and (_refused := await _loading_refusal(request, state, _requested_key)):
+        return _refused
     reopening_persisted_cron = bool(
         cron_creator
         and _requested_key
@@ -552,11 +779,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # wait. The state-owned 10 ms handoff moves its coalesced full-list frame past
     # the response. Only known request keys may qualify; metadata-bearing,
     # app-owned, mode-specific and nonpersistent creates remain
-    # synchronous. Errors before a successful handoff retain request-visible
-    # publication semantics; delayed publication failures are logged and retried
-    # once by the guarded callback.
+    # synchronous. Without a successful handoff the flush runs at block exit; a
+    # delayed publication failure is logged and retried once by the guarded
+    # callback.
     defer_plain_create_broadcast = bool(
-        set(body).issubset(_DEFERRED_PLAIN_CREATE_KNOWN_KEYS)
+        set(body).difference(("app_launch",)).issubset(_DEFERRED_PLAIN_CREATE_KNOWN_KEYS)
         and is_new_slot
         and not request_app
         and not folder_id
@@ -571,6 +798,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     count_new_chat = False
     born_crew = False
     crew_repeat = False
+    # Why the owner's stored start mode did not apply (`chat_default_mode`), or "".
+    default_mode_refused = ""
     async with contextlib.AsyncExitStack() as creation_stack:
         request_deferred_flush = creation_stack.enter_context(state.suspend_slots_push())
         if request_app and _requested_key:
@@ -579,7 +808,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             )
             if denied is not None:
                 return denied
-            is_new_slot = _requested_key not in state._slots
+        if "app_launch" in body:
+            # The key may have taken another slot during the awaits above; checked
+            # again with none between this and the mint.
+            from kiro_crew.dashboard.app_chat_launch import live_slot_refusal
+
+            launch_refused = live_slot_refusal(body, state, _requested_key)
+            if launch_refused is not None:
+                return launch_refused
+        is_new_slot = not _requested_key or _requested_key not in state._slots
         # The binding is stamped only on the owner's own fresh local create below;
         # any request that would skip that branch is refused, never left unbound.
         if app_agent_owner and not (
@@ -589,6 +826,26 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 {"error": "invalid app agent owner", "code": "invalid_app_agent_owner"},
                 status=400,
             )
+        # A History delete in flight unlinks the transcript a slot minted now
+        # would write; refuse retryably, as send does, before charging a create.
+        if (
+            is_new_slot
+            and _requested_key
+            and state.conversation_log is not None
+            and state.conversation_log.delete_in_flight(_history_key_for(_requested_key))
+        ):
+            return web.json_response(
+                {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
+                status=409,
+            )
+        # Charge only a new allocation, with no await between the check and mint.
+        if is_new_slot:
+            _rate = _service.check_session_create(admission_gate.actor_budget(request))
+            if _rate is not None:
+                return _rate.refusal_response()
+        from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
+
+        held = agent_holders(state)
         try:
             slot = state.get_or_create_slot(
                 name,
@@ -616,6 +873,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
+        joined = is_new_slot and joined_agent_holder(slot, held)
+        if joined:
+            # Minted onto a live conversation, so it holds that conversation's agent:
+            # a create naming another agent does not switch it, and what follows uses this one.
+            agent, agent_kind = slot.agent, slot.agent_kind
         # Set by the member assignment below once it records a pick, so a
         # failure after that point can undo the pick with the slot.
         assignment_key = ""
@@ -663,6 +925,23 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator
+        if is_new_slot:
+            # Shared Crew creator: the actor the auth middleware published,
+            # write-once. Function-local: this module runs on the facade globals.
+            from kiro_crew.shared_crew.attribution import stamp_creator
+            from kiro_crew.shared_crew.audit import schedule_action_audit
+            from kiro_crew.shared_crew.contracts import ActionOutcome, ActionType
+            from kiro_crew.shared_crew.identity import actor_of
+
+            _sc_actor = actor_of(request)
+            stamp_creator(slot, _sc_actor)
+            schedule_action_audit(
+                ActionType.SESSION_CREATE,
+                session_key=slot.key,
+                initiator=_sc_actor,
+                outcome=ActionOutcome.APPLIED,
+                target=slot.key,
+            )
         if is_new_slot and cfg is not None:
             if is_owner_dashboard_request(request):
                 # Take the slot lock before the newborn's first await: a later
@@ -691,10 +970,17 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
             return denied
+        # `name` can address a slot already filed in a mate's home; moving it to
+        # another folder from here would take it out of that home. Checked on
+        # the slot get_or_create_slot returned, before anything below writes it.
+        if folder_id and refuses_refile(state._folders, slot.folder_id, folder_id, ""):
+            if is_new_slot:
+                _retract_failed_newborn(state, slot)
+            return _mate_home_locked_response()
         # Pin title if explicitly provided (prevents auto-title from overwriting).
         # A cron caller uses this route as both create and reopen. Its title names
         # the new session, but a later reopen must not undo a user's rename.
-        title = (body.get("title") or "").strip()[:200] if isinstance(body, dict) else ""
+        title = raw_title.strip()[:200]
         if cron_creator and (not is_new_slot or reopening_persisted_cron):
             title = ""
         if title:
@@ -721,6 +1007,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False
+        inherited_tags_move: tuple[list[str], list[str]] | None = None
         if folder_id:
             # Mirror PATCH /api/chat/slots/{slot}/folder: a CHANGED folder must
             # re-inject the [FOLDER] breadcrumb on the next turn. `is_new` alone
@@ -742,13 +1029,22 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # failing the turn. The folder's un-hide and claim are writes, so
             # they run once nothing later can refuse the create (below);
             # this only reads whether the folder is there.
+            # An agent-socket call carries no secret but is marked internal_auth.
             claim_folder = (
-                folder_id != previous_folder and request.headers.get("X-Internal-Secret") is None
+                folder_id != previous_folder
+                and request.headers.get("X-Internal-Secret") is None
+                and request.get("internal_auth") is not True
             )
             if not await state.read_folders(
                 lambda folders: any(f["id"] == folder_id for f in folders)
             ):
-                slot.folder_id = previous_folder
+                # The old folder can be deleted inside the same await: keep it
+                # only while it exists, else the conversation lands Unfiled.
+                slot.folder_id = (
+                    previous_folder
+                    if any(f["id"] == previous_folder for f in state._folders)
+                    else ""
+                )
                 slot._folder_changed = previous_changed
             else:
                 folder_applied = True
@@ -783,6 +1079,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     # lock) matches the folder create/PATCH paths.
                     async with tags_write_lock(state):
                         inherited = await state.read_folders(_read_folder_tags)
+                        prior_tags = list(slot.tags)
                         appended = False
                         for tid in validate_folder_tag_ids(inherited, state):
                             if tid not in slot.tags:
@@ -794,11 +1091,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         # the inherited list must not ship under that same one.
                         if appended:
                             _bump_slot_tags_revision(slot)
+                            inherited_tags_move = (prior_tags, list(slot.tags))
         # A slot with no project filed into a project-linked folder inherits
         # from the nearest configured ancestor before its first broadcast. The
         # server owns this fallback because the client folder cache can be
         # temporarily stale; existing named slots with an explicit project keep
         # it and continue to use the project endpoint for scope changes.
+        if carried_project and is_new_slot and not slot.project:
+            slot.project = carried_project
+        if birth_project and is_new_slot and not slot.project:
+            # The person picked the row that named it, so it counts as their pick.
+            slot.project = birth_project
+            slot._project_picked = True
         if folder_project and folder_applied and not slot.project:
             slot.project = folder_project
         # A fresh folder per new chat, when the owner turned it on. Only for a
@@ -834,12 +1138,39 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Default project to workspace directory so file search works out of the box
         if not slot.project:
             slot.project = await _birth_default_project(cfg, workspace)
+        # A person's create on an app's page names that app (the app SDK's client adds
+        # it). Only a first line this create writes records it, ahead of the owner's
+        # selection record below, which writes a line of its own; so uninstalling the
+        # app drops the resume pointer of a conversation its page began, a key already
+        # on disk stays the person's, and the record grants the app nothing.
+        from kiro_crew.apps.manifest import app_name_error
+
+        embed_app = body.get("embed_app") if is_new_slot and not request_app else None
+        if isinstance(embed_app, str) and not app_name_error(embed_app):
+            from kiro_crew.history_schema import EMBED_APP_META_KEY
+            from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
+
+            if not await ensure_slot_recorded(state, slot, extra={EMBED_APP_META_KEY: embed_app}):
+                if not _retract_failed_newborn(state, slot):
+                    slot._dirty = True
+                return web.json_response(
+                    {
+                        "error": "Could not save the new session. Try again.",
+                        "code": "history_unavailable",
+                    },
+                    status=503,
+                )
         if is_new_slot and cfg is not None:
             if is_owner_dashboard_request(request):
                 assignment_key = effective_session_key(slot)
                 assignment_agent = slot.agent
                 assignment_project = slot.project
                 await creation_stack.enter_async_context(_slot_switch_session_lock(assignment_key))
+                if joined:
+                    # Every switch holds this lock, so one through another tab has
+                    # finished: read the conversation's agent now.
+                    agent, agent_kind = slot.agent, slot.agent_kind
+                    assignment_agent = agent
                 try:
                     # An explicit template choice is the shared template even when
                     # a member carries the same name: it never pins member memory.
@@ -897,6 +1228,28 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     )
                 if assigned_store:
                     slot.memory_store = assigned_store
+                # The owner's start mode for a plain New chat, before its first
+                # frame. Asked for explicitly (`start_mode_default: true`, sent by
+                # the person's own New chat entry points), so an app page's or any
+                # other caller's create keeps how it starts. A named create can
+                # reopen a saved session, and an app's, a cron's, a worker's or a
+                # helper's chat is never a plain one.
+                if body.get("start_mode_default") is True and not (
+                    _requested_key
+                    or request_app
+                    or cron_creator
+                    or _mode
+                    or app_agent_owner
+                    or work_item is not None
+                    or embed_app
+                    or body.get("ephemeral")
+                    or "app_launch" in body
+                ):
+                    from kiro_crew.dashboard.chat_default_mode import seed_new_chat
+
+                    default_mode_refused = await seed_new_chat(
+                        state, request, slot, cfg, chosen.execution_context
+                    )
         if is_new_slot and not getattr(slot, "crew_mode_agent", ""):
             # A chat born on the Crew Mode conductor (the conductor as the default
             # template, or a create naming it) is stamped the way the agent switch
@@ -919,21 +1272,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Persist INSIDE the suspension, ahead of the coalesced broadcast, the
         # same ordering `session_control_parts/session_create.py`'s create span uses ("the whole
         # allocation-to-persist span runs under `suspend_slots_push`", so "a
-        # slot whose birth write fails is never broadcast at all"). Two paths
-        # mint a slot through this context manager; leaving the durable write
-        # outside it is what makes the failure below reachable:
-        #
-        # `suspend_slots_push`'s `__exit__` flushes the owed push, and on the
-        # coalescing window's LEADING edge that flush broadcasts synchronously
-        # (`state.push_slots_update`). An exception there — a non-serializable
-        # value reaching `json.dumps` is the evidenced shape —
-        # escapes `__exit__`, so with the write out here it skipped a metadata
-        # mutation the request had already acknowledged: this `force=True` save
-        # is the ONLY durable record of a recreate's folder filing or pinned
-        # title (see `_save_slot_to_history`'s message-less merge), and the slot
-        # itself survives in memory, so nothing later reconciles the two. Every
-        # client repairs a dropped FRAME on its next read; none of them repairs
-        # a write that never happened.
+        # slot whose birth write fails is never broadcast at all"). This
+        # `force=True` save is the ONLY durable record of a recreate's folder
+        # filing or pinned title (see `_save_slot_to_history`'s message-less
+        # merge), so it lands before `__exit__` publishes anything; a broadcast
+        # that fails there is logged and the create still answers success.
+        # Every client repairs a dropped FRAME on its next read; none of them
+        # repairs a write that never happened.
         #
         # The cost this ordering accepts, named by the comment it replaces: the
         # suspension is process-wide, so other clients' slot updates coalesce
@@ -981,6 +1326,82 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     },
                     status=503,
                 )
+        if work_item is not None and not is_new_slot:
+            # A work item binds only a slot this create minted, never an open one.
+            return web.json_response(
+                {
+                    "error": "a create with a work_item makes a new session",
+                    "code": "work_item_needs_new_slot",
+                },
+                status=400,
+            )
+        if work_item is not None:
+            # The last step that can refuse the create, so nothing below (the
+            # folder claim, the metadata save) runs for a refused one. Bound before
+            # the first frame, so no client sees the worker unbound.
+            from kiro_crew.dashboard.handlers.remote_work_item import (
+                bind_work_item,
+                discard_work_item,
+            )
+
+            bound_item = work_item
+
+            async def _unbind_retracted_worker(
+                exc_type: type[BaseException] | None,
+                exc: BaseException | None,
+                tb: TracebackType | None,
+            ) -> bool:
+                # Registered before the bind and run before the mint's own unwind:
+                # a newborn retracted on the way out, a cancellation included, takes
+                # its mailbox item and binding with it. The discard touches only a
+                # binding this slot holds, so a refused or unfinished bind is a no-op.
+                if exc_type is not None and _retract_failed_newborn(state, slot):
+                    # One drained step: the discard, then the selection restore.
+                    await discard_work_item(
+                        slot.key,
+                        bound_item,
+                        then=lambda: drained_to_thread(
+                            restore_agent_selection, assignment_key, selection_change
+                        ),
+                    )
+                return False
+
+            creation_stack.push_async_exit(_unbind_retracted_worker)
+            refusal = await bind_work_item(request, slot.key, work_item)
+            if refusal is None:
+                # Reserved before the first frame, so a person's mode pick on the
+                # newborn always lands after it and clears it; armed at the end.
+                from kiro_crew.dashboard.handlers.remote_work_item import (
+                    reserve_remote_trust,
+                )
+
+                reserve_remote_trust(slot, work_item)
+            if refusal is not None:
+                if _retract_failed_newborn(state, slot):
+                    await drained_to_thread(
+                        restore_agent_selection, assignment_key, selection_change
+                    )
+                return refusal
+            # A bound worker must survive a restart before its first message, or its
+            # item would outlive it; the birth line is what brings a slot back.
+            if not await _persist_birth_line(state, slot):
+                if _retract_failed_newborn(state, slot):
+                    await discard_work_item(
+                        slot.key,
+                        work_item,
+                        then=lambda: drained_to_thread(
+                            restore_agent_selection, assignment_key, selection_change
+                        ),
+                    )
+                else:
+                    slot._dirty = True
+                return web.json_response(
+                    {
+                        "error": "Could not save the new session. Try again.",
+                        "code": "worker_unpersisted",
+                    },
+                    status=503,
+                )
         if folder_applied:
             # Past the last step that can refuse the create, so the folder's
             # un-hide and claim are written only for a create that stands. A
@@ -989,7 +1410,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # from then on. A folder deleted since the read above declines the
             # move, as it would have at that read.
             if not await _unhide_folder(state, folder_id, claim_for_person=claim_folder):
-                slot.folder_id = previous_folder
+                # Same rule as the read above: never back into a deleted folder.
+                slot.folder_id = (
+                    previous_folder
+                    if any(f["id"] == previous_folder for f in state._folders)
+                    else ""
+                )
                 slot._folder_changed = previous_changed
                 folder_applied = False
         if folder_id or title:
@@ -1004,12 +1430,22 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # has a metadata line and `best_effort` (default) logs the failure
             # and marks the slot dirty so the periodic flush retries it, which
             # is the retry the metadata mutation routes rely on.
-            await save_slot_off_loop(
-                state,
-                slot,
-                force=True,
-                expected_history_key=slot_history_key(slot),
-            )
+            if inherited_tags_move is None:
+                await save_slot_off_loop(
+                    state,
+                    slot,
+                    force=True,
+                    expected_history_key=slot_history_key(slot),
+                )
+            else:
+                # Inherited tags may put the session in a lane, so this takes the
+                # tag routes' confirming save: same re-arm on a failure, but the
+                # lane hook below runs only for a write that committed.
+                written, persist_confirmed = await _persisted_tag_write(
+                    state, slot, expected_history_key=slot_history_key(slot)
+                )
+                if not (written and persist_confirmed):
+                    inherited_tags_move = None
         # Guarantee a frame. get_or_create_slot pushes for a NEW slot, but
         # returns an existing named slot without pushing — and this handler is
         # now the only thing that files a slot (the client sends no follow-up
@@ -1023,6 +1459,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             request_deferred_flush(f"create slot {slot.key!r}")
     # The create is committed here: every refusal and retraction above returns
     # from inside the block, and an exception leaving it retracts the newborn.
+    # So a folder lane the new session inherited is announced here, through the
+    # tag routes' dispatcher and permit gate.
+    if inherited_tags_move is not None:
+        await dispatch_session_lane_changed_bulk(
+            [(slot.key, *inherited_tags_move)],
+            tags_by_id=_tag_vocabulary(state),
+            session_keys={slot.key: effective_session_key(slot)},
+            request=request,
+        )
     if count_new_chat:
         from kiro_crew.metrics import crew_mode as crew_mode_metrics
 
@@ -1050,21 +1495,72 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             getattr(state, "_terminal_sessions", None),
         )
     if slot.executor != "remote" and not bound_remote:
-        schedule_eager_spawn(state, slot, start_priority=owner_start_priority(request))
+        # The owner's own new chat starts its session at once, with no debounce:
+        # they are about to type, and the 1.5 s debounce comes straight off the
+        # start that their first message would otherwise wait for. Not when a
+        # binding change follows this create: the client sets the project right
+        # after it (``no_session_folder``, sent by every create that does), or
+        # the owner's new chats open in Crew Mode, where the client switches the
+        # agent to the conductor right after it. That change would cancel a
+        # start already reserving the key (and, for the project, owe a reset
+        # nothing else needs), so the debounce absorbs it as before.
+        binding_follows = (
+            body.get("no_session_folder") is True
+            or cfg is None
+            or getattr(cfg.dashboard, "new_chat_crew_mode", False) is True
+        )
+        schedule_eager_spawn(
+            state,
+            slot,
+            start_priority=owner_start_priority(request),
+            debounce=(0.0 if is_owner_dashboard_request(request) and not binding_follows else None),
+        )
+    # The greeting the welcome page shows before the first message, since an
+    # unstarted chat writes no row. Read after the spawn is armed, so the two
+    # overlap, and before the answer is built, so the answer carries it.
+    from kiro_crew.dashboard.agent_welcome import refresh_welcome_preview
+
+    await refresh_welcome_preview(state, slot)
+    # The read runs after the create's block, so a close or a same-name recreate
+    # can land during it, and the browser adds this answer to its list and drops
+    # the close's tombstone for that key. A slot that has lost its key answers
+    # the 404 a missing slot gets, as the switches do.
+    if state._slots.get(slot.key) is not slot:
+        return slot_not_found()
     created = _created_slot_row(state, request, slot)
     if session_folder_notice:
         created["session_folder_notice"] = session_folder_notice
+    if default_mode_refused:
+        created["default_mode_refused"] = default_mode_refused
     if headroom is not None:
         created["headroom"] = headroom
+    if work_item is not None:
+        created["work_item_id"] = work_item.item_id
+        if work_item.trust:
+            # Armed only once the create stands, so a retracted worker never holds it.
+            from kiro_crew.dashboard.handlers.remote_work_item import grant_remote_trust
+
+            await grant_remote_trust(state, slot, work_item)
+    if model_warning:
+        created["warning"] = model_warning
     return web.json_response(created)
 
 
 async def _persist_app_agent_owner(state: DashboardState, slot: _ChatSlot) -> bool:
     """Durably record *slot*'s app-agent binding before its create is answered.
 
-    A line-less newborn gets the full metadata line a first save would write;
-    a slot that already has a line takes the force save, whose merge carries
-    the binding. False when neither write committed.
+    The birth line carries the binding; see :func:`_persist_birth_line`.
+    """
+    return await _persist_birth_line(state, slot)
+
+
+async def _persist_birth_line(state: DashboardState, slot: _ChatSlot) -> bool:
+    """Durably record *slot* before its create is answered, so a restart keeps it.
+
+    A message-less newborn otherwise has no metadata line, and a restart does not
+    bring it back. A line-less newborn gets the full metadata line a first save
+    would write; a slot that already has a line takes the force save. False when
+    neither write committed.
     """
     log = state.conversation_log
     if log is None:
@@ -1097,7 +1593,7 @@ async def _persist_app_agent_owner(state: DashboardState, slot: _ChatSlot) -> bo
         )
     except Exception:
         logger.warning(
-            "chat_slot_create: could not persist the app agent owner for slot=%s",
+            "chat_slot_create: could not persist the birth line for slot=%s",
             slot.key,
             exc_info=True,
         )

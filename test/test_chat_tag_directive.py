@@ -11,11 +11,14 @@ user-surface provenance gate that keeps a borrowed slot safe from a headless
 caller.
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.config import paths
 from kiro_crew.dashboard import chat_tag_grants
+from kiro_crew.dashboard import session_directive_apply as sda
 from kiro_crew.dashboard.chat_tags import agent_tag_policy
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 
@@ -267,9 +270,9 @@ class TestAgentTagPolicy:
                 return (sig[0] + 1,) + tuple(sig[1:]) if sig is not None else None
             return None
 
-        monkeypatch.setattr(chat_tag_grants, "_stat_signature", _stat)
-        chat_tag_grants.refresh_cache()
-        monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            mp.setattr(chat_tag_grants, "_stat_signature", _stat)
+            chat_tag_grants.refresh_cache()
         snap = chat_tag_grants.capture_grants_snapshot()
         # The stale healthy row is gone; the store reads as missing/unavailable.
         assert snap.has_row("planned") is False
@@ -425,17 +428,10 @@ _VOCAB = [
 
 @pytest.fixture(autouse=True)
 def _no_disk(monkeypatch, tmp_path):
-    """Neutralize the persist so the applier does no real slot IO, and isolate
-    the grants store under a per-test data home. The fake mirrors the real
-    return contract: True = committed write.
+    """Fake the persist (True = committed) and isolate the grants store per test.
 
-    The store isolation follows the skill-trust test pattern: ``config_dir()``
-    memoizes the resolved home in ``paths._resolved_home``, so the env var
-    alone is not enough — the memo (and the grants read cache) must be reset
-    on entry AND exit so no test leaks a resolved home or parsed store into
-    its neighbours. Grants for the shared ``_VOCAB`` are seeded through the
-    module's own TOFU path, so every applier test exercises the real
-    store-backed resolution.
+    ``config_dir()`` memoizes ``paths._resolved_home``, so the memo and the grants cache
+    are reset on entry AND exit, not just the env var.
     """
     home = tmp_path / "crew-home"
     home.mkdir()
@@ -464,11 +460,8 @@ def _no_disk(monkeypatch, tmp_path):
 def _seed_grants(vocab):
     """(Re)build the grants store to MATCH a test vocabulary's intent.
 
-    The production seed now mints only code-constant default ids (a hazard:
-    file contents must never be promoted into the store), so tests express
-    grants EXPLICITLY here: status tags get the out-of-the-box add-remove row
-    the dashboard create path would mint; a legacy ``agent`` field on a test
-    fixture is honoured as if a PATCH had minted it.
+    The production seed mints only code-constant ids, so grants are explicit here; an
+    ``agent`` field on a fixture is honoured as if a PATCH had minted it.
     """
     path = chat_tag_grants._store_path()
     if path.exists():
@@ -912,6 +905,38 @@ class TestChatTagApplier:
         assert result.startswith("Error:")
         assert slot.tags == ["todo"]  # unchanged
         assert state.pushes == 0
+
+    @pytest.mark.asyncio
+    async def test_headless_refusal_reaches_the_person_and_the_crewmate(self, monkeypatch):
+        """The tool already answered "requested" over its own pipe, so a refusal
+        that only overwrites the tool_result row leaves the agent reporting a tag
+        change that never landed. It gets the notice row a refused loop arm gets,
+        and a crewmate's next turn carries it."""
+        surfaced = MagicMock()
+        monkeypatch.setattr("kiro_crew.dashboard.state.append_and_surface", surfaced)
+        queued: list[str] = []
+        slot = _FakeSlot(key="member-ops", tags=["todo"])
+        slot.queue_append = lambda text, **kw: queued.append(text)
+        result = await apply_session_directive(
+            _FakeState(_VOCAB),
+            slot,
+            "dashboard:member-ops",
+            "chat_tag",
+            {"set_state": "review"},
+            producer_is_user_facing=False,
+            producer_turn_actor="cron",
+        )
+        assert result.startswith("Error: chat_tag only works from a user-facing session")
+        assert slot.tags == ["todo"]
+        surfaced.assert_called_once()
+        _state, _slot, role, text, _cls = surfaced.call_args.args
+        assert role == "notice"
+        assert text == (
+            f"{sda.USER_ORIGIN_REFUSAL_NOTICE_PREFIX}this turn was started by a cron job, so "
+            "its chat_tag call was refused and nothing changed. To do it, send the request "
+            "yourself in this chat."
+        )
+        assert queued == [f"[Automation notice] {text}"]
 
     @pytest.mark.asyncio
     async def test_slotless_caller_refused(self):

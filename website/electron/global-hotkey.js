@@ -27,6 +27,11 @@ const { globalShortcut } = require("electron");
 // deferred to the fullscreen exit, so a summon landing in that gap is not
 // silently undone when the exit completes.
 const { cancelPendingTrayHide } = require("./hide-to-tray");
+// The chords this module is configured to hold, kept from apps while a rebind
+// has them released (see shell-shortcut-reservations.js).
+const { shellShortcutReservations } = require("./shell-shortcut-reservations");
+
+const RESERVATION_OWNER = "shell:summon-hotkey";
 
 /**
  * Platform-appropriate default, mirroring the modifier rationale documented in
@@ -48,6 +53,9 @@ const DEFAULT_GLOBAL_HOTKEY =
  * same invariant).
  */
 let liveAccelerator = "";
+
+/** What the stored preference asked for at the last bind; "" when turned off. */
+let requestedAccelerator = "";
 
 /**
  * Log sink, injected by main.js so a failed registration is visible in
@@ -75,6 +83,35 @@ function resolveGlobalHotkey(saved) {
   if (typeof saved !== "string") return DEFAULT_GLOBAL_HOTKEY;
   const trimmed = saved.trim();
   return trimmed === "" ? DEFAULT_GLOBAL_HOTKEY : trimmed;
+}
+
+/**
+ * The accelerators the Settings recorder may send: Cmd, Ctrl, Alt and Shift in
+ * that order, then one letter, digit, function key or named key. The renderer's
+ * recorder (acceleratorFromEvent in website/src/lib/globalHotkey.ts) builds
+ * exactly this spelling.
+ */
+const RECORDED_HOTKEY_RE =
+  /^(Cmd\+)?(Ctrl\+)?(Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Space|Tab|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right)$/;
+
+/**
+ * Check a value the Settings recorder sent over IPC. Pure.
+ *
+ * A global accelerator is EXCLUSIVE, so a renderer must not be able to grab a
+ * bare key or a Shift-only chord for the whole system: that would swallow
+ * plain typing in every other program. The config file stays free-form (its
+ * owner is the user); this bound is for the IPC channel only.
+ *
+ * @param {*} value  What the renderer sent.
+ * @returns {string|null} "" to turn the hotkey off, the accelerator when it is
+ *   one the recorder can produce and holds Cmd, Ctrl or Alt, and null
+ *   when the value must be refused.
+ */
+function parseRecordedHotkey(value) {
+  if (value === "") return "";
+  if (typeof value !== "string") return null;
+  const match = RECORDED_HOTKEY_RE.exec(value);
+  return match && (match[1] || match[2] || match[3]) ? value : null;
 }
 
 /**
@@ -180,10 +217,15 @@ function bindGlobalHotkey(saved, handler) {
   // Re-register cleanly so a rebind releases the key it really bound.
   unregisterGlobalHotkey();
   const wanted = resolveGlobalHotkey(saved);
+  requestedAccelerator = wanted;
+  shellShortcutReservations.reserve(RESERVATION_OWNER, [wanted]);
   if (!wanted) return { accelerator: "", bound: false };
   if (tryRegister(wanted, handler)) {
     liveAccelerator = wanted;
     return { accelerator: wanted, bound: true };
+  }
+  if (wanted !== DEFAULT_GLOBAL_HOTKEY) {
+    shellShortcutReservations.reserve(RESERVATION_OWNER, [wanted, DEFAULT_GLOBAL_HOTKEY]);
   }
   if (wanted !== DEFAULT_GLOBAL_HOTKEY && tryRegister(DEFAULT_GLOBAL_HOTKEY, handler)) {
     logFn(
@@ -218,13 +260,20 @@ function currentGlobalHotkey() {
   return liveAccelerator;
 }
 
+/** What the last bind asked for ("" when turned off). Read by the shortcuts UI IPC. */
+function requestedGlobalHotkey() {
+  return requestedAccelerator;
+}
+
 module.exports = {
   DEFAULT_GLOBAL_HOTKEY,
   resolveGlobalHotkey,
+  parseRecordedHotkey,
   planFreshInstallHotkeySeed,
   createSummonHandler,
   bindGlobalHotkey,
   unregisterGlobalHotkey,
   currentGlobalHotkey,
+  requestedGlobalHotkey,
   setGlobalHotkeyLogger,
 };

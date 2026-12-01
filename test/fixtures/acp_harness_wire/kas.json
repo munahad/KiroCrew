@@ -8,10 +8,12 @@
           "kiro": {
             "customAgents": [
               {
+                "id": "pinned-agent",
                 "name": "pinned-agent",
                 "prompt": "pinned"
               }
-            ]
+            ],
+            "modeId": "pinned-agent"
           }
         },
         "cwd": "/pinned/work/dir",
@@ -19,6 +21,7 @@
           {
             "_meta": {
               "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },
@@ -28,6 +31,7 @@
           {
             "_meta": {
               "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },
@@ -58,6 +62,7 @@
           "kiro": {
             "customAgents": [
               {
+                "id": "pinned-agent",
                 "name": "pinned-agent",
                 "prompt": "pinned"
               }
@@ -69,6 +74,7 @@
           {
             "_meta": {
               "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },
@@ -84,6 +90,7 @@
           {
             "_meta": {
               "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },

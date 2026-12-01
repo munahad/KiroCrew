@@ -32,7 +32,10 @@ if TYPE_CHECKING:
 async def _should_prevent_sleep(state: DashboardState, port: int) -> bool:
     """Whether the host should be kept awake right now.
 
-    Two independent reasons, either sufficient on its own:
+    Three independent reasons, any one sufficient on its own (the third is
+    Shared Crew's: a collaborator is connected or their work is queued or
+    running, ``shared_crew.host_power.shared_use_wants_awake``, honoured only
+    while ``dashboard.tailscale.keep_awake`` or ``dashboard.prevent_sleep`` is on):
 
     * **A turn is in flight**, and the user opted in via
       ``dashboard.prevent_sleep``. The original reason this poll exists.
@@ -76,6 +79,13 @@ async def _should_prevent_sleep(state: DashboardState, port: int) -> bool:
         logger.debug("prevent-sleep config read failed", exc_info=True)
         return False
     if tailnet_wants_awake and await _tailnet_publish_keeps_awake(port):
+        return True
+    from kiro_crew.shared_crew.host_power import shared_use_wants_awake
+
+    # Shared Crew: teammates lose the Crew when it sleeps, so a connected
+    # collaborator or their queued or running work keeps the host awake, but
+    # only while one of the keep-awake switches asks for it.
+    if (tailnet_keep_awake or opted_into_turn_wake) and shared_use_wants_awake(state):
         return True
     if not opted_into_turn_wake:
         return False
@@ -205,7 +215,8 @@ async def _tailnet_publish_keeps_awake(port: int) -> bool:
     if expiry > now:
         return cached
     try:
-        serve = await asyncio.to_thread(tailnet_serve.serve_state, port)
+        https_port = await asyncio.to_thread(tailnet_serve.configured_https_port)
+        serve = await asyncio.to_thread(tailnet_serve.serve_state, port, https_port=https_port)
         # ``published is None`` means we could not tell. Treated as NOT published,
         # because the fail-closed direction for this decision is letting the host
         # sleep — an unresolvable probe must not pin a laptop awake indefinitely.

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redaction_structured_cases import ALNUM, synth
 
 from kiro_crew.dashboard.state import DashboardState
 
@@ -103,12 +104,19 @@ async def test_broadcasts_question_card_then_resolved() -> None:
         st.request_question("a2", "chat-7", _questions(), timeout=5),
     )
     kinds = [k for k, _ in st.broadcasts]  # type: ignore[attr-defined]
-    assert kinds == ["question_card", "question_card_resolved"]
+    # The shared decision frames (pending, then resolved) ride the same owner
+    # channel as the card, between the card and its retirement.
+    assert kinds == [
+        "question_card",
+        "shared_crew.decision",
+        "shared_crew.decision",
+        "question_card_resolved",
+    ]
     card = st.broadcasts[0][1]  # type: ignore[attr-defined]
     assert card["ask_id"] == "a2"
     assert card["slot"] == "chat-7"
     # The resolved event carries identity and outcome for every other window.
-    assert st.broadcasts[1][1] == {"ask_id": "a2", "reason": "answered"}  # type: ignore[attr-defined]
+    assert st.broadcasts[-1][1] == {"ask_id": "a2", "reason": "answered"}  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -602,7 +610,8 @@ async def test_non_object_body_is_400_not_500() -> None:
 # ── cancel_questions_for_slot is actually wired (Arbiter BLOCK item 1) ──
 
 
-def test_unblock_pending_waits_releases_both_waits() -> None:
+@pytest.mark.asyncio
+async def test_unblock_pending_waits_releases_both_waits() -> None:
     """The shared chokepoint must release approvals AND questions.
 
     `cancel_questions_for_slot` needs a production caller, since
@@ -613,16 +622,23 @@ def test_unblock_pending_waits_releases_both_waits() -> None:
 
     from kiro_crew.dashboard.chat_handlers import _unblock_pending_waits
 
-    state = MagicMock()
-    state.cancel_questions_for_slot.return_value = 2
+    st = _state()
+    task = asyncio.ensure_future(st.request_question("ask-u", "chat-1", _questions(), timeout=30))
+    for _ in range(50):
+        if st._question_futures:
+            break
+        await asyncio.sleep(0)
     slot = MagicMock()
     slot.key = "chat-1"
 
     with patch("kiro_crew.dashboard.chat_handlers._reject_pending_approvals") as rejected:
-        _unblock_pending_waits(state, slot)
+        _unblock_pending_waits(st, slot)
 
+    # Withdrawn synchronously, before the waiting task gets a loop turn.
+    resolutions = getattr(st, "_recent_question_resolutions", {})
+    assert {k: v[0] for k, v in resolutions.items()} == {"ask-u": "withdrawn"}
+    assert await task is None
     rejected.assert_called_once_with(slot)
-    state.cancel_questions_for_slot.assert_called_once_with("chat-1")
 
 
 def _chat_handler_source() -> str:
@@ -872,7 +888,9 @@ async def test_reset_chokepoint_cancels_pending_questions() -> None:
     st = _state()
     st.sessions = MagicMock()
 
-    async def _reset(_key: str, *, skip_if_busy: bool = False) -> bool:
+    async def _reset(
+        _key: str, *, skip_if_busy: bool = False, forget_unused_start: bool = False
+    ) -> bool:
         return True
 
     st.sessions.reset = _reset
@@ -910,13 +928,18 @@ async def test_question_events_go_only_to_owner_sockets() -> None:
             break
         await asyncio.sleep(0)
 
-    assert [k for k, _ in st.broadcasts] == ["question_card"]
+    assert [k for k, _ in st.broadcasts] == ["question_card", "shared_crew.decision"]
     # The all-clients channel must stay untouched for both events.
     assert st.broadcasts_all == []  # type: ignore[attr-defined]
 
     st.resolve_question("ask-own", None)
     assert await task is None
-    assert [k for k, _ in st.broadcasts] == ["question_card", "question_card_resolved"]
+    assert [k for k, _ in st.broadcasts] == [
+        "question_card",
+        "shared_crew.decision",
+        "shared_crew.decision",
+        "question_card_resolved",
+    ]
     assert st.broadcasts_all == []  # type: ignore[attr-defined]
 
 
@@ -1398,29 +1421,55 @@ class TestErrorCodes:
             f"with prose and no machine-readable code: {missing}"
         )
 
-    def test_the_ratchet_can_actually_fail(self) -> None:
-        """Self-check: a scan matching nothing would pass the assertion above vacuously.
+    #: Coded refusal sites the scanner reaches in ``ask_question.py``, by code. Each
+    #: entry is exact, so a scan that stops reaching a site fails, and so does a new
+    #: coded refusal that is not written here. One line per code rather than one
+    #: total keeps two changes adding different codes mergeable
+    #: (testing-conventions.md § Merge-safe ratchets and counts). A refusal whose
+    #: body is built elsewhere (the owner denial, the app-token refusal) is not a
+    #: site in this module.
+    CODED_SITES: dict[str, int] = {
+        "agent_ask_capacity": 1,
+        "answer_too_long": 1,
+        "answers_too_long": 1,
+        "ask_id_conflict": 1,
+        "crew_worker_asks_conductor": 1,
+        "duplicate_question_key": 2,
+        "invalid_answers": 1,
+        "invalid_ask_id": 1,
+        "invalid_body": 4,
+        "invalid_field_type": 1,
+        "invalid_json": 4,
+        "invalid_questions": 2,
+        "invalid_response_id": 1,
+        "missing_card_id": 1,
+        "missing_session_key": 1,
+        "missing_slot": 1,
+        "not_dashboard_session": 1,
+        "question_card_not_found": 1,
+        "question_key_too_long": 1,
+        "question_not_found": 6,
+        "session_unattested": 1,
+        "slot_not_found": 2,
+        "too_many_answers": 1,
+    }
 
-        37 = 36 plus the Crew Mode worker refusal (``crew_worker_asks_conductor``),
-        one response shared by both ask routes (``_crew_worker_refusal``). 36 = the
-        20 pinned after the owner-denial migration, the answer route's
-        ``answers_too_long``, one additional reason-bearing ``question_not_found``
-        response, plus fourteen coded response sites for the blocking MCP
-        ``ask_question`` routes. The five audited authorization denials construct
-        their literal response at the call site while ``_denied`` only records the
-        shared SEL event, so every refusal remains visible to the universal
-        machine-code ratchet. Open also owns ``invalid_json``, ``invalid_body``,
-        ``slot_not_found``, ``invalid_questions``, ``duplicate_question_key``,
-        ``invalid_ask_id``, and ``agent_ask_capacity``; wait and withdraw each own
-        ``question_not_found`` because a genuinely missing ask is not an
-        authorization denial. Wait reads no body, so it has no ``invalid_body``.
-        The earlier drop from 21: the non-owner ``403`` is not written out here —
-        its ``{"error": "forbidden", "code": "owner_only"}`` body is produced by
-        ``handlers._shared._owner_denial_response``. The wire contract is unchanged.
-        """
+    def test_the_ratchet_can_actually_fail(self) -> None:
+        """Self-check: a scan matching nothing would pass the assertion above vacuously."""
+        from collections import Counter
+
         coded = [f for f in self._findings() if f.bucket == "compliant"]
-        assert len(coded) == 37, f"scanner reached {len(coded)} coded sites, expected 37"
         assert all(f.code_value for f in coded)
+        found = Counter(f.code_value for f in coded)
+        drift = [
+            f'        "{code}": {found.get(code, 0)},  # was {self.CODED_SITES.get(code, 0)}'
+            for code in sorted(set(found) | set(self.CODED_SITES))
+            if found.get(code, 0) != self.CODED_SITES.get(code, 0)
+        ]
+        assert self.CODED_SITES and not drift, (
+            "the scanner's coded sites in ask_question.py moved; write these "
+            "CODED_SITES lines (a zero means delete the line):\n" + "\n".join(drift)
+        )
 
     # -- POST /api/ask-question (the MCP tool's leg) --
 
@@ -1613,12 +1662,13 @@ class TestErrorCodes:
 
     @pytest.mark.asyncio
     async def test_answers_that_redaction_would_push_past_the_cap(self) -> None:
-        """Under the cap as typed, over it once each key id becomes a longer placeholder."""
+        """Under the cap as typed, over it once each token becomes a longer placeholder."""
         from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
         from kiro_crew.validation import _ASK_MAX_ANSWER_LEN, format_ask_answers
 
-        key_id = "AKIA" + "ABCDEFGHIJKLMNOP"  # assembled so secret scanners do not flag a fake key
-        answer = (f"{key_id} " * 100)[:_ASK_MAX_ANSWER_LEN]
+        # A 15-character Slack token: shorter than the placeholder that replaces it.
+        short_token = "xoxb-" + synth(10, ALNUM, seed=121)
+        answer = (f"{short_token} " * 100)[:_ASK_MAX_ANSWER_LEN]
         answers = {k: answer for k in self._max_keys()}
         # As typed (before the scrub format_ask_answers applies) the set fits the cap.
         as_typed = "\n".join(

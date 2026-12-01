@@ -8,9 +8,14 @@ branch, and the event loop staying responsive during slow startup work.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
+import io
 import logging
+import sys
 import threading
 import time
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +34,7 @@ from slack_gateway_helpers import (
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import await_until, finished
 
 _GATEWAY_LOGGER = "kiro_crew.slack.gateway"
 
@@ -51,6 +57,7 @@ class TestInitDashboard:
         orch.consolidator = MagicMock()
         orch.task_runner = MagicMock()
         orch.slack = None
+        orch._approval_mode = "yolo"
         ds = _mock_dashboard_state()
         runner = MagicMock()
         with patch(
@@ -62,6 +69,7 @@ class TestInitDashboard:
         assert orch.dashboard_state is ds
         assert orch._dashboard_runner is runner
         assert start.await_args.kwargs["assume_kiro_ready"] is True
+        assert start.await_args.kwargs["approval_mode"] == "yolo"
 
     @pytest.mark.parametrize(
         "servers, expected",
@@ -173,10 +181,11 @@ class TestRunMethod:
                                     new_callable=AsyncMock,
                                 ):
                                     with patch("os._exit"):
-                                        with patch("resource.getrlimit", return_value=(256, 10240)):
-                                            with patch("resource.setrlimit"):
-                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                await orch.run()
+                                        with patch(
+                                            "kiro_crew.platform_compat.raise_nofile_soft_limit"
+                                        ):
+                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                            await orch.run()
         finally:
             kiro_crew.shutdown_event.clear()
 
@@ -186,7 +195,7 @@ class TestRunMethod:
 
     @pytest.mark.asyncio
     async def test_run_no_dashboard_uses_api_server(self, tmp_path, monkeypatch):
-        """--no-dashboard waits for and then clears its run marker."""
+        """--no-dashboard publishes, then writes and clears its run marker."""
         import kiro_crew
         from kiro_crew.instances import run_marker
 
@@ -194,11 +203,15 @@ class TestRunMethod:
         orch._dashboard_port = 5476
 
         monkeypatch.setattr(run_marker, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(run_marker, "_PUBLISHED_LISTENERS", {})
+        monkeypatch.setattr(run_marker, "_DEFAULT_RUN_DIR", tmp_path / "default-run")
         run_marker.write_marker(orch._dashboard_port)
         original_write_marker = run_marker.write_marker
         events = []
+        seen = []
 
         def slow_write_marker(port):
+            seen.append(run_marker.published_listeners(port))
             events.append("write-start")
             # flake-ok: pre-existing sleep inside the slow marker-write stub, moved verbatim; tracked for a de-flake pass
             # nosemgrep: kirocrew.test-sleep-as-barrier -- stub that simulates a slow write, moved verbatim; tracked for a de-flake pass
@@ -231,7 +244,13 @@ class TestRunMethod:
         orch._init_subagents = MagicMock()
         orch._init_task_runner = MagicMock()
         orch._init_dashboard = AsyncMock()
-        orch._init_api_server = AsyncMock()
+        task_at_init = []
+
+        async def _publish():
+            task_at_init.append(orch._marker_write_task)
+            run_marker.note_published_listener(5476, "127.0.0.1")
+
+        orch._init_api_server = AsyncMock(side_effect=_publish)
         orch._init_autonudge = AsyncMock()
         orch._check_for_updates = AsyncMock()
         orch._shutdown = AsyncMock()
@@ -249,10 +268,11 @@ class TestRunMethod:
                                     new_callable=AsyncMock,
                                 ):
                                     with patch("os._exit"):
-                                        with patch("resource.getrlimit", return_value=(256, 10240)):
-                                            with patch("resource.setrlimit"):
-                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                await orch.run()
+                                        with patch(
+                                            "kiro_crew.platform_compat.raise_nofile_soft_limit"
+                                        ):
+                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                            await orch.run()
         finally:
             kiro_crew.shutdown_event.clear()
 
@@ -261,14 +281,15 @@ class TestRunMethod:
         assert events == ["write-start", "write-end", "clear"]
         assert not marker.exists()
         assert not pid_marker.exists()
+        assert task_at_init == [None]
+        assert seen == [frozenset({"127.0.0.1"})]
 
     @pytest.mark.asyncio
     async def test_run_stalled_marker_write_does_not_block_shutdown(self, tmp_path, monkeypatch):
         """A hung marker write times out; the marker is cleared and _shutdown runs.
 
-        Regression: an unbounded ``await self._marker_write_task`` sat before
-        the bounded ``_shutdown()`` call, so a stalled write consumed the
-        graceful-shutdown deadline and active slots were SIGKILLed unsaved.
+        An unbounded wait on ``self._marker_write_task`` before ``_shutdown()`` would
+        spend the graceful-shutdown deadline, and active slots would be SIGKILLed unsaved.
         """
         import kiro_crew
         from kiro_crew.instances import run_marker
@@ -295,9 +316,9 @@ class TestRunMethod:
             write_started.set()
             # Held until the finally below releases it, so the shutdown finds the
             # write in flight however long the boot before it takes. No timeout on
-            # purpose: any bound here is a wall-clock bound on run()'s boot, which is
-            # the race this replaced (the old 5 s stall ended on its own under a
-            # slow boot), and the finally always releases it.
+            # purpose: any bound here is a wall-clock bound on run()'s boot, which
+            # races a slow boot (a fixed 5 s stall can end before the shutdown
+            # arrives), and the finally always releases it.
             # flake-ok: pre-existing unbounded stall the finally always releases, moved verbatim; tracked for a de-flake pass
             stall.wait()
             original_write_marker(port)  # late write republishes the marker
@@ -353,10 +374,11 @@ class TestRunMethod:
                                     new_callable=AsyncMock,
                                 ):
                                     with patch("os._exit"):
-                                        with patch("resource.getrlimit", return_value=(256, 10240)):
-                                            with patch("resource.setrlimit"):
-                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                await orch.run()
+                                        with patch(
+                                            "kiro_crew.platform_compat.raise_nofile_soft_limit"
+                                        ):
+                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                            await orch.run()
         finally:
             kiro_crew.shutdown_event.clear()
             # Release AND drain the stalled writer inside this finally: if an
@@ -375,16 +397,10 @@ class TestRunMethod:
         assert events[:2] == ["write-start", "clear"]
         orch._shutdown.assert_awaited_once()
 
-        # The released writer republished the marker files after the
-        # timed-out clear. The writer thread must then self-clear them
-        # (same thread, no event-loop callback os._exit could beat),
-        # otherwise a stopped gateway leaves stale runtime state behind.
-        #
-        # The thread's clear is ``clear_late_marker_write``, scoped to the
-        # generation: it may run after the listener is free, where a location
-        # does not identify its owner, so it removes only this process's own
-        # write and only while the pid record still names this process. The
-        # shutdown-side ``clear_marker`` runs once and holds the listener.
+        # The released writer republished the markers after the timed-out clear, so
+        # its own thread must clear them (no loop callback os._exit could beat).
+        # ``clear_late_marker_write`` may run after the listener is free, so it
+        # removes only this process's write, while the pid record still names it.
         assert late_cleared.is_set(), (
             f"the released writer did not self-clear within the {_LOST_RUN_SECS:.0f}s "
             f"lost-run ceiling: {events}"
@@ -444,10 +460,11 @@ class TestRunMethod:
                                     new_callable=AsyncMock,
                                 ):
                                     with patch("os._exit"):
-                                        with patch("resource.getrlimit", return_value=(256, 10240)):
-                                            with patch("resource.setrlimit"):
-                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                await orch.run()
+                                        with patch(
+                                            "kiro_crew.platform_compat.raise_nofile_soft_limit"
+                                        ):
+                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                            await orch.run()
         finally:
             kiro_crew.shutdown_event.clear()
 
@@ -505,8 +522,7 @@ class TestRunFreezesBootHeap:
                 patch("kiro_crew.session.cleanup_orphaned_sessions"),
                 patch("kiro_crew.dashboard.handlers._bg_mcp_probe", new_callable=AsyncMock),
                 patch("os._exit"),
-                patch("resource.getrlimit", return_value=(256, 10240)),
-                patch("resource.setrlimit"),
+                patch("kiro_crew.platform_compat.raise_nofile_soft_limit"),
             ):
                 # flake-ok: run() returns because the shutdown event is set before it starts
                 await orch.run()
@@ -531,6 +547,124 @@ class TestRunFreezesBootHeap:
         assert freezes == [(0, 1, False)]
 
 
+class TestRunGcWarmFreeze:
+    """``KIROCREW_GC_WARM_FREEZE``: off changes nothing; on, gen-2 threshold 100 and one warm freeze."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_gc(self):
+        import gc
+
+        from kiro_crew import gc_tuning
+
+        before = gc.get_threshold()
+        gc_tuning.reset_for_tests()
+        try:
+            yield
+        finally:
+            gc.set_threshold(*before)
+            gc_tuning.reset_for_tests()
+
+    @staticmethod
+    async def _boot(monkeypatch, *, switch: str | None) -> tuple[asyncio.Event, list[bool]]:
+        """Drive run() past the bind-time freeze; return the warm-up event and the freezes.
+
+        Each recorded freeze is ``gc.isenabled()`` at the call. run() is stopped at the
+        step right after the GC block (``slot_backfill_child.enable``), so nothing past
+        it needs a fake.
+        """
+        import gc
+
+        import kiro_crew
+        from kiro_crew import gc_tuning
+
+        if switch is None:
+            monkeypatch.delenv(gc_tuning.SWITCH_ENV, raising=False)
+        else:
+            monkeypatch.setenv(gc_tuning.SWITCH_ENV, switch)
+        gc.set_threshold(700, 10, 10)
+        orch = _make_orchestrator()
+        for name in ("_init_services", "_start_embeddings", "_auto_migrate_memory", "_init_cron"):
+            setattr(orch, name, AsyncMock())
+        orch._init_mcp_discovery = MagicMock()
+        orch._init_subagents = MagicMock()
+        orch._init_task_runner = MagicMock()
+        orch._init_dashboard = AsyncMock()
+        orch._announce_cron_quarantine = MagicMock()
+        warm = asyncio.Event()
+        # What a started dashboard leaves behind; the mocked _init_dashboard builds none.
+        orch.dashboard_state = SimpleNamespace(startup_tabs_rebuilt=warm)
+        freezes: list[bool] = []
+        # A spy, not the real freeze: freezing would park this worker's whole heap.
+        monkeypatch.setattr(gc, "freeze", lambda: freezes.append(gc.isenabled()))
+        was_enabled = gc.isenabled()
+        gc.disable()
+        kiro_crew.shutdown_event.set()
+        loop = asyncio.get_running_loop()
+        try:
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(loop, "add_signal_handler"))
+                for target in (
+                    "kiro_crew.platform_compat.raise_nofile_soft_limit",
+                    "kiro_crew.slack.events.init_socket_mode",
+                    "kiro_crew.slack.interactions.init",
+                    "kiro_crew.slack.events.SeenCache",
+                    "kiro_crew.session.cleanup_orphaned_sessions",
+                    "os._exit",
+                ):
+                    stack.enter_context(patch(target))
+                stack.enter_context(
+                    patch("kiro_crew.dashboard.handlers._bg_mcp_probe", new_callable=AsyncMock)
+                )
+                stack.enter_context(
+                    patch(
+                        "kiro_crew.crew_log.slot_backfill_child.enable",
+                        side_effect=_BootMovedOn(),
+                    )
+                )
+                with pytest.raises(_BootMovedOn):
+                    await orch.run()
+        finally:
+            kiro_crew.shutdown_event.clear()
+            if was_enabled:
+                gc.enable()
+        return warm, freezes
+
+    @pytest.mark.asyncio
+    async def test_switch_off_freezes_only_at_bind_and_keeps_thresholds(self, monkeypatch):
+        import gc
+
+        warm, freezes = await self._boot(monkeypatch, switch=None)
+        warm.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert freezes == [False]
+        assert gc.get_threshold() == (700, 10, 10)
+
+    @pytest.mark.asyncio
+    async def test_switch_on_sets_threshold_and_freezes_once_after_warm_up(self, monkeypatch):
+        import gc
+
+        from kiro_crew import gc_tuning
+
+        warm, freezes = await self._boot(monkeypatch, switch="1")
+        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        # Warm-up has not finished: only the bind-time freeze so far.
+        assert freezes == [False]
+
+        warm.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        # The warm-up freeze runs with GC already back on, after the bind-time one.
+        assert freezes == [False, True]
+
+        # A second warm-up signal does not freeze again.
+        warm.clear()
+        warm.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert freezes == [False, True]
+
+
 class _BootStopsHere(BaseException):
     """Ends ``run()`` at the release, so no boot step after it needs a fake."""
 
@@ -553,12 +687,9 @@ def _restore_cfg(*, surface_channel_sessions: bool) -> SimpleNamespace:
 class TestOrphanNoticeRelease:
     """``run()`` releases the boot orphan sweep's held notices once the tabs are back.
 
-    The sweep starts with the subagent manager, before the dashboard has restored
-    the tabs its notices go to, and a channel conversation's tab comes back only
-    with the channel reconciler's first complete pass, after the dashboard start
-    has returned. The release follows that pass (at once when channel surfacing
-    is off), and runs at once for the API-only server and when the start raises,
-    so the owner DM digest still goes out.
+    Channel tabs return only with the channel reconciler's first complete pass, so
+    the release follows that pass. It runs at once when channel surfacing is off,
+    for the API-only server, and when the start raises, so the owner DM digest goes out.
     """
 
     @staticmethod
@@ -957,11 +1088,10 @@ class TestRunSignalAndBgSession:
                                         ):
                                             with patch("os._exit"):
                                                 with patch(
-                                                    "resource.getrlimit", return_value=(256, 10240)
+                                                    "kiro_crew.platform_compat.raise_nofile_soft_limit"
                                                 ):
-                                                    with patch("resource.setrlimit"):
-                                                        # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                        await orch.run()
+                                                    # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                                    await orch.run()
         finally:
             pass
 
@@ -977,7 +1107,7 @@ class TestBgSessionDashboardBranch:
     """run() -> dashboard URL announcement and the probe-gated session warm."""
 
     @pytest.mark.asyncio
-    async def test_bg_session_prints_dashboard_url(self):
+    async def test_bg_session_prints_dashboard_url(self, capsys):
         """_start_bg_session still warms the session pool behind the probe."""
         orch = _make_orchestrator(no_dashboard=False, no_open=True)
 
@@ -1037,32 +1167,26 @@ class TestBgSessionDashboardBranch:
                                                 ):
                                                     with patch("os._exit"):
                                                         with patch(
-                                                            "resource.getrlimit",
-                                                            return_value=(256, 10240),
+                                                            "kiro_crew.platform_compat.raise_nofile_soft_limit"
                                                         ):
-                                                            with patch("resource.setrlimit"):
-                                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                                await orch.run()
-                                                                # Let bg_session task drain
-                                                                # flake-ok: pre-existing pair of event-loop yields before the URL check, moved verbatim; tracked for a de-flake pass
-                                                                await asyncio.sleep(0)
-                                                                # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
-                                                                await asyncio.sleep(0)
+                                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                                            await orch.run()
+                                                            # Let bg_session task drain
+                                                            # flake-ok: pre-existing pair of event-loop yields before the URL check, moved verbatim; tracked for a de-flake pass
+                                                            await asyncio.sleep(0)
+                                                            # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
+                                                            await asyncio.sleep(0)
 
         orch.sessions.start_pool.assert_awaited_once_with(blocking=False)
+        assert "url-line-1\nurl-line-2\n" in capsys.readouterr().out
 
     @pytest.mark.asyncio
     async def test_dashboard_url_is_printed_before_the_mcp_probe_is_awaited(self):
         """The URL must not wait on the MCP probe.
 
-        The port is bound before either happens, and nothing about formatting a
-        URL depends on MCP state — only session spawn does (kiro-cli reads
-        mcp.json at spawn time). Printing after the probe cost the operator up
-        to mcp_probe_timeout_secs+15 of blank screen, and all of it whenever the
-        probe timed out.
-
-        Asserted as an ORDER, not a call count, because the defect this pins is
-        purely positional: both the print and the probe happened either way.
+        Only session spawn depends on MCP state; waiting costs up to
+        mcp_probe_timeout_secs+15 of blank screen. Asserted as an ORDER: both
+        the print and the probe happen either way.
         """
         orch = _make_orchestrator(no_dashboard=False, no_open=True)
 
@@ -1131,16 +1255,14 @@ class TestBgSessionDashboardBranch:
                                                     ):
                                                         with patch("os._exit"):
                                                             with patch(
-                                                                "resource.getrlimit",
-                                                                return_value=(256, 10240),
+                                                                "kiro_crew.platform_compat.raise_nofile_soft_limit"
                                                             ):
-                                                                with patch("resource.setrlimit"):
-                                                                    # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                                    await orch.run()
-                                                                    # flake-ok: pre-existing pair of event-loop yields before the URL check, moved verbatim; tracked for a de-flake pass
-                                                                    await asyncio.sleep(0)
-                                                                    # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
-                                                                    await asyncio.sleep(0)
+                                                                # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                                                await orch.run()
+                                                                # flake-ok: pre-existing pair of event-loop yields before the URL check, moved verbatim; tracked for a de-flake pass
+                                                                await asyncio.sleep(0)
+                                                                # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
+                                                                await asyncio.sleep(0)
 
         assert "url" in trace, f"dashboard URL was never printed; trace={trace}"
         assert "probe" in trace, f"MCP probe was never awaited; trace={trace}"
@@ -1205,61 +1327,314 @@ class TestBgSessionDashboardBranch:
                                             ):
                                                 with patch("os._exit"):
                                                     with patch(
-                                                        "resource.getrlimit",
-                                                        return_value=(256, 10240),
+                                                        "kiro_crew.platform_compat.raise_nofile_soft_limit"
                                                     ):
-                                                        with patch("resource.setrlimit"):
-                                                            # Must not raise.
-                                                            # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
-                                                            await orch.run()
-                                                            # flake-ok: pre-existing pair of event-loop yields before the boot check, moved verbatim; tracked for a de-flake pass
-                                                            await asyncio.sleep(0)
-                                                            # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
-                                                            await asyncio.sleep(0)
+                                                        # Must not raise.
+                                                        # flake-ok: pre-existing unbounded run that the pre-set shutdown event ends, moved verbatim; tracked for a de-flake pass
+                                                        await orch.run()
+                                                        # flake-ok: pre-existing pair of event-loop yields before the boot check, moved verbatim; tracked for a de-flake pass
+                                                        await asyncio.sleep(0)
+                                                        # flake-ok: pre-existing event-loop yield, the second of the pair, moved verbatim; tracked for a de-flake pass
+                                                        await asyncio.sleep(0)
 
         # Boot carried on past the failed announcement.
         orch.sessions.start_pool.assert_awaited_once_with(blocking=False)
+
+    @pytest.mark.asyncio
+    async def test_the_session_warm_task_survives_a_gc_pass(self):
+        """The probe-gated session warm is held until it finishes.
+
+        The loop holds a task only weakly. A warm parked on a future that
+        nothing else references is a garbage cycle unless boot keeps the task.
+        """
+        orch = _make_orchestrator(no_dashboard=False, no_open=True)
+        for name in (
+            "_init_services",
+            "_start_embeddings",
+            "_auto_migrate_memory",
+            "_init_cron",
+            "_init_heartbeat",
+            "_init_autonudge",
+            "_check_for_updates",
+            "_shutdown",
+        ):
+            setattr(orch, name, AsyncMock())
+        for name in ("_init_mcp_discovery", "_init_subagents", "_init_task_runner"):
+            setattr(orch, name, MagicMock())
+
+        parked = asyncio.Event()
+        refs: list = []
+
+        async def _start_pool_that_parks(**_kwargs):
+            current = asyncio.current_task()
+            assert current is not None
+            refs.append(weakref.ref(current))
+            del current
+            parked.set()
+            await asyncio.get_running_loop().create_future()
+
+        orch.sessions = MagicMock()
+        orch.sessions.start_pool = _start_pool_that_parks
+
+        async def _init_dash():
+            orch._local_only = True
+            orch._configured_host = None
+            orch._dashboard_port = 6779
+
+        orch._init_dashboard = _init_dash
+
+        fresh_event = asyncio.Event()
+        fresh_event.set()
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(loop, "add_signal_handler"))
+            stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
+            stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
+            )
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.format_dashboard_urls", return_value=["url"])
+            )
+            stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
+            stack.enter_context(patch("kiro_crew.slack.interactions.init"))
+            stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
+            stack.enter_context(patch("kiro_crew.session.cleanup_orphaned_sessions"))
+            stack.enter_context(
+                patch("kiro_crew.dashboard.handlers._bg_mcp_probe", new_callable=AsyncMock)
+            )
+            stack.enter_context(patch("os._exit"))
+            raise_nofile_soft_limit = stack.enter_context(
+                patch("kiro_crew.slack.gateway.platform_compat.raise_nofile_soft_limit")
+            )
+            await finished(orch.run(), "the gateway boot")
+            await await_until(parked, what="the session warm to park")
+
+        raise_nofile_soft_limit.assert_called_once_with(10240)
+        (ref,) = refs
+        gc.collect()
+        task = ref()
+        assert task is not None, "the session warm task was garbage-collected"
+        assert task in orch._background_tasks
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await await_until(task, what="the cancelled warm task")
+        assert task not in orch._background_tasks
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bound", "entry_lines"),
+        [
+            pytest.param(
+                8443,
+                "   Entry port: 127.0.0.1:8443\n"
+                "   On the entry port the proxy must send a Host that names 127.0.0.1, [::1] or"
+                " localhost\n",
+                id="bound",
+            ),
+            pytest.param(None, "   Entry port: off\n", id="off"),
+        ],
+    )
+    async def test_a_headless_start_prints_the_bound_entry_port(self, capsys, bound, entry_lines):
+        """The headless start names the port the gateway bound, whatever the config says."""
+        from aiohttp import web
+
+        from kiro_crew.dashboard import entry_gate
+
+        orch = _make_orchestrator(no_dashboard=False, no_open=True)
+        orch._headless = True
+        # Another value than the bound one: the line must not come from here.
+        orch._cfg.dashboard.entry_port = 9000
+        for name in (
+            "_init_services",
+            "_start_embeddings",
+            "_auto_migrate_memory",
+            "_init_cron",
+            "_init_heartbeat",
+            "_init_autonudge",
+            "_check_for_updates",
+            "_shutdown",
+        ):
+            setattr(orch, name, AsyncMock())
+        for name in ("_init_mcp_discovery", "_init_subagents", "_init_task_runner"):
+            setattr(orch, name, MagicMock())
+        orch.sessions = MagicMock()
+        orch.sessions.start_pool = AsyncMock()
+
+        app = web.Application()
+        ref = app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
+        if bound is not None:
+            ref.gate = entry_gate.EntryGate(port=bound)
+
+        async def _init_dash():
+            orch._local_only = True
+            orch._configured_host = None
+            orch._dashboard_port = 6779
+            orch._dashboard_runner = SimpleNamespace(app=app)
+
+        orch._init_dashboard = _init_dash
+
+        fresh_event = asyncio.Event()
+        fresh_event.set()
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(loop, "add_signal_handler"))
+            stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
+            stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
+            stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
+            stack.enter_context(patch("kiro_crew.slack.interactions.init"))
+            stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
+            stack.enter_context(patch("kiro_crew.session.cleanup_orphaned_sessions"))
+            stack.enter_context(
+                patch("kiro_crew.dashboard.handlers._bg_mcp_probe", new_callable=AsyncMock)
+            )
+            stack.enter_context(patch("os._exit"))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.platform_compat.raise_nofile_soft_limit")
+            )
+            await finished(orch.run(), "the gateway boot")
+
+        assert (
+            "👻 Headless: API on http://127.0.0.1:6779/v1\n"
+            f"{entry_lines}"
+            "   Credential for a Crew API client: kirocrew token --bearer --port 6779\n"
+        ) in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("tty", "ssm"),
+        [
+            pytest.param(False, False, id="service_log"),
+            pytest.param(True, False, id="terminal"),
+            pytest.param(True, True, id="ssm_headless_skips_auto_open"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_login_link_is_printed_to_a_terminal_only(self, tty, ssm, monkeypatch):
+        """A stdout that is not a terminal is a log a service manager keeps (the
+        journal, the launchd file), where a reader could redeem a login link.
+
+        The ``ssm`` case pins the headless remote skip: a Session Manager shell
+        with no display prints the skip line and never calls ``webbrowser.open``.
+        """
+        if ssm:
+            if sys.platform == "darwin":
+                pytest.skip("auto-open is never skipped on macOS")
+            monkeypatch.delenv("DISPLAY", raising=False)
+            monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        orch = _make_orchestrator(no_dashboard=False, no_open=False)
+        for name in (
+            "_init_services",
+            "_start_embeddings",
+            "_auto_migrate_memory",
+            "_init_cron",
+            "_init_heartbeat",
+            "_init_autonudge",
+            "_check_for_updates",
+            "_shutdown",
+        ):
+            setattr(orch, name, AsyncMock())
+        for name in ("_init_mcp_discovery", "_init_subagents", "_init_task_runner"):
+            setattr(orch, name, MagicMock())
+        orch.sessions = MagicMock()
+        orch.sessions.start_pool = AsyncMock()
+
+        async def _init_dash():
+            orch._local_only = True
+            orch._configured_host = None
+            orch._dashboard_port = 6779
+
+        orch._init_dashboard = _init_dash
+        real_open, opened = orch._auto_open_dashboard, asyncio.Event()
+
+        async def _open(*args, **kwargs):  # the real auto-open, then a signal
+            await real_open(*args, **kwargs)
+            opened.set()
+
+        orch._auto_open_dashboard = _open
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        monkeypatch.delenv("SSH_CONNECTION", raising=False)
+        monkeypatch.delenv("SSH_CLIENT", raising=False)
+        stdout = io.StringIO()
+
+        fresh_event = asyncio.Event()
+        fresh_event.set()
+        loop = asyncio.get_running_loop()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(loop, "add_signal_handler"))
+            stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
+            stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
+            )
+            # The real formatter, kept off the host's own name and proxy. The
+            # SSM pin keeps the boot path host independent: both the formatter
+            # and the auto-open skip read is_ssm_session from this module at
+            # call time, so one patch covers both and the test does not read the
+            # runner's real /proc ancestry.
+            stack.enter_context(
+                patch("kiro_crew.dashboard.urls.machine_hostname", return_value="localhost")
+            )
+            stack.enter_context(patch("kiro_crew.dashboard.urls.is_ssm_session", return_value=ssm))
+            stack.enter_context(
+                patch("kiro_crew.dashboard.urls.devspaces_proxy_url", return_value=None)
+            )
+            stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
+            stack.enter_context(patch("kiro_crew.slack.interactions.init"))
+            stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
+            stack.enter_context(patch("kiro_crew.session.cleanup_orphaned_sessions"))
+            stack.enter_context(
+                patch("kiro_crew.dashboard.handlers._bg_mcp_probe", new_callable=AsyncMock)
+            )
+            stack.enter_context(patch("os._exit"))
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.platform_compat.raise_nofile_soft_limit")
+            )
+            stack.enter_context(patch.object(stdout, "isatty", return_value=tty))
+            stack.enter_context(patch("sys.stdout", stdout))
+            # Raising TimeoutError takes the branch the 5 s bound takes, with no wait.
+            browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
+            # The boot's subprocess-pool jobs, the browser open among them, run on the
+            # test loop's own executor, which teardown joins, so no shared
+            # kiro_crew.executors pool is left busy.
+            stack.enter_context(
+                patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
+            )
+            await finished(orch.run(), "the gateway boot")
+            if not ssm:
+                await await_until(opened, what="the browser auto-open")
+
+        printed = stdout.getvalue()
+        if ssm:
+            assert "Headless remote session" in printed
+            assert not opened.is_set()
+            browser.assert_not_called()
+            return
+        assert "Dashboard:\n" in printed
+        assert "?token=" in browser.call_args.args[0]
+        if tty:
+            assert printed.count("   http://127.0.0.1:6779?token=") == 2
+        else:
+            assert "?token=" not in printed
+            assert printed.count("   http://127.0.0.1:6779\n") == 2
+            assert "Sign in:   run kirocrew token for a sign-in link\n" in printed
 
 
 class TestInitServicesLoopResponsiveness:
     """The event loop must keep servicing callbacks during slow startup work.
 
-    Invariant: the loop runs callbacks one at a time, so a
-    synchronous subprocess/scan inside ``_init_services`` starves every other
-    coroutine — including the loop-stall watchdog heartbeat once armed — for
-    its whole duration.
+    A synchronous subprocess or scan in ``_init_services`` starves every other
+    coroutine, the loop-stall watchdog included. Each slow-call stand-in blocks
+    until it sees a concurrent ticker advance, which can happen only off the loop.
 
-    These tests assert the PROPERTY, not a duration: a fast ticker
-    runs concurrently with the init work, and the stand-in for each slow
-    call blocks — in whatever execution context production invoked it —
-    until it OBSERVES the ticker advance. Fixed code runs the work off the
-    loop (``asyncio.to_thread`` / an async subprocess), so the loop stays
-    free, the ticker advances, and the probe returns almost immediately. A
-    mutant reverted to the old synchronous on-loop shape blocks the loop
-    itself, the ticker can never advance while the probe waits, and the
-    probe gives up at a deliberately generous deadline and flags
-    starvation.
-
-    The previous shape bounded the ticker's max inter-tick gap by an
-    absolute, load-adaptive ceiling; a scheduler stall on a saturated
-    runner blew the ceiling with the invariant intact (a 1.87s gap against
-    the 0.40s floor at a commit whose diff contained zero Python files).
-    Polling for the property makes host contention cost only wall-clock,
-    never the verdict, while an on-loop regression still fails
-    deterministically: ticks CANNOT happen while the loop is blocked, so no
-    amount of waiting turns a mutant green.
+    Asserted as a property, not a duration: a time ceiling failed on a saturated
+    runner, while ticks cannot happen at all on a blocked loop.
     """
 
-    # Ticks a probe must observe while the slow work is in flight. Each tick
-    # proves the loop scheduled another coroutine DURING the work; requiring
-    # a handful rules out a single lucky wakeup counting as liveness.
+    # A handful of ticks, so a single lucky wakeup does not count as liveness.
     _MIN_TICKS_DURING_WORK = 5
-    # How long a probe waits for those ticks before declaring the loop
-    # starved. Generous on purpose (testing-conventions § Determinism: poll
-    # with a generous deadline): a loaded host only DELAYS ticks, so
-    # contention costs wall-clock, never the verdict. Only a blocked loop —
-    # where ticks cannot happen at all — exhausts it, so this is paid only
-    # on a genuinely regressed run.
+    # Generous on purpose: a loaded host only delays ticks; only a blocked loop
+    # exhausts this deadline.
     _PROBE_DEADLINE_SECS = 30.0
 
     @staticmethod
@@ -1282,13 +1657,8 @@ class TestInitServicesLoopResponsiveness:
     def _make_probe(self, state: dict, label: str, result=None):
         """A stand-in for slow init work that polls the loop-liveness property.
 
-        Runs in whatever execution context production invokes it in. Off the
-        loop (the fixed shape) the ticker keeps running, the tick delta
-        reaches ``_MIN_TICKS_DURING_WORK`` almost immediately, and *label* is
-        recorded in ``state['probed']``. On the loop (the regressed shape)
-        the ticker is starved for exactly as long as this function runs, the
-        delta can never advance, and *label* lands in ``state['starved']``
-        once the deadline expires.
+        Off the loop the ticker advances and *label* goes to ``state['probed']``;
+        on the loop it cannot, and *label* lands in ``state['starved']`` at the deadline.
         """
 
         def _probe(*args, **kwargs):

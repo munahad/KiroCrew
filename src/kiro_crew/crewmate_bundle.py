@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 import stat
 import zipfile
@@ -29,8 +28,21 @@ from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import crewmate_carried
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.user_json import loads_user_json
 
-CREWMATE_FORMAT = "kirocrew.crewmate"
+#: The format an export writes. Its manifest entry is :data:`MANIFEST_ENTRY`.
+CREWMATE_FORMAT = "kirocrew.kirobot"
+MANIFEST_ENTRY = "kirobot.json"
+#: The formats and manifest entries of files made under the earlier names
+#: (``.crewjam``, then ``.crewmate``). The reader still takes them, through the
+#: same checks, so old files keep importing.
+LEGACY_CREWMATE_FORMATS = ("kirocrew.crewjam", "kirocrew.crewmate")
+LEGACY_MANIFEST_ENTRIES = ("crewjam.json", "crewmate.json")
+CREWMATE_FORMATS = (CREWMATE_FORMAT, *LEGACY_CREWMATE_FORMATS)
+#: The file extension an export writes (an import also takes ``.crewjam`` and
+#: ``.crewmate``).
+FILE_SUFFIX = ".kirobot"
 
 #: §5.2 caps.
 FILE_MAX_BYTES = 8 * 1024 * 1024
@@ -53,7 +65,8 @@ _TEMPLATE_ID_RE = re.compile(r"^builtin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 SKILL_FILE = "SKILL.md"
 _JSON_ENTRIES = {
-    "crewmate.json": "crewmate",
+    MANIFEST_ENTRY: "crewmate",
+    **{entry: "crewmate" for entry in LEGACY_MANIFEST_ENTRIES},
     "agent.json": "agent",
     "rules.json": "rules",
     "goals.json": "goals",
@@ -93,7 +106,13 @@ _WINDOWS_DEVICE_RE = re.compile(r"^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)
 
 
 def _part_name(value: str, what: str) -> str:
-    if not PART_RE.fullmatch(value) or ".." in value or _WINDOWS_DEVICE_RE.fullmatch(value):
+    # Windows drops a trailing dot on write, so ``notes.`` would land as ``notes``.
+    if (
+        not PART_RE.fullmatch(value)
+        or ".." in value
+        or value.endswith(".")
+        or _WINDOWS_DEVICE_RE.fullmatch(value)
+    ):
         raise _refuse("invalid_path", f"{what} '{value[:64]}' is not an allowed name")
     return value
 
@@ -127,6 +146,23 @@ def _is_plain_file(info: zipfile.ZipInfo) -> bool:
     return not stat.S_IFMT(mode) or stat.S_ISREG(mode)
 
 
+def _is_folder_marker(info: zipfile.ZipInfo) -> bool:
+    """Whether *info* is the empty entry an archiver writes for an allowed folder.
+
+    It is skipped, never read; a folder entry that declares bytes is judged as any entry,
+    and ``skills/<name>/`` with a name the reader refuses is refused here.
+    """
+    if not info.filename.endswith("/") or info.file_size:
+        return False
+    parts = info.filename.split("/")[:-1]
+    if parts in (["skills"], ["crons"]):
+        return True
+    if len(parts) == 2 and parts[0] == "skills":
+        _part_name(parts[1], "skill")
+        return True
+    return False
+
+
 def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
     # The header's size is the sender's word; the read itself is what is bounded.
     if info.file_size > cap:
@@ -137,7 +173,7 @@ def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
         raise _refuse("invalid_bundle", f"'{info.filename[:64]}' uses an unsupported compression")
     try:
         with zf.open(info) as fh:
-            blob = fh.read(cap + 1)
+            blob = bounded_read(fh, cap + 1)
     except (zipfile.BadZipFile, zlib.error, ValueError, OSError, NotImplementedError, EOFError):
         # A bad CRC, a header that disagrees with the directory, an unknown method.
         raise _refuse("invalid_bundle", f"'{info.filename[:64]}' cannot be read") from None
@@ -148,7 +184,8 @@ def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
 
 def _json_part(name: str, blob: bytes) -> Any:
     try:
-        return json.loads(blob.decode("utf-8"))
+        # A Windows editor saves UTF-8 with a byte-order mark; it is not content.
+        return loads_user_json(blob.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError: JSON nested deeper than the parser's stack.
         raise _refuse("invalid_bundle", f"'{name}' is not UTF-8 JSON") from None
@@ -159,18 +196,18 @@ def read_crewmate_file(data: bytes) -> CrewmateFile:
     from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory_bytes
 
     if not isinstance(data, (bytes, bytearray)) or not data:
-        raise _refuse("invalid_bundle", "this is not a .crewmate file")
+        raise _refuse("invalid_bundle", "this is not a .kirobot file")
     if len(data) > FILE_MAX_BYTES:
         raise _refuse("too_large", "the file is over 8 MiB")
     try:
         vet_zip_inventory_bytes(bytes(data), max_members=ENTRY_MAX)
     except ZipInventoryRejected as exc:
         code = "too_many_entries" if exc.reason == "too_many_members" else "invalid_bundle"
-        raise _refuse(code, "this is not a .crewmate file") from None
+        raise _refuse(code, "this is not a .kirobot file") from None
     try:
         zf = zipfile.ZipFile(io.BytesIO(bytes(data)))
     except (zipfile.BadZipFile, ValueError, OSError):
-        raise _refuse("invalid_bundle", "this is not a .crewmate file") from None
+        raise _refuse("invalid_bundle", "this is not a .kirobot file") from None
     parts: dict[str, Any] = {}
     skills: dict[str, dict[str, bytes]] = {}
     scripts: dict[str, bytes] = {}
@@ -184,10 +221,16 @@ def read_crewmate_file(data: bytes) -> CrewmateFile:
             raise _refuse("invalid_bundle", "the file names one entry twice")
         total = 0
         for info in infos:
+            if _is_folder_marker(info):
+                # zip, tar.exe, 7-Zip and shutil write one per folder.
+                continue
             kind, where = _entry_kind(info.filename)
             if not _is_plain_file(info):
                 raise _refuse("invalid_entry", f"'{info.filename[:64]}' is not a plain file")
             if kind == "json":
+                if _JSON_ENTRIES[where[0]] in parts:
+                    # Every manifest name is one part; a file holds one.
+                    raise _refuse("invalid_bundle", "the file holds more than one manifest")
                 parts[_JSON_ENTRIES[where[0]]] = _json_part(
                     where[0], _read_entry(zf, info, JSON_MAX_BYTES)
                 )
@@ -210,7 +253,7 @@ def read_crewmate_file(data: bytes) -> CrewmateFile:
             total += blob_len
             if total > FILE_MAX_BYTES:
                 raise _refuse("too_large", "the file unpacks to over 8 MiB")
-    for required in ("crewmate.json", "agent.json"):
+    for required in (MANIFEST_ENTRY, "agent.json"):
         if _JSON_ENTRIES[required] not in parts:
             raise _refuse("invalid_bundle", f"the file has no {required}")
     if avatar is not None:
@@ -330,8 +373,8 @@ def crewmate_import_params(bundle: Any, files: CrewmateFile | None = None) -> di
     catalog._only(bundle, _BUNDLE_KEYS, "bundle")
     m = _bundle_part(bundle, "crewmate", dict, required=True)
     catalog._only(m, _MANIFEST_KEYS, "crewmate.json")
-    if m.get("format") != CREWMATE_FORMAT:
-        raise _refuse("invalid_bundle", "this is not a .crewmate file")
+    if m.get("format") not in CREWMATE_FORMATS:
+        raise _refuse("invalid_bundle", "this is not a .kirobot file")
     version = m.get("formatVersion")
     if type(version) is not int or version < 1:
         raise _refuse("invalid_bundle", "'formatVersion' must be a whole number")
@@ -417,7 +460,9 @@ def crewmate_import_params(bundle: Any, files: CrewmateFile | None = None) -> di
         # The model hint has its own row (shown, not applied); only an effort
         # hint with no model row is named as left out.
         "model": not params.get("model_hint") and params.get("reasoning_effort_hint"),
-        "dashboardTemplate": template,
+        # A built-in page this build ships is applied by the card's own step;
+        # only one it lacks is left out.
+        "dashboardTemplate": template and not _ships_builtin(template),
     }
     left_out = [code for code, part in left_out_parts.items() if part]
     if left_out:
@@ -427,6 +472,17 @@ def crewmate_import_params(bundle: Any, files: CrewmateFile | None = None) -> di
         if carried:
             params["carried"] = carried
     return catalog.validate_params(catalog.KIND_CREWMATE_IMPORT, params)
+
+
+def _ships_builtin(template: str) -> bool:
+    """Whether ``builtin:<id>`` names a page the shipped catalog of this build holds."""
+    from kiro_crew.dashboard_templates import catalog as templates
+
+    try:
+        entry = templates.load_one(template.removeprefix("builtin:"))
+    except Exception:  # unknown id, or a catalog that cannot be read: leave it out
+        return False
+    return entry.origin == templates.BUILTIN_SOURCE
 
 
 def _rules_max() -> int:

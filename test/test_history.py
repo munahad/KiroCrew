@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew import history_search
+from kiro_crew import history_listing_memo, history_search
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.history import (
     _SESSION_KEEP_LINES,
@@ -143,7 +143,8 @@ class TestConversationLog:
 
     def test_mark_consolidated_nonexistent(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        log.mark_consolidated("nonexistent", 5)  # should not raise
+        log.mark_consolidated("nonexistent", 5)
+        assert not log._path("nonexistent").exists()
 
     def test_caches_refresh_after_mtime_preserving_external_rewrite(self, tmp_path):
         writer = ConversationLog(base_dir=tmp_path)
@@ -353,11 +354,14 @@ class TestConversationLog:
         ],
     )
     def test_list_sessions_status_distinguishes_vanished_and_unreadable_entries(
-        self, tmp_path, error, expected_complete
+        self, tmp_path, monkeypatch, error, expected_complete
     ):
         log = ConversationLog(base_dir=tmp_path)
         log.append("visible", "user", "positive control")
         assert log.list_sessions_status()[1] is True
+        # The patched scandir below changes no directory mtime, so the
+        # whole-listing memo would answer; expire it to reach the scan.
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
         broken_path = os.fspath(tmp_path / "broken.jsonl")
 
@@ -695,7 +699,7 @@ class TestListSessionsDedup:
         log = ConversationLog(base_dir=tmp_path)
         log.append("dashboard_chat-1-100", "user", "older")
         log.append("dashboard_dashboard_chat-1-100", "user", "newer")
-        # Make the double-prefix file newer
+        # Age the single-prefix file so the double-prefix one is the newer copy.
         older = tmp_path / "dashboard_chat-1-100.jsonl"
         os.utime(older, (1000, 1000))
         sessions = log.list_sessions()
@@ -786,3 +790,59 @@ class TestAgentUsage:
 
         # 1 for "original" + 1 for the deduped stacked-prefix pair = 2.
         assert usage["alpha"][0] == 2
+
+
+class TestAMiscomposedHostPersistsAWholeTurn:
+    """A full user+assistant turn must land, not strand half a transcript.
+
+    The user row already took the non-raising shim, so on a host whose companion cannot
+    compose, the assistant append two lines later was the one that raised -- inside
+    ``with self._locked(key)``, where the baseline redactors never raised -- leaving the
+    turn half written. Named BLOCKING by one review lane and independently by another.
+
+    Neither row is withheld: the user row falls back from the composed policy to the
+    baseline pair, which the assistant row always uses.
+    """
+
+    class _BrokenPolicy:
+        def redact(self, text: str) -> str:
+            from kiro_crew.platform import PlatformCompositionError
+
+            raise PlatformCompositionError("companion credential policy unreadable")
+
+    def _install(self, monkeypatch) -> None:
+        from kiro_crew.platform import context as ctx_mod
+
+        class _Ctx:
+            credentials = TestAMiscomposedHostPersistsAWholeTurn._BrokenPolicy()
+
+        # A context IS installed here -- only its policy fails to compose.
+        monkeypatch.setattr(ctx_mod, "installed_context", lambda: _Ctx())
+        monkeypatch.setattr(ctx_mod, "current_context", lambda: _Ctx())
+
+    def test_both_rows_persist(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        log = ConversationLog(tmp_path)
+        key = "dashboard:miscomposed"
+        secret = github_classic()
+        self._install(monkeypatch)
+
+        log.append(key, "user", f"please deploy {secret}")
+        log.append(key, "assistant", f"done with {secret}")
+
+        rows = log.read_messages(key)
+        roles = [r.get("role") for r in rows]
+        assert roles == [
+            "user",
+            "assistant",
+        ], "a miscomposed host stranded a half-written turn instead of persisting it: " + repr(
+            roles
+        )
+        user = str(rows[0].get("content", ""))
+        assert user.startswith("please deploy"), "a user row must not be withheld"
+        assert secret not in user, user
+        assistant = str(rows[1].get("content", ""))
+        assert secret not in assistant, assistant
+        assert assistant.startswith("done with"), "an assistant row must not be withheld"

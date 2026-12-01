@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,13 +27,35 @@ from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.sandbox import refuse_unaudited_on_dead_fs
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact
+from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact, refuses, scan_exfiltration_urls
+from kiro_crew.security.blocked_links import blocked_links
+from kiro_crew.security.redaction import (
+    _ARN_ACCOUNT_ID_12_DIGITS_RE,
+    _BOT_ID_LENGTHS,
+    _CDK_NAME_MAX_LEN,
+    _CDK_WORDS,
+    redact_credentials_with_records,
+)
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
 
 logger = logging.getLogger("kiro_crew.cron_script")
+
+
+def _delivered_text(message: object) -> str:
+    """The text a ``Done`` or ``Report`` raised with *message* carries.
+
+    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing;
+    any other value that is not a string gives ``str()`` of it (``Done(42)`` gives
+    ``"42"``), because the gateway only sends text.
+    """
+    if not message:
+        return ""
+    if isinstance(message, str):
+        return message
+    return str(message)
 
 
 class SkipError(Exception):
@@ -45,9 +68,9 @@ class DoneError(Exception):
     Use ctx.notify() before raising Done() to deliver a message.
     """
 
-    def __init__(self, message: str = ""):
-        self.message = message
-        super().__init__(message)
+    def __init__(self, message: object = ""):
+        self.message = _delivered_text(message)
+        super().__init__(self.message)
 
 
 class ReportError(Exception):
@@ -56,14 +79,14 @@ class ReportError(Exception):
     Use for long-lived monitors that need to report multiple times.
     """
 
-    def __init__(self, message: str = ""):
-        self.message = message
-        super().__init__(message)
+    def __init__(self, message: object = ""):
+        self.message = _delivered_text(message)
+        super().__init__(self.message)
 
 
-# Backward-compat aliases: Skip/Done/Report are the public API used by
-# user-authored cron scripts. Renamed to *Error for flake8 N818; aliases
-# preserve the existing import/raise surface with zero behavior change.
+# Skip, Done and Report are the public names user-authored cron scripts import and
+# raise; the classes they alias carry the ``Error`` suffix pep8-naming's N818 asks of
+# an exception name.
 Skip = SkipError
 
 Done = DoneError
@@ -143,7 +166,8 @@ class ScriptContext:
     #
     # A dispatcher cron lists the folder it files sessions in, opens a session
     # there, seeds it with its first message and sets the session's approval
-    # mode so unattended work does not wait on a prompt. Each call goes to a
+    # mode so unattended work does not wait on a prompt, and closes the session
+    # once its work is done so its agent process does not idle. Each call goes to a
     # ``/api/chat`` route the internal secret already serves, with the same
     # credential ``notify()`` presents; see the class docstring for why no
     # dashboard token is involved. A cron bound to a crew member is admitted to
@@ -226,9 +250,11 @@ class ScriptContext:
         turn when its current one ends, so read ``slot`` with ``.get()``. The
         message is redacted the way ``notify()`` redacts its text. When
         ``agent.session_control`` is false the gateway refuses with
-        ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        ``session_control_disabled``, and a slot another creator made, the chat
+        that armed the job included, with ``not_creator``; this method raises
+        RuntimeError carrying that code. A *slot* name no session or transcript
+        uses yet opens a new session owned by this cron. Raises RuntimeError if
+        the gateway refuses or cannot be reached.
         """
         result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
         if not isinstance(result, dict) or "error" in result:
@@ -242,8 +268,9 @@ class ScriptContext:
         ``"trust_reads"`` (auto-approve read-only tools). Both are scoped to the
         one session named and leave the process-global override alone. The
         gateway refuses any other mode, ``yolo`` and ``normal`` included, with
-        ``mode_not_allowed``, a slot this cron did not open with ``not_creator``,
-        and the call itself with ``session_control_disabled`` while
+        ``mode_not_allowed``, a slot another creator made with ``not_creator``,
+        a name no live session uses with ``unknown slot``, and the call itself
+        with ``session_control_disabled`` while
         ``agent.session_control`` is false; it audits each call and each refusal.
         The mode is sent as given, so the gateway, not this method, is the one
         place that rule lives. Returns the gateway's receipt, ``{"ok": True,
@@ -255,6 +282,30 @@ class ScriptContext:
             raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
         return result
 
+    def close_session(self, slot: str) -> dict:
+        """Close *slot* the way the tab's ✕ does (``DELETE /api/chat/slots/{slot}``).
+
+        The session is archived to History, where it can be reopened, and its
+        agent session ends instead of idling until ``session.timeout_secs``,
+        which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped first, so
+        close a session once its work is done. The gateway refuses a slot this
+        job did not open with ``not_creator`` (``owner_only`` inside the script
+        sandbox) and a slot that is not open, one already closed included, with
+        ``slot_not_found`` (``owner_only`` inside the sandbox). Returns the
+        gateway's receipt, ``{"ok": True}``. Raises RuntimeError carrying the
+        gateway's code if it refuses or cannot be reached.
+        """
+        result = self._exchange(
+            urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                headers=self._headers(),
+                method="DELETE",
+            )
+        )
+        if not isinstance(result, dict) or "error" in result:
+            raise RuntimeError(f"close_session() failed: {self._reason(result)}")
+        return result
+
     # ── The crewmate's crew log ──
     #
     # A script cron bound to a crewmate feeds that crewmate's Dashboard page without a
@@ -262,7 +313,7 @@ class ScriptContext:
     # ``dashboard/custom_value`` entry, and the ``custom`` fold keeps the latest record
     # per type, so a page bound to ``custom.latest.<type>.data`` redraws when it lands.
 
-    def crew_log_append(self, type: str, data: dict) -> dict:
+    def crew_log_append(self, type: str, data: dict, *, max_age_s: int | None = None) -> dict:
         """Append one record to the bound crewmate's crew log (``POST .../dashboard/record``).
 
         *type* names the record: letters, digits and underscores only (never two
@@ -271,6 +322,12 @@ class ScriptContext:
         object of at most 8 KiB
         serialized and 8 levels deep. The record is redacted the way ``notify()``
         redacts its text, because a page renders it.
+
+        *max_age_s* (60 to 2592000 seconds) says how long the record stays current;
+        pass about twice the job's interval. The fold then carries ``stale_after``,
+        the gateway's own write time plus it, so a page can tell the record went stale
+        when the job stopped. A run that FAILS is recorded by the gateway itself, and
+        each record this job wrote gains ``failed_at`` and ``last_error``.
 
         The gateway decides WHO wrote it: the entry is stamped with this job's id and
         the crewmate it is bound to, read from the job's own attested identity, and
@@ -284,7 +341,9 @@ class ScriptContext:
         # Each string on its own, never the serialized blob: a credential pattern that
         # spans a key and its value (``"authorization": "Bearer ..."``) would otherwise
         # eat the ``": "`` between them and leave text that is not JSON.
-        safe = {"type": redact(type), "data": _redact_deep(data)}
+        safe: dict[str, Any] = {"type": redact(type), "data": _redact_deep(data)}
+        if max_age_s is not None:
+            safe["max_age_s"] = max_age_s
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
             raise RuntimeError(f"crew_log_append() failed: {self._reason(result)}")
@@ -306,14 +365,14 @@ class ScriptContext:
         :meth:`close` stops the kept servers.
 
         Args are scanned for credential/URL leakage before passing to the
-        sandboxed MCP server subprocess.
+        sandboxed MCP server subprocess (:func:`_scanned_tool_args`). Raises
+        ``ValueError``, and sends nothing, when the scan would change any
+        argument, so a server never receives an argument the script did not write.
         """
-        # Scan serialized args for credential patterns
-        args_str = json.dumps(args)
-        args_str = redact(args_str)
-        safe_args = json.loads(args_str)
         try:
-            result = self._kept_servers.call_tool(server, tool, safe_args)
+            result = self._kept_servers.call_tool(
+                server, tool, _scanned_tool_args(server, tool, args)
+            )
         except Exception as exc:
             self._audit_tool_call(server, tool, "error", str(exc))
             raise
@@ -403,6 +462,7 @@ class ScriptContext:
                 body = exc.read().decode("utf-8", "replace")
                 detail = redact(body)[:500]
             except Exception:
+                # A body that fails to read falls back to the reason text.
                 pass
             logger.warning("ScriptContext %s refused: HTTP %s", where, exc.code)
             refusal: dict[str, Any] = {
@@ -469,6 +529,162 @@ def _redact_deep(value: Any, key: str = "") -> Any:
     if isinstance(value, list):
         return [_redact_deep(inner, key) for inner in value]
     return value
+
+
+#: Why ``call_tool`` did not send an argument, said after its path: the argument holds
+#: a credential, which is refused rather than sent masked.
+_READS_AS_CREDENTIAL = "reads as a credential, and an argument is sent only as the script wrote it"
+#: Why, when the argument's only finding is a web address the exfiltration scan flags for
+#: its query, so the refusal names what to change instead of a credential that is not there.
+_COULD_CARRY_DATA_OUT = (
+    "holds a web address that could carry data out, because its query is long or holds a "
+    "long run of encoded characters; send a shorter query, for example fewer ids per call"
+)
+
+
+def _scanned_tool_args(server: str, tool: str, args: dict) -> dict:
+    """*args* as ``call_tool`` sends them: exactly as the script wrote them, or not at all.
+
+    Every string in *args*, keys included, is judged on its own, and a string value also
+    beside its key (:func:`_refusal_reason`). A call the scan would change anywhere
+    is refused rather than sent changed: a rewritten argument is one the script did not
+    write, which an id parameter rejects with an error of its own that hides the cause and
+    a free-text one stores. A web address the exfiltration scan flags is refused too. The
+    refusal names the argument's path and why, never its value.
+
+    *args* are serialized first, as the client will send them, so an argument JSON cannot
+    hold raises ``TypeError`` here, before a kept server is taken for the call and stopped
+    by the failure.
+    """
+    json.dumps(args)
+    refused = _refused_argument(args, "", "args")
+    if refused:
+        path, reason = refused
+        raise ValueError(f"call_tool({server!r}, {tool!r}) not sent: {path} {reason}")
+    return args
+
+
+def _refused_argument(value: Any, key: str, path: str) -> tuple[str, str] | None:
+    """The path of the first string in *value* the scan refuses and why, or ``None``.
+
+    *key* is the string key *value* sits under, ``""`` for none. The path is spelled with
+    the scanned keys, so a credential-shaped key is not echoed.
+    """
+    if isinstance(value, str):
+        reason = _refusal_reason(key, value)
+        return (path, reason) if reason else None
+    if isinstance(value, dict):
+        for raw_key, inner in value.items():
+            name = redact(raw_key) if isinstance(raw_key, str) else raw_key
+            inner_path = f"{path}.{name}"
+            if isinstance(raw_key, str) and refuses(raw_key, redact):
+                return inner_path, _scan_reason(raw_key) or _READS_AS_CREDENTIAL
+            found = _refused_argument(
+                inner, raw_key if isinstance(raw_key, str) else "", inner_path
+            )
+            if found:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for i, inner in enumerate(value):
+            found = _refused_argument(inner, key, f"{path}[{i}]")
+            if found:
+                return found
+    return None
+
+
+#: The resource name after an account id, ``MyServiceLambda``: PascalCase words, each a
+#: capital and then lowercase letters, the word shape of the ARN rule's CDK names. A bot
+#: token's secret, which Telegram starts with ``AA``, is never that shape.
+_RESOURCE_NAME_RE = re.compile(_CDK_WORDS)
+#: A name CloudFormation generated, ``<stack>-<logical id>-<suffix>``: letter and digit
+#: segments, the stack name's and the logical id's at least, each closed by ``-``, then
+#: the 12 or 13 uppercase letters and digits it appends
+#: (``OrderService-CodeDeployApp-1ABCDEF2GHIJK``).
+_CFN_PHYSICAL_NAME_RE = re.compile(r"(?:[A-Za-z0-9]+-){2,}[A-Z0-9]{12,13}")
+#: The Telegram rule's ``<digits>:<run>`` where the digits are an account id's 12: the
+#: whole digit run, then the whole run after the ``:``, with the AWS region segment and
+#: ``:`` right before it when one is there (the region grammar ``auth.service`` accepts).
+_ACCOUNT_RESOURCE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_-])(?P<region>[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}):)?"
+    rf"(?<![0-9])(?P<account>{_ARN_ACCOUNT_ID_12_DIGITS_RE.pattern}):"
+    r"(?P<name>[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])"
+)
+
+
+def _refusal_reason(key: str, value: str) -> str:
+    """Why the scan refuses *value*, sent under *key*, or ``""`` when it is sent.
+
+    Judged alone, then spelled beside its key as :func:`_redact_pair` spells it, so a
+    token only its key reveals (``authorization: Bearer ...``) is found too, and a
+    credential found either way is the reason over a flagged web address. The
+    Telegram rule reads ``<digits>:<30 or more characters>`` as a bot token, so a name
+    that leads with an account id is one to it. Its hit does not count only where it
+    positively reads as an account id and a resource name
+    (:func:`_account_resource_apart`): the text is judged again with that ``:`` read as
+    a space, so a credential inside the name is still found.
+    """
+    texts = (value, f"{key}: {value}") if key else (value,)
+    reasons = {_scan_reason(text) for text in texts}
+    return next((r for r in (_READS_AS_CREDENTIAL, _COULD_CARRY_DATA_OUT) if r in reasons), "")
+
+
+def _scan_reason(text: str) -> str:
+    """Why the scan refuses *text* (:func:`_refusal_reason`), or ``""`` when it passes.
+
+    A URL the exfiltration scan flags is always refused, never rewritten. It reads as a
+    credential when the link itself holds one (its :func:`blocked_links` record is
+    withheld as ``credential``); otherwise its query alone is what could carry data out.
+    """
+    if _changed_by_scan(text):
+        return _READS_AS_CREDENTIAL
+    if not scan_exfiltration_urls(text):
+        return ""
+    if any(record["withheld"] == "credential" for record in blocked_links(text)):
+        return _READS_AS_CREDENTIAL
+    return _COULD_CARRY_DATA_OUT
+
+
+def _changed_by_scan(text: str) -> bool:
+    """Whether the credential scan changes *text* by a span that counts.
+
+    Which spans count is :func:`_refusal_reason`'s rule.
+    """
+    if redact(text) == text:
+        return False
+    found = redact_credentials_with_records(text)[2]
+    if not found:
+        return True
+    apart = _ACCOUNT_RESOURCE_RE.sub(_account_resource_apart, text)
+    if apart != text:
+        # A Telegram hit outside an account id and resource name is in *apart* as it was
+        # and is found again there. Another rule's hit is kept from *text*: the ``:`` read
+        # as a space could hide one that spans it.
+        found = [match for match in found if match.rule != "telegram_bot_token"]
+        found += redact_credentials_with_records(apart)[2]
+    return bool(found)
+
+
+def _account_resource_apart(match: re.Match[str]) -> str:
+    """*match*, its ``:`` read as a space where it is an AWS account id and a resource name.
+
+    Positive, as the ARN rule's exemption is (``_arn_exemption_withheld``), and built from
+    its parts: the 12 digits are not a 6 to 10 digit bot id padded out with leading zeros,
+    and the WHOLE run after the ``:`` is a resource name. Anywhere, that is PascalCase
+    words (:data:`_RESOURCE_NAME_RE`). Between a region segment and another ``:``, where
+    a CodeDeploy target puts its application (``<region>:<account>:<app>:<group>:CD``),
+    it may also be a CloudFormation name (:data:`_CFN_PHYSICAL_NAME_RE`). So a bot token
+    behind a padded, glued or real account id, in an ARN or not, still counts.
+    """
+    region, account, name = match["region"], match["account"], match["name"]
+    if len(name) > _CDK_NAME_MAX_LEN or len(account.lstrip("0")) in _BOT_ID_LENGTHS:
+        return match.group()
+    if _RESOURCE_NAME_RE.fullmatch(name) or (
+        region
+        and match.string.startswith(":", match.end())
+        and _CFN_PHYSICAL_NAME_RE.fullmatch(name)
+    ):
+        return f"{region}:{account} {name}" if region else f"{account} {name}"
+    return match.group()
 
 
 _REFUSAL_CODE = re.compile(r"[a-z0-9_.-]{1,64}")

@@ -553,10 +553,10 @@ class TestSafeReadFile:
         f.write_bytes(b"x" * 8)
         real_check = hooks._opened_file_matches_validated_path
 
-        def append_then_check(fd: int, path: str) -> bool:
+        def append_then_check(fd: int, path: str, **kwargs) -> bool:
             with open(f, "ab") as sink:
                 sink.write(b"y" * 64)
-            return real_check(fd, path)
+            return real_check(fd, path, **kwargs)
 
         monkeypatch.setattr(hooks, "_opened_file_matches_validated_path", append_then_check)
         with pytest.raises(OSError) as caught:
@@ -585,6 +585,7 @@ class TestSafeReadFile:
         identity rather than only asserting that the refusal fires.
         """
         import os
+        import threading
 
         from kiro_crew import hooks
 
@@ -592,8 +593,14 @@ class TestSafeReadFile:
         f.write_bytes(b"payload")
         expected = os.stat(f)
         seen: list[os.stat_result] = []
+        real_check = hooks._opened_file_matches_validated_path
+        this_thread = threading.get_ident()
 
-        def refuse(fd: int, path: str) -> bool:
+        def refuse(fd: int, path: str, **kwargs) -> bool:
+            # A process-wide daemon (the skill-view reaper) reads through this
+            # seam on its own schedule; only this test's own read is recorded.
+            if threading.get_ident() != this_thread:
+                return real_check(fd, path, **kwargs)
             seen.append(os.fstat(fd))
             return False
 
@@ -619,7 +626,9 @@ class TestSafeReadFile:
         def forbidden(*args, **kwargs):
             pytest.fail("Refused descriptor reached the content reader")
 
-        monkeypatch.setattr(hooks, "_opened_file_matches_validated_path", lambda _fd, _p: False)
+        monkeypatch.setattr(
+            hooks, "_opened_file_matches_validated_path", lambda _fd, _p, **_kw: False
+        )
         monkeypatch.setattr(os, "fdopen", forbidden)
         with pytest.raises(PermissionError, match="no longer matches safe path"):
             safe_read_file(str(f))
@@ -631,6 +640,7 @@ class TestSafeReadFile:
         stubbed refusal never firing rather than as a type mismatch.
         """
         import os
+        import threading
 
         from kiro_crew import platform_compat
 
@@ -638,9 +648,13 @@ class TestSafeReadFile:
         f.write_bytes(b"content")
         real = platform_compat.open_file_no_reparse
         seen: list[object] = []
+        this_thread = threading.get_ident()
 
         def record(path, **kwargs):
-            seen.append(path)
+            # A process-wide daemon (the skill-view reaper) opens through this
+            # seam on its own schedule; only this test's own open is recorded.
+            if threading.get_ident() == this_thread:
+                seen.append(path)
             return real(path, **kwargs)
 
         monkeypatch.setattr(platform_compat, "open_file_no_reparse", record)

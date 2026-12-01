@@ -8,6 +8,7 @@ real data home or the real host's memory state.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import threading
@@ -16,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import resource_status
 from kiro_crew.dashboard import cautious_boot, crash_dump_store
 from kiro_crew.dashboard.cautious_boot import (
@@ -84,7 +86,8 @@ def _create_stacked_dump(dumps_dir: Path, *, age_secs: float = 0.0) -> Path:
         "# If thread stacks appear below, the event loop wedged and faulthandler fired.\n"
         "\n"
         "Thread 0x00007f0000000000 (most recent call first):\n"
-        '  File "example.py", line 1 in main\n'
+        '  File "example.py", line 1 in main\n',
+        encoding="utf-8",
     )
     if age_secs:
         old = time.time() - age_secs
@@ -99,7 +102,8 @@ def _create_header_only_dump(dumps_dir: Path) -> Path:
         "# Kiro Crew loop-stall crash dump — opened 20260810T020000Z\n"
         "# PID: 12345\n"
         "# If thread stacks appear below, the event loop wedged and faulthandler fired.\n"
-        "\n"
+        "\n",
+        encoding="utf-8",
     )
     return p
 
@@ -261,14 +265,18 @@ class TestInitializeAndPause:
         assert slept == [MAX_DELAY_SECS]
 
     @pytest.mark.asyncio
-    async def test_pause_before_never_raises_into_boot(self, monkeypatch):
+    async def test_pause_before_never_raises_into_boot(self, monkeypatch, caplog):
         """The pause is best-effort: even a pathological sleep failure must not
         propagate into (and abort) gateway startup — asyncio.sleep only raises
         CancelledError in practice, which must propagate; anything else is a
         no-op guarantee provided by reading an immutable decision."""
         cautious_boot._decision = CautiousBootDecision(True, 0.0, "recent dump")
-        # Zero delay: still logs + sleeps(0) — just verify it completes.
-        await pause_before("session restore")
+        # Zero delay: still logs + sleeps(0).
+        with caplog.at_level(logging.INFO, logger=cautious_boot.logger.name):
+            await pause_before("session restore")
+        name = cautious_boot.logger.name
+        messages = [r.getMessage() for r in caplog.records if r.name == name]
+        assert messages == ["cautious boot: pausing 0s before starting session restore"]
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +315,8 @@ def _create_owned_dump(
         "# If thread stacks appear below, the event loop wedged and faulthandler fired.\n"
         "\n"
         "Thread 0x00007f0000000000 (most recent call first):\n"
-        '  File "example.py", line 1 in main\n'
+        '  File "example.py", line 1 in main\n',
+        encoding="utf-8",
     )
     return p
 
@@ -422,17 +431,18 @@ class TestHealthyMarkerIsReadDefensively:
         # No reader and no writer: read_text would block here forever.
         assert dump_owner_reached_healthy(dump, dumps_dir) is False
 
-    @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="O_NOFOLLOW is POSIX-only")
+    @requires_symlinks
     def test_a_symlinked_marker_is_refused(self, dumps_dir, tmp_path):
-        pid = os.getpid()
+        dump = _create_owned_dump(dumps_dir)
+        _write_marker(dumps_dir)
+        # The content alone is accepted; the link is what refuses it.
+        assert dump_owner_reached_healthy(dump, dumps_dir) is True
         elsewhere = tmp_path / "planted"
-        line = f"{pid} {_pid_domain()} {_pid_start_id(pid) or '-'}" + chr(10)
-        elsewhere.write_text(line, encoding="utf-8")
+        (dumps_dir / HEALTHY_MARKER_NAME).replace(elsewhere)
         (dumps_dir / HEALTHY_MARKER_NAME).symlink_to(elsewhere)
-        dump = _create_owned_dump(
-            dumps_dir, pid=pid, domain=_pid_domain(), start_id=_pid_start_id(pid) or "-"
-        )
-        # The content would otherwise be accepted; the link is what refuses it.
+        with pytest.raises(OSError) as refused:
+            crash_dump_store._read_healthy_marker(dumps_dir)
+        assert refused.value.errno == errno.ELOOP
         assert dump_owner_reached_healthy(dump, dumps_dir) is False
 
     def test_a_directory_at_the_marker_name_reads_as_not_healthy(self, dumps_dir):

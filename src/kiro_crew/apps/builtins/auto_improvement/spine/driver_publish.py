@@ -21,6 +21,7 @@ from __future__ import annotations
 import subprocess
 from typing import TYPE_CHECKING
 
+from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -350,6 +351,11 @@ def _push_with_rebase(
         # same attack replays onto the real tip and the foreign file is gone from the
         # published range.
         fetched = _git(["fetch", "--porcelain", fetch_url, dest], self.clone)
+        # The fetch can be killed mid-pack (its timeout, or the gateway going away
+        # under it), and a killed fetch leaves its in-progress ``tmp_pack_*`` in this
+        # run's clone forever. Reap what it left; the mtime threshold in the reaper
+        # protects a still-live pack.
+        reap_stale_tmp_packs(self.clone)
         if fetched.returncode != 0:
             return push
         base = _fetched_tip_oid(fetched.stdout)
@@ -941,12 +947,11 @@ def _direct_push(self: Driver, *, fp: str, kind: str, target: str, sha: str) -> 
         )
         return None
     # Record the OBJECT THAT WAS SENT, which `_push_with_rebase` reports -- on the fast path
-    # the retained id, on the retry path the replayed one. Re-reading `HEAD` here was wrong
-    # for the same reason it is wrong everywhere else on this path: HEAD can move between
-    # the push and the read, and the ledger would then name an unrelated commit for a change
-    # that really did land. The HEAD read is GONE rather than kept as a fallback: `src` is
-    # required now, so there is no caller for whom the sent object is unknown, and a fallback
-    # that re-reads HEAD is the defect wearing a smaller hat. There is no fallback to the
+    # the retained id, on the retry path the replayed one. Never re-read `HEAD` here: HEAD
+    # can move between the push and the read, and the ledger would then name an unrelated
+    # commit for a change that really did land. No HEAD fallback either: `src` is required,
+    # so no caller lacks the sent object, and a fallback that re-reads HEAD has the same
+    # flaw. There is no fallback to the
     # caller's own snapshot either, because it is unreachable: the ONLY return in
     # `_push_with_rebase` that precedes `self._pushed_object = src` is the retire path's
     # `return None`, and that routes to this method's own `return None` above -- before this

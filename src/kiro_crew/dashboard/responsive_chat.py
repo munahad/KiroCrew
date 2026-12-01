@@ -18,11 +18,14 @@ from aiohttp import web
 
 from kiro_crew import members
 from kiro_crew.dashboard.chat_delivery import (
+    CHAT_BANNER_META_KEY,
     attachment_meta,
+    knowledge_meta,
     normalize_send_id,
     queue_for_next_turn,
     quote_meta,
 )
+from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
@@ -49,7 +52,7 @@ RESPONSIVE_KEY = "_responsive_human"
 QUEUED_ROW_META_KEY = "queuedEntryId"
 
 RESPONSE_GUIDANCE = (
-    "For this turn, the person is waiting in your crewmate conversation. "
+    "For this turn, the person is waiting in your Bot conversation. "
     "Start with a brief text reply to the person before calling tools: give the useful "
     "answer when it is already known, or acknowledge their message when it needs work. "
     "Tool checks and other substantial work follow that first reply. "
@@ -264,6 +267,27 @@ def row_already_written(slot: Any, item: dict) -> bool:
     return _present_row(slot, item) is not None or _restored_row(slot, item, content) is not None
 
 
+def written_queue_ids(slot: Any) -> set[str]:
+    """The ids of the waiting sends whose user row is already in the transcript
+    (:func:`row_already_written`): entries the queue's cancel and edit refuse."""
+    return {
+        item["id"]
+        for item in getattr(slot, "_queue", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and row_already_written(slot, item)
+    }
+
+
+def mark_written_on_push(slot: Any, queue_id: str, push: dict) -> None:
+    """Set ``meta.written`` on a ``queue_push`` frame whose entry already has its
+    user row (:func:`row_already_written`), the mark the slot-detail listing sets,
+    so a card drawn from the frame offers neither edit nor cancel."""
+    entry = next((i for i in getattr(slot, "_queue", []) if i.get("id") == queue_id), None)
+    if entry is not None and row_already_written(slot, entry):
+        push.setdefault("meta", {})["written"] = True
+
+
 def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     """Take the leading run of the person's waiting sends as one turn.
 
@@ -427,8 +451,19 @@ def prompt_context(recovery: list[dict[str, str]]) -> str:
     )
 
 
-def notify_user_input(request: web.Request, slot: Any) -> None:
-    """Apply the direct-send nudge semantics using authenticated request claims."""
+def notify_user_input(
+    request: web.Request, slot: Any, *, person: bool = True, card_origin: bool = False
+) -> None:
+    """Apply the direct-send nudge semantics using authenticated request claims.
+
+    *person* False (an agent-origin send) never counts as the human, whatever the
+    request's claims say: it can only narrow.
+
+    *card_origin*: the words are a Dashboard card's, a page's and not a person's. The
+    pending nudge timer is still deferred (the thread is active), but the send does not
+    count as the person being back, so it does not release an approval-timeout hold. It
+    narrows the same way *person* does.
+    """
     try:
         from kiro_crew.autonudge import get_instance
 
@@ -436,11 +471,24 @@ def notify_user_input(request: web.Request, slot: Any) -> None:
         if autonudge is not None:
             autonudge.notify_user_input(
                 slot.key,
-                human=request.get("is_dashboard_user") is True
+                human=person
+                and not card_origin
+                and request.get("is_dashboard_user") is True
                 and request.get("internal_auth") is not True,
             )
     except Exception:
         logger.warning("autonudge.notify_user_input failed", exc_info=True)
+
+
+def _owner_sent(request: web.Request) -> bool:
+    """Whether this send is the OWNER's, the mark its turn needs for a crew read.
+
+    :func:`eligible` already requires it, so this is True on every path that
+    reaches here today; it is re-read rather than assumed so the mark the turn
+    inherits is always the request's own and never a consequence of the gate's
+    ordering.
+    """
+    return is_owner_dashboard_request(request)
 
 
 def observe_user_message(request: web.Request, message: str) -> None:
@@ -479,14 +527,37 @@ async def accept(
         steered = await _steer_first(request, state, slot, turn, message, meta)
         if steered is not None:
             return web.json_response(steered)
+    # Shared Crew: a queued responsive send is admitted and charged to its
+    # sender like any other queued send (``chat_send``'s queue path), and the
+    # server-derived author rides the entry so the drained turn is theirs.
+    from kiro_crew.shared_crew import admission_entry as _sc_entry
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
+
+    queued_admission = await _sc_entry.admit_queued_send(
+        request, session_key=effective_session_key(slot), slot_key=slot.key, message=message
+    )
+    if queued_admission.rejected:
+        return queued_admission.refusal_response()
+    if queued_admission.replayed:
+        return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
+    if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
+        return closed
     qid = queue_for_next_turn(
         state,
         slot,
         message,
         directive_user_origin=True,
+        directive_owner_origin=_owner_sent(request),
         send_id=normalize_send_id((meta or {}).get("sendId")),
         attachments=attachment_meta(meta),
         quote=quote_meta(meta).get("quote"),
+        author=author_meta(actor_of(request)),
+        # Validated by the send handler; the user row reads it off the entry.
+        banner=str((meta or {}).get(CHAT_BANNER_META_KEY) or ""),
+        queued_work=queued_admission,
+        knowledge=knowledge_meta(meta),
+        pastes=paste_meta(meta, message),
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
@@ -518,7 +589,10 @@ async def accept(
                 finally:
                     slot._turn_admission_reserved = False
         receipt["responsive"] = "queued"
-    elif compaction_in_flight(state.sessions, effective_session_key(slot)):
+    elif slot._compact_command_turn or compaction_in_flight(
+        state.sessions, effective_session_key(slot)
+    ):
+        # A compaction holds the session: the send waits, nothing is cancelled.
         receipt["responsive"] = "compacting"
     elif turn.protected or turn.attempted or turn.owner is None:
         receipt["responsive"] = "queued"
@@ -664,6 +738,8 @@ async def _steer_first(
         steer_into_running_turn,
     )
     from kiro_crew.dashboard.session_control import containment_meta
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     owner, key, stop_generation = turn.owner, turn.session_key, slot._stop_generation
     delivery_id = uuid.uuid4().hex
@@ -673,10 +749,15 @@ async def _steer_first(
         message,
         send_id=(meta or {}).get("sendId"),
         user_origin=True,
+        owner_origin=_owner_sent(request),
         admission=containment_meta(state, slot),
         attachments=meta,
         delivery_id=delivery_id,
         responsive=True,
+        banner=str((meta or {}).get(CHAT_BANNER_META_KEY) or ""),
+        # The sender, as on the queued arm below: the steer row, its frame and a
+        # requeued entry name them, or every open window draws it as its own.
+        author=author_meta(actor_of(request)),
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None

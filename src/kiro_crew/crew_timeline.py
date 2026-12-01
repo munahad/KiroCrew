@@ -9,7 +9,9 @@ in :data:`GAPS` instead of being drawn.
 
 Pure functions over row dicts (``role``, ``content``, ``ts``, ``meta``), so the
 derivation is tested without a gateway; the route in
-``dashboard/handlers/crew_workers.py`` feeds it the live slots' windows.
+``dashboard/handlers/crew_workers.py`` feeds it the live slots' windows. The one
+reader of files is :func:`add_billed_credits`, which takes a lane's credits from the
+per-turn usage store, since the rows miss a turn that left no reply.
 """
 
 from __future__ import annotations
@@ -17,8 +19,10 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
+
+from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
 
 #: Bar kinds, in the legend's order.
 KIND_TURN = "turn"
@@ -85,6 +89,8 @@ _TOOL_NAME_RE = re.compile(r"^\S+\s+@[^/\s]+/(?P<name>[\w.\-]+)")
 _HANDOFF_TOOLS = frozenset({"session_send"})
 #: The dispatch that seeds a new session: its seed row says ``via session_create``.
 _CREATE_TOOLS = frozenset({"session_create"})
+#: The one-call dispatch: it opens the session and seeds it ``via session_send``.
+_DISPATCH_TOOLS = frozenset({"work_dispatch"})
 _QUESTION_TOOLS = frozenset({"ask_question"})
 
 
@@ -101,6 +107,16 @@ def parse_ts(value: Any) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _instant(iso: str) -> datetime:
+    """The instant an ``_iso`` start names, to order bars and links by.
+
+    Text order is not time order once a transcript holds two UTC offsets (the clocks
+    went back). Every start is ``_iso`` of an aware datetime, so it always parses; the
+    earliest instant stands in for one that did not, so a sort key never raises.
+    """
+    return parse_ts(iso) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _meta(row: dict[str, Any]) -> dict[str, Any]:
@@ -124,8 +140,7 @@ def tool_name(row: dict[str, Any]) -> str:
 
 def _tool_label(row: dict[str, Any]) -> str:
     text = _content(row)
-    body = text[1:] if text[:1] in ("🔧", "✅", "🚫") else text
-    return body.strip()[:_LABEL_RAW_MAX]
+    return strip_tool_row_lead(text).strip()[:_LABEL_RAW_MAX]
 
 
 def _tool_arg(row: dict[str, Any], name: str) -> str:
@@ -150,8 +165,12 @@ def send_target(row: dict[str, Any]) -> str:
     return _tool_arg(row, "target")
 
 
+# Rows lead with "Error: "; history written before that led with U+274C.
+_FAILURE_LEADS = ("Error: ", "\u274c")  # emoji-ok: old saved lead
+
+
 def _is_failure(row: dict[str, Any]) -> bool:
-    return row.get("role") == "error" or _content(row).startswith("❌")
+    return row.get("role") == "error" or _content(row).startswith(_FAILURE_LEADS)
 
 
 def _credits(row: dict[str, Any]) -> float:
@@ -211,7 +230,7 @@ def derive_lane(
     timed.sort(key=lambda pair: pair[0])
     open_end = now if (running or waiting_now) else None
 
-    # Row indexes by tool_call_id, built once, so finding a call's ✅ row is a
+    # Row indexes by tool_call_id, built once, so finding a call's Approved: row is a
     # lookup instead of a scan to the end of the window for every tool row.
     tcids: list[str] = []
     by_tcid: dict[str, list[int]] = {}
@@ -302,11 +321,12 @@ def derive_lane(
         tcid: str = raw_tcid if isinstance(raw_tcid, str) else ""
         text = _content(row)
         name = tool_name(row)
-        if text.startswith("🚫"):
+        row_kind = tool_row_kind(text)
+        if row_kind == "refused":
             marks.append({"kind": MARK_REFUSED, "ts": _iso(ts), "label": _tool_label(row)})
             continue
         if tcid and tcid in seen_tcids:
-            # The ✅ row of a call already drawn from its 🔧 row.
+            # The Approved: row of a call already drawn from its Tool: row.
             continue
         if tcid:
             seen_tcids.add(tcid)
@@ -318,16 +338,21 @@ def derive_lane(
             # The new session's key is not in the call's input; its title is, when
             # the caller named one, and the seed lands on the session it created.
             sends.append({"ts": _iso(ts), "to": _tool_arg(row, "title"), "via": "create"})
+        elif name in _DISPATCH_TOOLS:
+            # Opens the session (its title is ``session_title``, else ``title``) and
+            # seeds it, so the seed row reads ``via session_send``.
+            title = _tool_arg(row, "session_title") or _tool_arg(row, "title")
+            sends.append({"ts": _iso(ts), "to": title, "via": "dispatch"})
         approved: datetime | None = None
         end_index = index
-        if tcid and text.startswith("🔧"):
-            # The call's next row, if any: a ✅ there is the approval.
+        if tcid and row_kind == "call":
+            # The call's next row, if any: an Approved: row there is the approval.
             later = next((j for j in by_tcid.get(tcid, ()) if j > index), None)
-            if later is not None and _content(timed[later][1]).startswith("✅"):
+            if later is not None and tool_row_kind(_content(timed[later][1])) == "approved":
                 approved, end_index = timed[later][0], later
         start = ts
         if approved is not None and approved > ts:
-            # The ✅ row is written when the person approves: 🔧 -> ✅ is the wait.
+            # The Approved: row is written when the person approves: Tool: -> Approved: is the wait.
             bars.append(_bar(KIND_WAITING, ts, approved, END_RECORDED, _tool_label(row)))
             start = approved
         kind = KIND_WAITING if name in _QUESTION_TOOLS else KIND_TOOL
@@ -341,7 +366,7 @@ def derive_lane(
     if turn_open_at is not None and open_end is not None:
         bars.append(_bar(KIND_TURN, turn_open_at, open_end, END_NOW))
 
-    bars.sort(key=lambda bar: bar["start"])
+    bars.sort(key=lambda bar: _instant(bar["start"]))
     dropped = max(0, len(bars) - MAX_SEGMENTS_PER_LANE)
     if dropped:
         bars = bars[dropped:]
@@ -365,8 +390,9 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     recorded ``target`` is that worker, at or before that row. A ``via
     session_create`` seed (the first dispatch) leaves at the sender's last
     ``session_create`` call at or before it, one whose recorded ``title``, when it
-    names one, is the worker's. A seed whose sender is not a lane, or which has no
-    such call, is not drawn.
+    names one, is the worker's. A ``via session_send`` seed also leaves at the
+    sender's last ``work_dispatch`` call whose session title is the worker's. A
+    seed whose sender is not a lane, or which has no such call, is not drawn.
     """
     by_key = {lane["key"]: lane for lane in lanes}
     titles: dict[str, int] = {}
@@ -394,6 +420,22 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         wanted = str(send.get("to") or "").strip().casefold()
         return not wanted or wanted == str(lane.get("title") or "").strip().casefold()
 
+    def dispatched(send: dict[str, Any], lane: dict[str, Any]) -> bool:
+        """Whether a recorded ``work_dispatch`` call opened *lane*: its title names it,
+        and only this lane carries that title. The call's input holds no session key,
+        so two workers sharing a title cannot be told apart and neither is drawn."""
+        wanted = str(send.get("to") or "").strip().casefold()
+        title = str(lane.get("title") or "").strip().casefold()
+        return bool(wanted) and wanted == title and titles.get(title) == 1
+
+    def matches(send: dict[str, Any], lane: dict[str, Any], by_create: bool) -> bool:
+        via = send.get("via")
+        if by_create:
+            return via != "dispatch" and created(send, lane)
+        if via == "dispatch":
+            return dispatched(send, lane)
+        return via != "create" and names(send.get("to"), lane)
+
     out: list[dict[str, Any]] = []
     for lane in lanes:
         for seed in lane.get("seeds", []):
@@ -409,11 +451,7 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for ts in (
                     parse_ts(send.get("ts"))
                     for send in sender.get("sends", [])
-                    if (
-                        created(send, lane)
-                        if by_create
-                        else send.get("via") != "create" and names(send.get("to"), lane)
-                    )
+                    if matches(send, lane, by_create)
                 )
                 if ts and ts <= landed
             ]
@@ -427,7 +465,7 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "end": _iso(landed),
                 }
             )
-    out.sort(key=lambda link: link["start"])
+    out.sort(key=lambda link: _instant(link["start"]))
     return out
 
 
@@ -445,6 +483,31 @@ def redact_labels(lane: dict[str, Any], redact: Any) -> dict[str, Any]:
             limit = FAILED_LABEL_MAX if item.get("kind") == MARK_FAILED else LABEL_MAX
             item["label"] = str(redact(label))[:limit]
     return lane
+
+
+def add_billed_credits(lanes: list[dict[str, Any]], *, now: datetime) -> None:
+    """Raise each lane's ``credits`` to what the usage store billed its slot. IN PLACE.
+
+    A transcript's ``meta.turn_stats`` sits on the turn's reply row only, so a turn
+    that ends on tool calls with no reply (a conductor turn that stops after
+    ``autonudge_stop``) adds nothing from the rows. The per-turn usage rows
+    (``<data home>/usage/tokens``) record every billed turn when it ends, reply or
+    not; they are summed from the lane's first loaded row on, the same window the
+    rows cover, and the window ends at *now* so it spans exactly that interval.
+    The larger figure wins, so a lane whose store holds nothing keeps what its
+    rows recorded. Reads files: call it off the event loop.
+    """
+    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+
+    until = now.timestamp()
+    for lane in lanes:
+        since = parse_ts(lane.get("first_ts"))
+        if since is None:
+            continue
+        days = max((now - since).total_seconds(), 0.0) / 86400
+        usage = slot_turn_usage(str(lane["key"]), days, until=until)
+        billed = sum(float(row.get("credits") or 0.0) for row in usage)
+        lane["credits"] = round(max(float(lane.get("credits") or 0.0), billed), 4)
 
 
 def summarize(lanes: list[dict[str, Any]], *, now: datetime, live: bool) -> dict[str, Any]:

@@ -22,7 +22,7 @@ const engine = {
   download: null, sampleRef: { current: {} }, switchDevice: vi.fn(), deviceSwitchIsLive: false,
 }
 vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => engine, voiceInputSupported: true }))
-vi.mock('../hooks/usePushToTalk', () => ({ usePushToTalk: () => undefined }))
+vi.mock('../hooks/usePushToTalk', () => ({ usePushToTalk: () => ({ config: { enabled: false, mode: 'hybrid', binding: { code: 'AltRight' }, holdMs: 500 }, phase: 'idle', holding: false }) }))
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
     <div data-testid="virtuoso">{data?.map((d: unknown, i: number) => <div key={i}>{itemContent(i, d)}</div>)}</div>
@@ -109,6 +109,8 @@ describe('Crew Mode L1: a worker in a Split View pane under a closed conductor',
   it('says the reopen line once and leaves the placeholder empty', async () => {
     await renderPane()
     expect(screen.getByTestId('crew-worker-root-closed')).toHaveTextContent('Main chat is closed')
+    // On the composer's column, as on the chat page: its glass pane lines up with the composer.
+    expect(screen.getByTestId('crew-worker-root-closed').parentElement!.className).toMatch(/\bpx-4 mx-auto w-full\b/)
     expect(screen.getAllByText(/Main chat is closed/)).toHaveLength(1)
     const box = screen.getByRole('textbox')
     expect(box.getAttribute('placeholder') ?? '').toBe('')

@@ -291,7 +291,11 @@ export function BarGrid({ zone, shell, renderStatus }: {
   const { drawable, meta, act } = useBarItemActions(shell)
   // The area "+" lists apps not shown; it has no shell of its own.
   registerShellApps(shell.allAppGroup, shell.terminalEnabled)
-  const shown = (id: string) => id === LOGO_ITEM || WIDGETS.has(id) || drawable(id)
+  // Note 56 (checkpoint 68): main's "Show search in the top bar" off hides
+  // search from the top bar outside edit mode (Edit layout can still move it).
+  const editingNow = useLayoutEditing()
+  const searchOff = zone === 'top' && shell.topbarSearch === false && !editingNow
+  const shown = (id: string) => (id === SEARCH_ITEM ? !searchOff : id === LOGO_ITEM || WIDGETS.has(id) || drawable(id))
   const key = BAR_GROUPS.map(g => groups[g].join()).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const ids = useMemo(() => BAR_GROUPS.flatMap(g => groups[g]).filter(shown), [key, shell.terminalEnabled, shell.hasRenderableMobileConnect, shell.allAppGroup])

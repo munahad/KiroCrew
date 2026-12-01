@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from kiro_crew.dashboard.chat_utils_turn_text import open_construct_at_end
+from kiro_crew.slack.break_point import last_break
 
 #: Characters held back below ``max_message_chars`` when splitting. The shared
 #: splitter may exceed its limit by the fence scaffolding of a whole-line
@@ -39,8 +40,8 @@ PARTIAL_TURN_MARKER = (
 #: redaction placeholders ``_append_stream`` may lengthen a piece by.
 _STREAM_APPEND_MAX = 10_000
 
-#: Longest narration a step's details carry. Narration is a sentence or two
-#: before a tool call; the bound keeps a long one from flooding the plan.
+#: Longest piece of narration sent in one step update. A longer narration goes
+#: in several pieces, which Slack adds to the step's details in order.
 _NARRATION_MAX_CHARS = 1_500
 
 _THINKING_OPEN_RE = re.compile(r"<(?:antml:)?thinking>")
@@ -66,16 +67,29 @@ def _reply_construct_open(text: str) -> bool:
 def _append_pieces(text: str, limit: int = _STREAM_APPEND_MAX) -> list[str]:
     """Cut *text* into pieces of at most *limit* characters, in order.
 
-    Each cut lands after the last line break in reach, else after the last
-    space, so a piece never ends inside a word; only a run with neither is cut
-    where the limit falls. Joined, the pieces are *text* exactly.
+    Each cut lands after the break :func:`~kiro_crew.slack.break_point.last_break`
+    picks: the last line break at least a quarter into the piece, else the last
+    such space, so a piece never ends inside a word; a text with no break that
+    counts is cut where the limit falls. Joined, the pieces are *text* exactly.
     """
     pieces: list[str] = []
     while len(text) > limit:
-        window = text[:limit]
-        cut = window.rfind("\n") + 1 or window.rfind(" ") + 1 or limit
+        index = last_break(text, limit)
+        cut = index + 1 if index > 0 else limit
         pieces.append(text[:cut])
         text = text[cut:]
     if text:
         pieces.append(text)
     return pieces
+
+
+def _narration_pieces(text: str) -> list[str]:
+    """Cut a step's narration into the pieces its details are sent in.
+
+    At most ``_NARRATION_MAX_CHARS`` each, cut after a break (``_append_pieces``).
+    A later piece starts on its own line, so that line break stands in for the
+    break a piece ends at, and only that one character is dropped: indentation
+    and blank lines either side of a cut stay as they are.
+    """
+    pieces = _append_pieces(text, _NARRATION_MAX_CHARS)
+    return [p[:-1] if p[-1] in " \n" else p for p in pieces[:-1]] + pieces[-1:]

@@ -32,11 +32,13 @@ from onboarding_import_helpers import (  # noqa: F401 -- the autouse fixture reg
     _write_jsonl,
     _write_openclaw_session,
 )
+from redaction_structured_cases import github_classic
 from source_corpus import parsed_candidates, src_root
 
 from kiro_crew import onboarding_apply, onboarding_plan, onboarding_scan, onboarding_sources
 from kiro_crew.cron import CronService
 from kiro_crew.onboarding_sources import hermes as hermes_source
+from kiro_crew.user_json import MAX_DOCUMENT_NESTING
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Keep apply_import's MCP sidecar lock off the real ~/.kiro/settings (see the
@@ -340,8 +342,8 @@ class TestApplyMergeSafety:
         barrier = threading.Barrier(2)
 
         def write(source_id: str) -> None:
-            # flake-ok: pre-existing barrier wait with no timeout, moved verbatim
-            barrier.wait()
+            # The timeout is a lost-run bound: a broken barrier fails the test by name.
+            barrier.wait(timeout=30)
             statuses.append(
                 api._write_schedule(
                     api._Item(source_id, "schedules", source_id, payload),
@@ -356,8 +358,8 @@ class TestApplyMergeSafety:
         for thread in threads:
             thread.start()
         for thread in threads:
-            # flake-ok: pre-existing thread join with no timeout, moved verbatim
-            thread.join()
+            thread.join(timeout=30)
+            assert not thread.is_alive(), "a schedule import thread never finished"
 
         assert sorted(statuses) == ["existing", "imported"]
         assert len(service.list_jobs(include_disabled=True)) == 1
@@ -408,7 +410,8 @@ class TestConservativeParsingRegressions:
         anchor = tmp_path / "memory"
         anchor.mkdir()
         memory_file = anchor / "secret.md"
-        memory_file.write_text("access key AKIAIOSFODNN7EXAMPLE lives here", encoding="utf-8")
+        token = github_classic(seed=165)
+        memory_file.write_text(f"access token {token} lives here", encoding="utf-8")
 
         scan = onboarding_scan._Scan("predecessor", tmp_path, tmp_path)
         onboarding_plan._add_memory_files(scan, [(memory_file, anchor)])
@@ -443,17 +446,33 @@ class TestConservativeParsingRegressions:
         assert data.get("mcpServers", {}).get("docs", {}).get("command") == "docs-mcp"
 
     def test_yaml_malformed_config_degrades_to_diagnostic(self, tmp_path: Path) -> None:
-        # Malformed / pathologically nested YAML must degrade to a diagnostic, never
-        # raise out of the off-loop scan (deeply nested flow input raises
-        # RecursionError, which is neither YAMLError nor ValueError).
+        # Pathologically nested YAML must degrade to a diagnostic, never raise out
+        # of the off-loop scan. The top mapping plus MAX_DOCUMENT_NESTING lists is
+        # one collection past the loader's cap.
         anchor = tmp_path / "hermes"
         anchor.mkdir()
         config = anchor / "config.yaml"
-        config.write_text("a: " + "[" * 4000 + "]" * 4000, encoding="utf-8")
+        depth = MAX_DOCUMENT_NESTING
+        config.write_text("a: " + "[" * depth + "]" * depth, encoding="utf-8")
         scan = onboarding_scan._Scan("hermes", tmp_path, tmp_path)
         data = onboarding_scan._read_simple_yaml(config, anchor, scan)
         assert data == {}
         assert any(item["reason"] == "invalid_config" for item in scan.skipped)
+
+    def test_yaml_config_nested_to_the_cap_is_parsed(self, tmp_path: Path) -> None:
+        # The top mapping plus MAX_DOCUMENT_NESTING - 1 lists sits exactly at the cap.
+        anchor = tmp_path / "hermes"
+        anchor.mkdir()
+        config = anchor / "config.yaml"
+        depth = MAX_DOCUMENT_NESTING - 1
+        config.write_text("a: " + "[" * depth + "]" * depth, encoding="utf-8")
+        scan = onboarding_scan._Scan("hermes", tmp_path, tmp_path)
+        data = onboarding_scan._read_simple_yaml(config, anchor, scan)
+        expected: list[object] = []
+        for _ in range(depth - 1):
+            expected = [expected]
+        assert data == {"a": expected}
+        assert not any(item["reason"] == "invalid_config" for item in scan.skipped)
 
     def test_yaml_alias_bomb_is_rejected_fast(self, tmp_path: Path) -> None:
         # A "billion-laughs" YAML alias bomb must be rejected at parse time rather

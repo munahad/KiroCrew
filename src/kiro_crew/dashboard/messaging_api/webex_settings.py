@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
@@ -30,7 +29,6 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
-        read_config_text,
         run_to_completion,
         stored_folder_name,
     )
@@ -99,11 +97,22 @@ async def _validate_webex_token(token: str) -> str | None:
     """
     import aiohttp
 
+    from kiro_crew.http_proxy import proxy_for_url
+
+    # The client's own proxy rule, so the check reaches Webex the way the
+    # running channel does. Imported here: the client module is heavy and only
+    # this call needs it.
+    from kiro_crew.webex.client import _resolve_proxy
+
+    url = "https://webexapis.com/v1/people/me"
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), url)
     async with aiohttp.ClientSession() as session:
         async with session.get(
-            "https://webexapis.com/v1/people/me",
+            url,
             headers={"Authorization": f"Bearer {token}"},
             timeout=aiohttp.ClientTimeout(total=_WEBEX_VERIFY_TIMEOUT),
+            proxy=proxy,
         ) as resp:
             if 200 <= resp.status < 300:
                 return None
@@ -115,6 +124,12 @@ async def _validate_webex_token(token: str) -> str | None:
 
 async def api_webex_config_get(request: web.Request) -> web.Response:
     """GET /api/webex/config — read Webex config + masked secret status."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "webex.config.read")
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_WEBEX_BOT_TOKEN,
         KiroCrewConfig,
@@ -307,8 +322,18 @@ async def _webex_config_save(request: web.Request) -> web.Response:
     applied: list[str] = []
     async with _get_config_lock():
         path = config_path()
+
+        def _read_config() -> object:
+            # The existence check, the read and the parse share one worker-thread hop
+            # (as in feishu_settings.py): a stalled mount must not block the loop on
+            # any of them.
+            # The read half of this read-modify-write starts from what the load reads.
+            from kiro_crew.config.loader import read_config_for_update
+
+            return read_config_for_update(path)
+
         try:
-            data = json.loads(read_config_text(path)) if path.exists() else {}
+            data = await asyncio.to_thread(_read_config)
             if not isinstance(data, dict):
                 raise ValueError("config.json is not a JSON object")
         except Exception:

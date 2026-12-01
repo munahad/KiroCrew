@@ -8,7 +8,7 @@
  * The header shows the mate's identity; the X close button is rendered by
  * DialogContent itself.
  */
-import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, type LucideIcon } from 'lucide-react'
+import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -16,19 +16,21 @@ import {
 } from '../ui/dialog'
 import { Btn, SendBtn } from '../ui'
 import { i18nT } from '../../i18n/t'
+import { fmtList } from '../../i18n/format'
 import SimpleSelect from '../SimpleSelect'
 import { toolMeta } from './toolMeta'
 import CrewAvatar from '../CrewAvatar'
 import CrewAvatarBuilder from '../CrewAvatarBuilder'
 import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
-import { DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, memberMemoryState } from './crewFields'
+import { DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
-import { crewCapabilitiesApi, crewCapabilitiesKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft } from '../../api/crewCapabilities'
+import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft } from '../../api/crewCapabilities'
 import CrewApprovalsEditor from './CrewApprovalsEditor'
 import WorkerKitPane from './WorkerKitPane'
+import { workerKitErrorText } from './workerKitErrors'
 import { templateDisplayName, mateAbilitiesLabel } from './builtFromName'
 import { skillLabel } from './workerKitLabels'
 import { crewDisplayName } from '../AgentSelector'
@@ -40,13 +42,32 @@ import MemoryBackupsCard from '../../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
 import { api } from '../../api/client'
-import { apiErrorCode } from '../../api/apiError'
+import { pathBasename } from '../../utils/pathBasename'
+import { ApiError, apiErrorCode } from '../../api/apiError'
+import { isDeadlineError } from '../../api/queryClient'
+import { parseErrorField, reportForError } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
 import { uiLocation } from '../../uiLocations/uiLocation'
 
 export type NextSection = 'general' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
+
+/** The sentence under the Abilities pane's load error, never the code. A read
+ *  past either deadline (the gateway's `reason: timed_out`, or the dashboard's
+ *  own, the untranslated `deadline exceeded`) names the likely causes; any other
+ *  `capabilities_unavailable` points at the gateway log; any other refusal, such
+ *  as `invalid_spec` for a Bot file that no longer parses, reads as the sentence
+ *  Add abilities shows for the same code. */
+function capabilitiesLoadErrorText(error: unknown): string {
+  const timedOut = isDeadlineError(error)
+    || (error instanceof ApiError && parseErrorField(error.body, 'reason') === 'timed_out')
+  if (timedOut) return i18nT('crewEditorNext.load_error_timed_out')
+  if (apiErrorCode(error) === 'capabilities_unavailable') {
+    return i18nT('crewEditorNext.load_error_details')
+  }
+  return workerKitErrorText(error) ?? i18nT('crewEditorNext.load_error_details')
+}
 
 /** Split a skill id into owner/namespace + skill name, and de-slugify the name
  *  into a readable Title Case label (hyphens/underscores → spaces). An id with no
@@ -63,14 +84,50 @@ function parseSkillId(id: string): { owner: string | null; name: string; display
   return { owner, name, display: display || name }
 }
 
+/** A resource row's name: a skill URI by its skill, a `file://` one by its path. */
+function resourceLabel(id: string): string {
+  if (id.startsWith('skill://')) return skillLabel(id)
+  return id.startsWith('file://') ? id.slice('file://'.length) || id : id
+}
+
+/** kiro-cli's spellings of the terminal tool's `toolsSettings` key
+ *  (`tools_settings_aliases._TOOLS_SETTINGS_ALIAS_GROUPS`). */
+const TERMINAL_SETTINGS_IDS = new Set(['shell', 'execute_bash', 'executeBash', 'executeCmd', 'execute_cmd'])
+
+/** One `toolsSettings` key in words, or as the file names it when it is not a known one. */
+function toolsSettingWord(key: string): string {
+  if (key === 'deniedCommands') return i18nT('crewEditorNext.band_tools_settings_denied_commands')
+  if (key === 'allowedCommands') return i18nT('crewEditorNext.band_tools_settings_allowed_commands')
+  return key
+}
+
+/** The settings a Tool settings row sets, in words; '' when it sets none. */
+function toolsSettingsWords(row: CapabilityRow): string {
+  if (!row.value || typeof row.value !== 'object') return ''
+  return fmtList(Object.keys(row.value).map(toolsSettingWord))
+}
+
 /** The label a capability row shows in a band. */
 function bandRowLabel(row: CapabilityRow): string {
   if (row.section === 'skills') {
     return row.label || (row.id.includes('://') ? skillLabel(row.id) : parseSkillId(row.id).display)
   }
+  if (row.section === 'resources') return resourceLabel(row.id)
   if (row.section === 'tools') return row.label || toolMeta(row.id).label
   if (row.section === 'prompt') return i18nT('crewEditorNext.band_directions')
+  if (row.section === 'toolsSettings' && TERMINAL_SETTINGS_IDS.has(row.id)) {
+    return i18nT('crewEditorNext.band_tools_settings_terminal')
+  }
   return row.label || row.id
+}
+
+/** What a row's Remove confirm names: its label, and for a tool's settings
+ *  the settings that go with it too, so the title says what is removed. */
+function bandRowRemoveName(row: CapabilityRow): string {
+  const settings = row.section === 'toolsSettings' ? toolsSettingsWords(row) : ''
+  return settings
+    ? i18nT('crewEditorNext.band_tools_settings_name', { tool: bandRowLabel(row), settings })
+    : bandRowLabel(row)
 }
 
 /** A row's secondary line — a tool's description, an MCP server's host/command,
@@ -82,16 +139,21 @@ function bandRowSecondary(row: CapabilityRow): string {
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       const t = v as Record<string, unknown>
       if (typeof t.url === 'string') { try { return new URL(t.url).host } catch { return t.url } }
-      if (typeof t.command === 'string') return t.command.split('/').pop() || t.command
+      if (typeof t.command === 'string') return pathBasename(t.command) || t.command
     }
   }
+  // A tool's settings row: the settings it sets, in words.
+  if (row.section === 'toolsSettings') return toolsSettingsWords(row)
   return ''
 }
 
 /** The capability kinds a band shows, in order: heading, icon, and whether the
  *  group starts collapsed (Tools is the long one, so it does). Behaviour
  *  directions is the one prompt slot an add fills; it leads, as it shapes how
- *  the worker uses everything below it. */
+ *  the worker uses everything below it. Resources lists every other `resources`
+ *  entry the agent loads (a `file://` document or glob), so none is left off.
+ *  Tool settings lists each tool's settings the Bot's file adds beyond the base
+ *  (a terminal tool's blocked commands among them), so a person can remove them. */
 const BAND_KINDS: {
   section: CapabilityRow['section']
   heading: () => string
@@ -102,9 +164,11 @@ const BAND_KINDS: {
   { section: 'tools', heading: () => i18nT('crewEditorNext.tab_tools'), Icon: Wrench, collapsed: true },
   { section: 'mcpServers', heading: () => i18nT('crewEditorNext.stat_mcp_servers'), Icon: Plug, collapsed: false },
   { section: 'skills', heading: () => i18nT('crewEditorNext.tab_skills'), Icon: BookOpen, collapsed: false },
+  { section: 'resources', heading: () => i18nT('crewEditorNext.band_resources'), Icon: FileText, collapsed: false },
+  { section: 'toolsSettings', heading: () => i18nT('crewEditorNext.band_tools_settings'), Icon: SlidersHorizontal, collapsed: false },
 ]
 
-/** One collapsible kind group (Tools / MCP servers / Skills) inside a band. */
+/** One collapsible kind group (Tools / MCP servers / Skills / Resources) inside a band. */
 function BandKindGroup({
   testId, section, heading, Icon, startCollapsed, items, onRemove, removeBusy,
 }: {
@@ -184,8 +248,8 @@ function BandKindGroup({
 
 /**
  * One band of the read-only capabilities view: a heading and, under it, the
- * crewmate's tools / MCP servers / skills as collapsible kind groups. Each group
- * shows a count so the whole band scans at a glance; rows are compact (name +
+ * crewmate's tools / MCP servers / skills / resources as collapsible kind groups.
+ * Each group shows a count so the whole band scans at a glance; rows are compact (name +
  * inline description). `onRemove` adds a per-row Remove control (the "Added"
  * band). Approvals and the rest are configured elsewhere.
  */
@@ -194,7 +258,7 @@ function CapabilityBand({
 }: {
   testId: string
   heading: string
-  note: string
+  note?: string
   rows: CapabilityRow[]
   onRemove?: (row: CapabilityRow) => void
   removeBusy?: string | null
@@ -213,7 +277,7 @@ function CapabilityBand({
     <section className="flex flex-col gap-2 rounded-md border border-border bg-bg-elevated p-3" data-testid={`next-band-${testId}`}>
       <div className="flex items-baseline gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-strong">{heading}</span>
-        <span className="text-[11px] text-muted">{note}</span>
+        {note && <span className="text-[11px] text-muted">{note}</span>}
       </div>
       {kinds.length === 0 ? (
         <span className="text-[12px] text-muted" data-testid={`next-band-${testId}-empty`}>{emptyText ?? i18nT('crewEditorNext.band_none')}</span>
@@ -241,6 +305,7 @@ export default function CrewEditorNextDialog({
   ctl,
   initialSection,
   onSectionChange,
+  onOpenProfile,
 }: {
   ctl: CrewEditorController
   /** The section to show when the editor opens on a crewmate (a deep link's
@@ -249,6 +314,11 @@ export default function CrewEditorNextDialog({
   /** Told which section is showing while the editor is open, and `null` once it
    *  closes, so a host can report guide facts about it. */
   onSectionChange?: (section: NextSection | null) => void
+  /** Opens the edited bot's Profile card on its Profile tab, and closes this
+   *  editor. The card holds the settings this editor does not (its sessions
+   *  and their list switch, goals, permission, harness, workers), so General
+   *  points there. Run through the editor's leave guard. */
+  onOpenProfile?: (name: string) => void
 }) {
   // Which sidebar section is showing. Local; hook declared before any early
   // return so hook order stays stable.
@@ -313,12 +383,21 @@ export default function CrewEditorNextDialog({
     const revision = capsQuery.data?.revision
     if (!row.remove || !revision) return
     const ok = await confirm({
-      title: i18nT('crewEditorNext.band_remove_confirm_title', { name: bandRowLabel(row) }),
-      body: i18nT('crewEditorNext.band_remove_confirm_body'),
+      title: i18nT('crewEditorNext.band_remove_confirm_title', { name: bandRowRemoveName(row) }),
+      // Removing a tool's settings drops its limits (and any grant it holds).
+      body: row.section === 'toolsSettings'
+        ? i18nT('crewEditorNext.band_remove_settings_confirm_body')
+        : i18nT('crewEditorNext.band_remove_confirm_body'),
       confirmLabel: i18nT('crewEditorNext.band_remove'),
     })
     if (!ok) return
     const key = capabilityKey(row)
+    // The Bot's file feeds both the bands and Add abilities' own view, whose
+    // notice about blocked commands a Tool settings remove lifts.
+    const refresh = () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) }),
+      queryClient.invalidateQueries({ queryKey: crewWorkerKitKey(ctl.editing) }),
+    ])
     setRemoveBusy(key)
     setRemoveError(null)
     try {
@@ -333,14 +412,14 @@ export default function CrewEditorNextDialog({
       }
       const previewed = await crewCapabilitiesApi.preview(ctl.editing, draft)
       await crewCapabilitiesApi.save(ctl.editing, { ...draft, preview_token: previewed.preview_token })
-      await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+      await refresh()
     } catch (e) {
       if (apiErrorCode(e) === 'stale_revision') {
-        await queryClient.invalidateQueries({ queryKey: crewCapabilitiesKey(ctl.editing) })
+        await refresh()
         setRemoveError(i18nT('crewEditorNext.band_remove_stale'))
         return
       }
-      setRemoveError(e instanceof Error ? e.message : i18nT('crewEditorNext.load_error'))
+      setRemoveError(workerKitErrorText(e) ?? i18nT('crewEditorNext.load_error'))
     } finally {
       setRemoveBusy(null)
     }
@@ -374,7 +453,7 @@ export default function CrewEditorNextDialog({
   }
 
   const {
-    editing, editingAgent, displayName, setDisplayName,
+    editing, editingAgent, displayName, setDisplayName, sessionColor, setSessionColor, triggers, setTriggers,
     kiroAgent, kiroAgentOptions, templateFieldLabel, persistTemplateSwitch, templateSwitchError,
     templateProvenance, capabilityDirty, capabilityBusy, capabilityLoading, capabilityReadFailed,
     editAvatar, openAvatarBuilder, avatarBuilderOpen, applyAvatar, closeAvatarBuilder, onAvatarImageError,
@@ -384,12 +463,35 @@ export default function CrewEditorNextDialog({
     workspace, setWorkspace, workspaceOptions,
     wsModalOpen, openWsModal, closeWsModal, onWorkspaceCreated, setWsDirty, onPaneSaveChain,
     editModel, setEditModel, editEffort, setEditEffort,
-    modelOptions, modelsDegraded, resolvedError, effortCapable, effortModel,
+    modelOptions, modelsDegraded, retryModels, retryingModels, pinHarness,
+    resolvedError, effortCapable, effortLevels, effortModel,
     memberId, isDefaultCrew, guardedNavigate,
     setSchedDraft, setSchedSaving, requestCancelDraft,
     confirmDelete, setConfirmDelete, deleteCrew, confirmRef,
     discardAsk, setDiscardAsk, discardTakesSheet, askSchedOnly, schedSaving, discardForce, confirmDiscard,
   } = ctl
+
+  // Which single line the model readout shows. A scoped pin the harness serves
+  // under no id stays unsent; a foreign pin can instead resolve to a lower
+  // tier, which the readout must name along with why; only a model chosen
+  // here AND in use is already shown by the picker, so only it gets no line.
+  // A chosen model the harness cannot claim, with nothing below it, says the
+  // pick is not offered and that a model is picked automatically, so the line
+  // never reads as if the choice under it were honoured. Otherwise the line
+  // names the model in use without claiming where it came from (the template
+  // the mate runs as can pin one as well as the global default), or says it
+  // is picked automatically when no tier names one.
+  const modelLine: 'unserved' | 'instead' | 'auto_instead' | 'uses' | null = !resolved
+    ? null
+    : editModel === editingAgent?.model && resolved.pin_served_as === '' && (!resolved.model || resolved.model === editModel)
+      ? 'unserved'
+      : resolved.pinned && !!resolved.model && resolved.model !== editingAgent?.model
+        ? 'instead'
+        : resolved.pinned && !!resolved.model && resolved.model === editingAgent?.model
+          ? null
+          : resolved.pinned && !resolved.model && !!editingAgent?.model
+            ? 'auto_instead'
+            : 'uses'
 
   // A nested child panel (approvals, a memory doc, the memory records editor)
   // owns its OWN unsaved text; the host cannot discard it on the child's
@@ -482,7 +584,7 @@ export default function CrewEditorNextDialog({
       ? i18nT('pages.kiroCrewAgentsPage.private_memory_owned')
       : memoryState === 'legacy'
         ? (editing === 'default' ? i18nT('pages.kiroCrewAgentsPage.global_memory_v1') : i18nT('pages.kiroCrewAgentsPage.private_memory_legacy'))
-        : `${i18nT(memoryState === 'ownership_mismatch' ? 'pages.kiroCrewAgentsPage.memory_binding_mismatch' : 'pages.kiroCrewAgentsPage.memory_binding_unavailable')} ${i18nT('pages.kiroCrewAgentsPage.memory_binding_diagnostic', { command: 'kirocrew doctor' })}`
+        : i18nT(memoryState === 'ownership_mismatch' ? 'pages.kiroCrewAgentsPage.memory_binding_mismatch_diagnostic' : 'pages.kiroCrewAgentsPage.memory_binding_unavailable_diagnostic', { command: 'kirocrew doctor' })
 
   const memoryTabs: { key: MemoryTab; label: string }[] = [
     { key: 'profile', label: i18nT('crewEditorNext.tab_profile') },
@@ -569,11 +671,31 @@ export default function CrewEditorNextDialog({
                     </div>
                   </div>
 
+                  {/* The bot's other settings page: a person looking here for
+                      its sessions or permission finds the way to them. */}
+                  {onOpenProfile && (
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-bg-accent px-3 py-2.5" data-testid="next-open-profile-row">
+                      <span className="min-w-0 flex-1 break-words text-[12px] text-muted">
+                        {i18nT('crewEditorNext.more_on_profile', { name: displayName.trim() || editing })}
+                      </span>
+                      <Btn
+                        className="shrink-0"
+                        onClick={() => ctl.leaveGate(() => onOpenProfile(editing))}
+                        disabled={navBlocked}
+                        data-testid="next-open-profile"
+                      >
+                        {i18nT('crewEditorNext.open_profile')}
+                      </Btn>
+                    </div>
+                  )}
+
                   {/* Single clean column — each field is itself: label on top,
                       control, hint below. No side-by-side columns, no row
                       wrappers wrapping components that already carry their own
                       label/hint. This is the layout these fields are built for. */}
                   <DisplayNameField value={displayName} onChange={setDisplayName} fallback={editing} />
+                  <TriggersField value={triggers} onChange={setTriggers} subject="member" />
+                  <SessionColorField value={sessionColor} onChange={setSessionColor} subject="member" />
 
                   {ownsFile ? (
                     <Field label={i18nT('crewEditorNext.section_capabilities')} hint={i18nT('crewEditorNext.built_from_mate_hint')}>
@@ -630,25 +752,41 @@ export default function CrewEditorNextDialog({
                     <p className="text-[12px] text-muted">
                       {i18nT('components.crew.crewEditorNextDialog.model_frame')}
                     </p>
-                    <ModelField options={modelOptions} value={editModel} onChange={setEditModel} />
+                    <ModelField
+                      options={modelOptions}
+                      value={editModel}
+                      onChange={setEditModel}
+                      servedAs={editModel === editingAgent?.model ? resolved?.pin_served_as : undefined}
+                      harness={pinHarness}
+                    />
                     {/* Model list resolved DEGRADED (transport failure → auto-only/cached list).
                         No hand-off: this is an advisory read-degradation, not a
                         failure, and the hand-off would discard the open editor's
                         unsaved crew/approvals/memory drafts. */}
                     {modelsDegraded && (
-                      <ErrorNotice
-                        className="mt-1"
-                        message={i18nT('pages.chatSidebar.model_list_failed')}
-                        askAgent={false}
-                        testId="next-model-degraded"
-                      />
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <ErrorNotice
+                          className="min-w-[12rem] flex-1"
+                          // Another harness's list keeps no last-good copy, so a failure leaves only Inherited.
+                          message={resolved?.models_backend === undefined
+                            ? i18nT('pages.chatSidebar.model_list_failed')
+                            : i18nT('pages.kiroCrewAgentsPage.harness_models_failed', { harness: pinHarness })}
+                          askAgent={false}
+                          testId="next-model-degraded"
+                        />
+                        <Btn type="button" className="shrink-0" onClick={retryModels} disabled={retryingModels}>
+                          {i18nT('pages.chatSidebar.retry')}
+                        </Btn>
+                      </div>
                     )}
                     {(effortCapable || !!editEffort) && (
-                      <EffortField value={editEffort} onChange={setEditEffort} />
+                      <EffortField value={editEffort} onChange={setEditEffort} levels={effortLevels} />
                     )}
                     {!effortCapable && !!editEffort && (
                       <div className="rounded-md border border-warn-subtle bg-warn-subtle px-3 py-2.5 text-[11.5px] leading-relaxed text-muted">
-                        {effortModel
+                        {resolved?.effort_supported === false
+                          ? i18nT('pages.kiroCrewAgentsPage.effort_ignored_by_this_backend', { harness: pinHarness })
+                          : effortModel
                           ? i18nT('pages.kiroCrewAgentsPage.effort_ignored_on_this_model', { model: effortModel })
                           : i18nT('pages.kiroCrewAgentsPage.effort_pin_needs_a_model')}
                       </div>
@@ -661,19 +799,34 @@ export default function CrewEditorNextDialog({
                       askAgent={false}
                       testId="next-model-resolved-error"
                     />
-                    {resolved && (
+                    {resolved && (modelLine !== null || effortCapable || !editEffort) && (
                       <div className="flex flex-col gap-1 rounded-md border border-border bg-bg-accent px-3 py-2.5 text-[11.5px] leading-relaxed text-muted">
-                        <div>
-                          <span className="text-text">
-                            {i18nT('pages.kiroCrewAgentsPage.resolves_to', { model: resolved.model || i18nT('pages.kiroCrewAgentsPage.inherited') })}
-                          </span>
-                          {' — '}
-                          {resolved.pinned
-                            ? i18nT('pages.kiroCrewAgentsPage.pinned_on_this_crew')
-                            : resolved.model
-                              ? i18nT('pages.kiroCrewAgentsPage.inherited_from_the_agent_template')
-                              : i18nT('pages.kiroCrewAgentsPage.no_pin_anywhere_the_backend_chooses')}
-                        </div>
+                        {modelLine === 'unserved' && (
+                          <div className="text-text" data-testid="next-model-pin-unserved">
+                            {i18nT('pages.kiroCrewAgentsPage.pin_unserved_resolves_to', { model: editModel, harness: pinHarness })}
+                          </div>
+                        )}
+                        {modelLine === 'instead' && (
+                          <div className="text-text" data-testid="next-model-runs-instead">
+                            {i18nT('pages.kiroCrewAgentsPage.model_runs_instead', {
+                              harness: pinHarness, picked: editingAgent?.model, model: resolved.model,
+                            })}
+                          </div>
+                        )}
+                        {modelLine === 'auto_instead' && (
+                          <div className="text-text" data-testid="next-model-auto-instead">
+                            {i18nT('pages.kiroCrewAgentsPage.model_picked_automatically_instead', {
+                              harness: pinHarness, picked: editingAgent?.model,
+                            })}
+                          </div>
+                        )}
+                        {modelLine === 'uses' && (
+                          <div className="text-text" data-testid="next-model-uses-line">
+                            {resolved.model
+                              ? i18nT('pages.kiroCrewAgentsPage.model_uses', { model: resolved.model })
+                              : i18nT('pages.kiroCrewAgentsPage.model_picked_automatically')}
+                          </div>
+                        )}
                         {(effortCapable || !editEffort) && (
                           <div>
                             {effortCapable ? (
@@ -715,13 +868,28 @@ export default function CrewEditorNextDialog({
                       </div>
                     )}
                     {capsQuery.error && (
-                      // No hand-off: the editor is a modal holding the user's
-                      // unsaved edits in its other sections; the hand-off would
-                      // navigate away and discard them.
+                      // The hand-off goes through the editor's leave guard
+                      // (`leaveGate`): the modal holds the user's unsaved edits
+                      // in its other sections, and the guard asks before the
+                      // navigation to the chat would discard them.
                       <ErrorNotice
-                        message={capsQuery.error instanceof Error ? capsQuery.error.message : i18nT('crewEditorNext.load_error')}
-                        variant="inline"
-                        askAgent={false}
+                        title={i18nT('crewEditorNext.load_error')}
+                        message={capabilitiesLoadErrorText(capsQuery.error)}
+                        report={reportForError(capsQuery.error)}
+                        askAgent
+                        gate={ctl.leaveGate}
+                        actions={(
+                          // A refetch of a query with no data goes back to
+                          // pending, so the pane shows its loading line, not
+                          // this notice, until the read settles again.
+                          <button
+                            type="button"
+                            onClick={() => { void capsQuery.refetch() }}
+                            data-testid="next-builtfrom-retry"
+                          >
+                            {i18nT('crewEditorNext.load_retry')}
+                          </button>
+                        )}
                         testId="next-builtfrom-error"
                       />
                     )}
@@ -750,11 +918,22 @@ export default function CrewEditorNextDialog({
                         <CapabilityBand
                           testId="added"
                           heading={i18nT('crewEditorNext.band_added', { name: displayName.trim() || editing })}
-                          note={i18nT('crewEditorNext.band_added_note')}
+                          // Only a mate that owns its file gets Add abilities (below);
+                          // any other binding's abilities are fixed here, so the band
+                          // must not point at a button that is not shown.
+                          note={ownsFile ? i18nT('crewEditorNext.band_added_note') : undefined}
                           rows={builtFromRows.filter(r => r.present && r.state === 'local')}
                           onRemove={ownsFile ? removeCapability : undefined}
                           removeBusy={removeBusy}
-                          emptyText={i18nT('crewEditorNext.band_added_empty')}
+                          emptyText={
+                            ownsFile
+                              ? i18nT('crewEditorNext.band_added_empty')
+                              // "built-in" only for a direct binding to a built-in template;
+                              // a forked copy (inherited / legacy_snapshot) gets the neutral line.
+                              : caps.mode === 'shared' && caps.template.source === 'builtin'
+                                ? i18nT('crewEditorNext.band_added_empty_builtin', { name: displayName.trim() || editing })
+                                : i18nT('crewEditorNext.band_added_empty_fixed', { name: displayName.trim() || editing })
+                          }
                         />
 
                         {/* No hand-off on the two notices below: the editor modal
@@ -817,6 +996,7 @@ export default function CrewEditorNextDialog({
                       <CrewWakeSection
                         crew={editing}
                         memberId={memberId}
+                        memberStore={memoryStore}
                         agentTemplate={kiroAgent}
                         isDefaultCrew={isDefaultCrew}
                         hideKindBadge
@@ -839,7 +1019,7 @@ export default function CrewEditorNextDialog({
                       <p className="text-[12px] text-muted">
                         {i18nT('crewEditorNext.webhooks_frame')}
                       </p>
-                      <CrewWebhookSection crew={editing} onNavigateAway={guardedNavigate} />
+                      <CrewWebhookSection crew={editingAgent} onNavigateAway={guardedNavigate} />
                     </fieldset>
                   </div>
                 </div>
@@ -966,18 +1146,19 @@ export default function CrewEditorNextDialog({
                         </span>
                       )}
                     </div>
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <div ref={confirmRef} className="flex items-center gap-2">
                       {confirmDelete ? (
                         <>
-                          <Btn onClick={() => setConfirmDelete(false)} data-testid="next-cancel-delete-crew">
+                          <Btn className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(false)} data-testid="next-cancel-delete-crew">
                             {i18nT('pages.kiroCrewAgentsPage.cancel')}
                           </Btn>
-                          <Btn danger onClick={deleteCrew} disabled={sheetBusy} data-testid="next-confirm-delete-crew">
+                          <Btn danger className="border-border-strong bg-bg-elevated" onClick={deleteCrew} disabled={sheetBusy} data-testid="next-confirm-delete-crew">
                             {i18nT('pages.kiroCrewAgentsPage.yes_delete_it')}
                           </Btn>
                         </>
                       ) : (
-                        <Btn danger onClick={() => setConfirmDelete(true)} disabled={sheetBusy} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
+                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
                           {i18nT('pages.kiroCrewAgentsPage.delete_crew')}
                         </Btn>
                       )}
@@ -1073,7 +1254,7 @@ export default function CrewEditorNextDialog({
             </DialogTitle>
           </DialogHeader>
           <DialogBody>
-            <p className="m-0 text-sm text-text">
+            <p className="m-0 text-sm text-text break-words">
               {schedDraft
                 ? i18nT('pages.kiroCrewAgentsPage.discard_new_schedule_body')
                 : i18nT('pages.kiroCrewAgentsPage.discard_unsaved_body', { name: editing })}

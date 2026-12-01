@@ -1,13 +1,15 @@
 import { useCallback, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 
 /**
  * The composer dock that floats over the bottom of a transcript scroller (the
  * iOS toolbar layout): the scroller runs the full height of its pane, the
  * conversation scrolls UNDER the glass, and the scroller pays for the covered
  * strip with `paddingBottom: dockH + DOCK_CLEARANCE_PX`, measured from the dock
- * by the hook below. Shared by the main chat (`ChatPage.tsx`) and the pane
- * (`components/ChatPane.tsx`: split panes and a crewmate's chat), so both hosts
- * place the last line against the glass by the same measurement
+ * by the hook below. Shared by the main chat (`ChatPage.tsx`), the pane
+ * (`components/ChatPane.tsx`: split panes and a crewmate's chat) and the crew
+ * window (`pages/chat/crew-window/CrewChatWindow.tsx`), so every host places
+ * the last line against the glass by the same measurement
  * (`docs/decisions/2026-10-02-chat-transcript-scrolls-under-the-composer-glass.md`).
  */
 
@@ -61,9 +63,18 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
       const sc = scrollerRef.current
       setDockGutter(sc ? Math.max(0, sc.offsetWidth - sc.clientWidth) : 0)
     }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
+    if (typeof ResizeObserver === 'undefined') { measure(); return }
+    // The first measurement comes from the observer's first delivery, which
+    // runs after the frame's layout and before its paint. Reading
+    // `offsetHeight` here instead would force a layout of the whole page
+    // inside the commit that mounts the dock (opening a session). `flushSync`
+    // commits that first measurement before the paint, so the first painted
+    // frame still carries the right padding.
+    let first = true
+    const ro = new ResizeObserver(() => {
+      if (first) { first = false; flushSync(measure); return }
+      measure()
+    })
     ro.observe(el)
     // The gutter is the scroller's own reserved column, so watch the scroller
     // too: an engine with overlay scrollbars changes that width without the

@@ -11,8 +11,10 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
+import re
 import stat
 from email.utils import formatdate
 from pathlib import Path
@@ -21,6 +23,7 @@ from aiohttp import web
 
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.manager import apps_dir
+from kiro_crew.apps.startup_modules import approved_module
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.conditional_get import is_not_modified
 from kiro_crew.pinned_fs import (
@@ -76,15 +79,15 @@ _CONTENT_TYPES = {
 }
 
 
-#: Ceiling on one UI-bundle file this route will serve. With streaming (see
-#: :func:`handle_app_ui_file`) the ceiling does not bound gateway memory —
-#: per-request memory is one :data:`_UI_STREAM_CHUNK` regardless of file size —
-#: it bounds the WORK one unauthenticated request can command (bytes read and
-#: sent per request; the route bypasses token auth). Measured reality: the
-#: largest UI asset a bundled app in this tree ships is ~9 KB
-#: (``website/public/apps/agent-worlds/ui/index.mjs`` — the scaffold's vite
+#: Ceiling on one UI-bundle file's read, hash and response bytes. Unapproved apps
+#: stream one :data:`_UI_STREAM_CHUNK` at a time; approved apps buffer the file
+#: so the checked bytes are the bytes sent. The verified buffer and its response
+#: reader each hold at most this cap per permit; record validation is separate.
+#: Measured reality: the
+#: largest UI asset a bundled app in this tree ships is ~4 KB
+#: (``website/public/apps/demo-app/ui/index.mjs``; the scaffold's vite
 #: config externalizes react/react-dom/the SDK, so bundles stay small). 8 MiB
-#: is ~900x that, matches the posture already accepted for ``_ART_MAX_BYTES``
+#: is ~2000x that, matches the posture already accepted for ``_ART_MAX_BYTES``
 #: in routes_art.py, and still clears any plausible self-bundled entry chunk. The one
 #: class it can refuse is the sourcemap of an app that bundles a very heavy
 #: dependency — a ``.map`` 404 degrades only devtools debugging of that app,
@@ -92,8 +95,8 @@ _CONTENT_TYPES = {
 _UI_MAX_BYTES = 8 * 1024 * 1024
 
 #: Read granularity when streaming a UI file from its validated descriptor.
-#: This — not the file size — is what one in-flight request pins in memory, so
-#: N slow clients cost N chunks, not N files. 256 KiB keeps the thread-hop
+#: Unapproved apps hold one chunk per request; approved apps also hold their
+#: checked file buffer and response reader. 256 KiB keeps the thread-hop
 #: count low (an 8 MiB worst case is 32 hops) while staying far below any
 #: amplification concern.
 _UI_STREAM_CHUNK = 256 * 1024
@@ -105,8 +108,8 @@ _UI_STREAM_CHUNK = 256 * 1024
 #: gateway to `EMFILE`. Under this scope at most 8 descriptors exist at once
 #: and everyone else waits fd-less. It also bounds the per-chunk `to_thread`
 #: hops on the SHARED default executor (same reason `_BLOB_FETCH_SEMAPHORE`
-#: bounds git fetches). Refusals and body-less 304s hold a slot only for
-#: microseconds; 8 comfortably covers a dashboard loading assets in parallel.
+#: bounds git fetches). Approved requests validate their record and hash the
+#: requested file before a 304, so a body-less response still pays that work.
 _UI_STREAM_SEMAPHORE = asyncio.Semaphore(8)
 
 #: Wall-clock ceiling on the body-writing phase of one UI-file response, and so
@@ -126,6 +129,44 @@ _UI_STREAM_SEMAPHORE = asyncio.Semaphore(8)
 #: The knob has no off switch on purpose — an unbounded permit IS the wedge
 #: described above.
 _UI_STREAM_TIMEOUT_DEFAULT = 30  # seconds
+
+#: Text types sent gzip-encoded when the client accepts it. A self-bundled app
+#: entry can be megabytes of JavaScript that compresses about 4x, and on a slow
+#: remote link (a tunnel) the raw bytes alone can outlast a link-preview frame's
+#: ready deadline. Images and fonts are already compressed and go as they are.
+_GZIP_EXTENSIONS = frozenset({".mjs", ".js", ".css", ".json", ".svg", ".map"})
+
+#: Below this a gzip header and the per-chunk thread hops cost more than they save.
+_GZIP_MIN_BYTES = 1024
+
+#: zlib level for the streamed body: 6 is zlib's own default, a few percent short
+#: of 9 on bundled JavaScript at about half the CPU.
+_GZIP_LEVEL = 6
+
+
+def _accepts_gzip(request: web.Request) -> bool:
+    """Whether ``Accept-Encoding`` admits gzip with a non-zero weight.
+
+    An explicit ``gzip`` entry decides, ``q=0`` included; ``*`` is consulted only
+    when gzip is not named (RFC 9110 section 12.5.3), so ``gzip;q=0, *`` is a no.
+    An unreadable weight counts as zero.
+    """
+    weights: dict[str, float] = {}
+    for item in request.headers.get("Accept-Encoding", "").split(","):
+        token, _, params = item.strip().partition(";")
+        token = token.strip().lower()
+        if token not in ("gzip", "*"):
+            continue
+        weight = 1.0
+        param = params.strip().lower()
+        if param.startswith("q="):
+            try:
+                weight = float(param[2:])
+            except ValueError:
+                weight = 0.0
+        weights[token] = weight
+    chosen = weights.get("gzip", weights.get("*", 0.0))
+    return chosen > 0
 
 
 def _ui_stream_timeout_secs() -> int:
@@ -188,7 +229,22 @@ def _open_ui_file(name: str, file_path: str) -> tuple[int, os.stat_result] | str
     stat — because every part is a blocking syscall and the gateway runs on one
     event loop (``no-blocking-call-on-event-loop``).
     """
-    ui_root = apps_dir() / name / "ui"
+    # Imported here so the routes facade, which serves this module's names, gains none.
+    from kiro_crew.apps import protected_app_ui
+
+    # Resolved inside a guard of its own: a name the OS cannot resolve (an embedded
+    # NUL) or a link loop is answered 400, as main answers it, never a 500.
+    try:
+        roots = protected_app_ui.ui_roots(
+            apps_dir(),
+            name,
+            script=Path(file_path).suffix.lower() in protected_app_ui.SCRIPT_EXTENSIONS,
+        )
+        if roots is None:
+            return "not_found"
+        ui_root, anchor, pinned_root = roots
+    except (OSError, RuntimeError, ValueError):
+        return "invalid"
     target = ui_root / file_path
     try:
         # Resolved ONCE, here, because `pin_parent` requires the CALLER to do
@@ -197,7 +253,7 @@ def _open_ui_file(name: str, file_path: str) -> tuple[int, os.stat_result] | str
         # setup links ui/ at the developer's source tree, so the ROOT being a
         # link is legitimate — containment is proven against wherever it really
         # lands, not against the link's own name.
-        resolved_root = Path(os.path.realpath(ui_root))
+        resolved_root = pinned_root or Path(os.path.realpath(ui_root))
         # But a root that lands OUTSIDE the app's own install directory is only
         # legitimate under the OPERATOR's dev-mode grant. Without this check an
         # app could ship `ui` as a symlink to a credential directory
@@ -224,7 +280,7 @@ def _open_ui_file(name: str, file_path: str) -> tuple[int, os.stat_result] | str
         # itself is not app-writable, so this anchor cannot be swapped; an
         # install entry that IS a link makes its resolved ui root land
         # outside this anchor and take the grant path like any other escape.
-        resolved_install = Path(os.path.realpath(apps_dir())) / name
+        resolved_install = anchor
         try:
             resolved_root.relative_to(resolved_install)
         except ValueError:
@@ -335,19 +391,39 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
     Serves bytes STREAMED from a pinned descriptor (see :func:`_open_ui_file`)
     rather than handing a validated path to ``FileResponse``, which re-opens it
     and re-introduces the check-then-reopen window the art route also closes.
-    Streaming rather than buffering is itself load-bearing: this route
-    is UNAUTHENTICATED (the ``/apps/{name}/ui/`` token-auth bypass), so a
-    buffered body would let N outstanding requests each pin a whole file in
-    gateway memory — with streaming, per-request memory is one chunk
-    (:data:`_UI_STREAM_CHUNK`) regardless of file size or client speed.
-    Behaviour contract preserved: 400 on ``..``/absolute/escaping paths, 403 on
-    a disallowed extension, 404 on a missing file, Content-Type from
-    ``_CONTENT_TYPES``, and conditional requests (If-None-Match /
-    If-Modified-Since) still answer a body-less 304.
+    Unapproved apps stream one chunk (:data:`_UI_STREAM_CHUNK`) at a time.
+    Approved apps also hold the checked buffer and its response reader, each bounded
+    by :data:`_UI_MAX_BYTES` and the eight permits, since this route bypasses token auth.
+    Unsafe app names answer 404; traversal syntax and disallowed types answer 400/403.
+    Unapproved apps retain 400 on containment failures and 404 on missing files;
+    approved files that cannot be opened safely answer 409. Content-Type comes from
+    ``_CONTENT_TYPES``, and conditional requests answer a body-less 304 only after
+    the approval check. Approved files require their ETag, never a wildcard;
+    unchecked files also support If-Modified-Since.
+
+    The reserved ``startup:<digest>/`` prefix requires a matching current approval;
+    a missing or replaced approval refuses even files whose bytes are unchanged.
+    Every UI file of an app with a startup approval is read once from the descriptor
+    and compared to the approved file hash (:func:`approved_module`). Only a match
+    sends those same bytes. An unknown file, mismatch or fault answers 409 with a
+    reason and the commands to approve or revoke, never file bytes.
     """
+    from kiro_crew.apps.execution import APP_NAME_RE
+
     name = request.match_info["name"]
+    if not APP_NAME_RE.fullmatch(name):
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     file_path = request.match_info.get("path", "")
-    if ".." in file_path or file_path.startswith("/"):
+    startup_digest = None
+    if file_path.startswith("startup:"):
+        match = re.fullmatch(r"startup:([0-9a-f]{64})/(.+)", file_path)
+        if match is not None:
+            startup_digest, file_path = match.groups()
+    # A UI asset name is a forward-slash relative path. A backslash or a colon is
+    # refused here, before any filesystem call: on Windows ``ui_root / "\\\\host\\s\\x.js"``
+    # drops the root for a UNC path (and ``"C:/x.js"`` for a drive), and resolving that
+    # opens an SMB session to the named host before containment can run.
+    if ".." in file_path or file_path.startswith("/") or "\\" in file_path or ":" in file_path:
         return web.json_response({"error": "invalid path"}, status=400)
     ext = Path(file_path).suffix.lower()
     if ext not in _ALLOWED_EXTENSIONS:
@@ -357,16 +433,40 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
     # 8 while every QUEUED request already held an open fd waiting for a slot —
     # an unauthenticated client could then drive the gateway to `EMFILE` with
     # slow-paced GETs. Under this scope, at most 8 requests hold a descriptor
-    # at any instant and everyone else waits fd-less. The refusal paths inside
-    # (400/403/404, body-less 304) hold their slot only microseconds.
+    # at any instant and everyone else waits fd-less. Verification stays inside
+    # this scope, including refusals and conditional requests.
     async with _UI_STREAM_SEMAPHORE:
         result = await asyncio.to_thread(_open_ui_file, name, file_path)
-        if result == "invalid":
-            return web.json_response({"error": "invalid path"}, status=400)
-        if isinstance(result, str):
-            return web.json_response({"error": "not found"}, status=404)
-        fd, st = result
+        fd = result[0] if isinstance(result, tuple) else None
         try:
+            try:
+                verified = await asyncio.to_thread(
+                    approved_module,
+                    name,
+                    file_path,
+                    fd,
+                    **({"digest": startup_digest} if startup_digest is not None else {}),
+                )
+            except Exception as exc:  # noqa: BLE001 -- any fault fails closed
+                logger.warning("app %r: not serving ui/%r: %r", name, file_path, exc)
+                return web.json_response(
+                    {
+                        "code": "app_startup_approval_required",
+                        "error": "ui changed since the startup approval",
+                        "reason": "The ui/ file changed since approval or its approval cannot be verified.",
+                        "remedy": (
+                            f"Run kirocrew app startup {name} to approve the current code, "
+                            f"or kirocrew app startup {name} --revoke."
+                        ),
+                    },
+                    status=409,
+                )
+            if result == "invalid":
+                return web.json_response({"error": "invalid path"}, status=400)
+            if isinstance(result, str):
+                return web.json_response({"error": "not found"}, status=404)
+            fd, st = result
+            size = st.st_size if verified is None else len(verified[0])
             content_type = _CONTENT_TYPES.get(ext, "application/octet-stream")
             # Dev-mode apps: never cache — the file-watch live-reload reloads on
             # every change and must always see the latest bytes. `is_dev_mode_cached`
@@ -381,6 +481,19 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
             # whole window after an update.
             cache = "no-store" if is_dev_mode_cached(name) else "no-cache"
             etag_value = f"{st.st_ino:x}-{st.st_size:x}-{st.st_mtime_ns:x}"
+            if verified is not None:
+                # An agent can restore inode, size and mtime after a swap, so a 304 for
+                # checked bytes must also name the digest they were checked against:
+                # the browser then keeps only a copy that digest covers.
+                etag_value += f"-{verified[1]}"
+            # A text file the client can take gzip-encoded is sent that way. The
+            # encoded bytes are a different representation, so they carry their
+            # own ETag (a 304 for one never validates the other) and the
+            # response varies on Accept-Encoding for every compressible type.
+            compressible = ext in _GZIP_EXTENSIONS
+            use_gzip = compressible and size >= _GZIP_MIN_BYTES and _accepts_gzip(request)
+            if use_gzip:
+                etag_value += "-gz"
             # `nosniff` because the Content-Type is derived from the EXTENSION, not
             # the bytes; the CSP neuters a scripted `.svg` opened as a TOP-LEVEL
             # document on the dashboard's own origin (a response CSP does not apply
@@ -389,10 +502,21 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
             headers = {
                 "Cache-Control": cache,
                 "ETag": f'"{etag_value}"',
-                "Last-Modified": formatdate(st.st_mtime, usegmt=True),
+                **(
+                    {"Last-Modified": formatdate(st.st_mtime, usegmt=True)}
+                    if verified is None
+                    else {}
+                ),
                 "Content-Security-Policy": "default-src 'none'; sandbox",
                 "X-Content-Type-Options": "nosniff",
+                # Read by app frames (apps/app_frame.py): an
+                # opaque-origin sandbox loads the app's module in CORS mode. Only
+                # the "null" origin is answered, never with credentials, and these
+                # bytes are already served to anyone without a token.
+                "Vary": "Origin, Accept-Encoding" if compressible else "Origin",
             }
+            if request.headers.get("Origin") == "null":
+                headers["Access-Control-Allow-Origin"] = "null"
             # The shared compare reads aiohttp's parsed accessors, not raw header
             # strings: If-None-Match may carry a list, a weak `W/"..."` form, or
             # `*` (RFC 9110 §13.1.2 weak comparison), and If-Modified-Since is
@@ -402,7 +526,12 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
             # `.timestamp()` then reads as server-LOCAL time — a stale 304 for
             # up to a whole UTC offset after an app update). Mirrors what
             # `FileResponse` did.
-            if is_not_modified(request, headers["ETag"], last_modified=st.st_mtime):
+            if is_not_modified(
+                request,
+                headers["ETag"],
+                last_modified=st.st_mtime if verified is None else None,
+                wildcard=verified is None,
+            ):
                 return web.Response(status=304, headers=headers)
             # Resolved HERE rather than at import: the operator's deadline is read
             # per request so an edit applies without a gateway restart. Off the
@@ -412,14 +541,30 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
             # the hop. The hop is inside the `_UI_STREAM_SEMAPHORE` scope, so it
             # is bounded on the shared default executor like the read hops below.
             stream_timeout = await asyncio.to_thread(_ui_stream_timeout_secs)
-            resp = web.StreamResponse(status=200, headers={**headers, "Content-Type": content_type})
-            # Length pinned to the fstat that was validated: a file the app GROWS
-            # after the open must not stream past the length the client was told,
-            # so the loop below caps at `remaining` as well as EOF.
-            resp.content_length = st.st_size
+            body_headers = {**headers, "Content-Type": content_type}
+            if use_gzip:
+                body_headers["Content-Encoding"] = "gzip"
+            resp = web.StreamResponse(status=200, headers=body_headers)
+            # Length pinned to the fstat that was validated, or to the checked bytes:
+            # a file the app GROWS after the open must not stream past the length
+            # the client was told, so the loop below caps at `remaining` as well as
+            # EOF. A gzip body's length is not known up front, so it goes chunked;
+            # the same `remaining` cap bounds the bytes READ, which bounds what is
+            # sent.
+            # The compressor is per request, so its state (a few hundred KB at
+            # most) is held beside the streamed chunk, checked buffer and response reader.
+            import io  # local, like zlib: only this path needs them
+            import zlib
+
+            compressor = zlib.compressobj(_GZIP_LEVEL, zlib.DEFLATED, 31) if use_gzip else None
+            if compressor is None:
+                resp.content_length = size
+            read_chunk = (
+                functools.partial(os.read, fd) if verified is None else io.BytesIO(verified[0]).read
+            )
             try:
                 await resp.prepare(request)
-                remaining = st.st_size
+                remaining = size
                 # The enclosing `_UI_STREAM_SEMAPHORE` scope (acquired before the
                 # open, released after the close) is what bounds this loop's
                 # `to_thread` hops on the shared default executor — no second
@@ -436,12 +581,30 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
                 async with asyncio.timeout(stream_timeout):
                     while remaining > 0:
                         chunk = await asyncio.to_thread(
-                            os.read, fd, min(_UI_STREAM_CHUNK, remaining)
+                            read_chunk, min(_UI_STREAM_CHUNK, remaining)
                         )
                         if not chunk:
                             break
                         remaining -= len(chunk)
+                        if compressor is not None:
+                            # Off the loop: deflating 256 KiB is milliseconds of CPU.
+                            chunk = await asyncio.to_thread(compressor.compress, chunk)
+                            if not chunk:
+                                continue
                         await resp.write(chunk)
+                    if compressor is not None:
+                        if remaining > 0:
+                            # The file shrank under the open descriptor (a rebuild
+                            # truncating it in place). A chunked gzip body has no
+                            # Content-Length to expose the short read, so finishing
+                            # the stream would hand the browser a valid, truncated
+                            # module. Drop the connection instead.
+                            transport = request.transport
+                            if transport is not None and not transport.is_closing():
+                                transport.abort()
+                            resp.force_close()
+                            return resp
+                        await resp.write(compressor.flush())
                     await resp.write_eof()
             except TimeoutError:
                 # The deadline expired mid-body. Headers are already sent, so
@@ -471,7 +634,8 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
             # where repeated connect-then-drop would walk the gateway into
             # RLIMIT_NOFILE. Shielded, the close task runs to completion even
             # when this await is interrupted.
-            await asyncio.shield(asyncio.to_thread(os.close, fd))
+            if fd is not None:
+                await asyncio.shield(asyncio.to_thread(os.close, fd))
 
 
 async def handle_app_dev_mode(request: web.Request) -> web.Response:
@@ -492,12 +656,16 @@ async def handle_app_dev_mode(request: web.Request) -> web.Response:
     ``kirocrew app dev <name> --confirm-out-of-install-root``.
     """
     from kiro_crew.apps.dev_mode import set_dev_mode
+    from kiro_crew.dashboard.handlers._shared import body_not_object_error
 
     name = request.match_info["name"]
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return not_object
     enabled = body.get("enabled")
     if not isinstance(enabled, bool):
         return web.json_response({"error": "enabled must be a boolean"}, status=400)

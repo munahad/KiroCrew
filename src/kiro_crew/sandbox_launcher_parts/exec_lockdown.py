@@ -8,6 +8,7 @@ A new restriction applied after the masks goes here.
 """
 
 import ctypes
+import fnmatch
 import os
 import platform as _plat
 import stat
@@ -17,7 +18,8 @@ import sys
 
 # -- the launcher program continues below this line --
 def scrub_env(launch):
-    """Drop every credential variable, then mark the environment as sandboxed.
+    """Drop every credential variable and every temp path a seal made unwritable, then mark
+    the environment as sandboxed.
 
     The markers are set AFTER the scrub, so a scrubbed prefix cannot delete them.
     """
@@ -27,6 +29,7 @@ def scrub_env(launch):
             if key.startswith(prefix):
                 del environ[key]
                 break
+    _drop_sealed_temp_env(launch)
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.
@@ -34,12 +37,17 @@ def scrub_env(launch):
     environ["KIROCREW_SANDBOX_LEVEL"] = launch.sandbox_level
 
     # Root-owned files under /etc/ssh/ssh_config.d/ appear as nobody:nobody inside the
-    # user namespace because uid 0 is unmapped, and ssh refuses to load them. Bypass
-    # them with -F /dev/null.
+    # user namespace because uid 0 is unmapped, and ssh refuses to load them. An
+    # explicit -F skips the system config and its includes: the user's own
+    # ~/.ssh/config when this tier leaves it readable and ssh would load it, else
+    # /dev/null. With the user's config no IdentityFile is added: ssh offers a
+    # command-line IdentityFile before any key the config names for the host.
     if not environ.get("GIT_SSH_COMMAND"):
-        environ["GIT_SSH_COMMAND"] = (
-            "ssh -F /dev/null%s -o UserKnownHostsFile=~/.ssh/known_hosts%s"
-            % (_git_ssh_identity_opts(launch), launch.strict_host_key_opt)
+        config = _git_ssh_config_file(launch)
+        environ["GIT_SSH_COMMAND"] = "ssh -F %s%s -o UserKnownHostsFile=~/.ssh/known_hosts%s" % (
+            config,
+            _git_ssh_identity_opts(launch) if config == "/dev/null" else "",
+            launch.strict_host_key_opt,
         )
 
     # Gradle would otherwise leave a daemon running after this sandboxed command exits,
@@ -58,8 +66,127 @@ def scrub_env(launch):
         ).strip()
 
 
+def _fold_crew_home_alias(launch, path):
+    """*path* respelled under the data home's canonical root when it sits under an alias.
+
+    The planner folds every mask, seal and window spelled under a ``crew_home_aliases``
+    root onto the canonical root, so a path checked against them is folded the same way
+    first: the first alias in order wins, and the work is lexical, as the planner's is.
+    """
+    for alias, canonical, _dev, _ino in launch.crew_home_aliases:
+        alias = alias.rstrip("/")
+        if path == alias:
+            return canonical
+        if path.startswith(alias + "/"):
+            return canonical.rstrip("/") + path[len(alias) :]
+    return path
+
+
+def _lexical(path):
+    """*path* normalized as the kernel reads it: no ``.``, ``..``, repeated or trailing ``/``.
+
+    ``normpath`` keeps a leading ``//``, which POSIX leaves to the implementation and Linux
+    reads as ``/``, so that is folded too.
+    """
+    path = os.path.normpath(path)
+    return "/" + path.lstrip("/") if path.startswith("//") else path
+
+
+def _held_in(launch, path, groups, priority, base):
+    """The kind of entry that holds the environment value *path*, by the one spelling rule.
+
+    Every containment check in this launcher on a value it did not plan (a temp or log
+    variable) applies the same rule, so a spelling cannot pass one check and fail another:
+
+    1. An empty value names nothing; the caller skips it.
+    2. A relative value is joined to *base*, the directory the process that uses it will
+       resolve it from: the child's working directory for :func:`_drop_sealed_temp_env`
+       (:func:`_exec_cwd_base`), and the launcher's own for the stand-in pin, as
+       ``tempfile`` itself does. With no *base*, a relative value counts as held by the
+       first kind in *priority*, the safe answer.
+    3. Two spellings are judged. The written one is normalized (:func:`_lexical`: ``.``,
+       ``..``, repeated, trailing and a leading doubled ``/``) and folded through
+       ``crew_home_aliases`` as the planner folded the entries; it is compared with each
+       entry normalized the same way. The resolved one is ``os.path.realpath``, which
+       follows every link that exists when the check runs (a symlinked data home, a link
+       in a window, a parent that is a link) and keeps a missing tail as written; it is
+       compared with each entry resolved the same way. Run before the masks it resolves
+       through the host's tree, after them through this namespace's.
+    4. Each spelling is held by the innermost entry at or above it, a later group in
+       *groups* winning a tie.
+    5. The answer is the first kind in *priority* that either spelling is held by, else
+       ``None``, so a value inside a tree under either spelling counts as inside it.
+
+    *groups* is ``[(kind, entries), ...]`` of planned paths.
+    """
+    if not os.path.isabs(path):
+        if not base:
+            return priority[0]
+        path = os.path.join(base, path)
+    spellings = (
+        (_lexical(_fold_crew_home_alias(launch, _lexical(path))), False),
+        (os.path.realpath(path), True),
+    )
+    reached = set()
+    for spelling, resolved in spellings:
+        best, kind = "", None
+        for group, entries in groups:
+            for entry in entries:
+                entry = os.path.realpath(entry) if resolved else _lexical(entry)
+                inside = spelling == entry or spelling.startswith(entry.rstrip("/") + "/")
+                if inside and len(entry) >= len(best):
+                    best, kind = entry, group
+        reached.add(kind)
+    return next((kind for kind in priority if kind in reached), None)
+
+
+def _exec_cwd_base(launch):
+    """The directory :func:`enter_exec_cwd` will start the child in, read through the masks.
+
+    The plan's ``exec_cwd`` when it names one, else the directory this launcher was
+    started in when it is still a directory, else the filesystem root.
+    """
+    if launch.exec_cwd:
+        return os.path.join(launch.inherited_cwd or os.sep, launch.exec_cwd)
+    if launch.inherited_cwd and os.path.isdir(launch.inherited_cwd):
+        return launch.inherited_cwd
+    return os.sep
+
+
+def _drop_sealed_temp_env(launch):
+    """Drop a temp or log variable that names a sealed mask outside every bound window.
+
+    A mask in ``seal_windowed_masks`` (the scratch root) is read-only except for the
+    private windows bound inside it. ``TMPDIR``, ``TMP``, ``TEMP`` and kiro-cli's
+    ``KIRO_CHAT_LOG_FILE`` are written to without the agent asking, so one that names a
+    path there outside every bound window can only fail with EROFS: a value inherited from
+    an agent shell under a spelling the gateway's own drop keeps
+    (``agent_scratch.drop_inherited_scratch_env`` compares paths as written, so a link, a
+    ``$HOME`` alias of the data home or a relative path passes it), or a window this
+    launcher could not bind. With the
+    variable absent the tool uses its own default (``/tmp``), where a spawn that has no
+    temp of its own already writes. ``KIROCREW_SCRATCH`` is kept: an agent writes there on
+    purpose, and that write should fail at the path it named rather than move elsewhere.
+    Each non-empty value is judged by :func:`_held_in`'s rule, a relative one from the
+    directory the child starts in, and dropped when either of its spellings is under a
+    sealed root and outside every bound window. Nothing is dropped unless a listed mask
+    was placed.
+    """
+    placed = {os.path.normpath(name) for name in launch.masked_names}
+    sealed = [os.path.normpath(r) for r in launch.seal_windowed_masks]
+    sealed = [r for r in sealed if r in placed]
+    if not sealed:
+        return
+    groups = (("sealed", sealed), ("window", list(launch.bound_windows)))
+    base = _exec_cwd_base(launch)
+    for key in ("TMPDIR", "TMP", "TEMP", "KIRO_CHAT_LOG_FILE"):
+        value = launch.environ.get(key, "")
+        if value and _held_in(launch, value, groups, ("sealed",), base) == "sealed":
+            del launch.environ[key]
+
+
 def _git_ssh_identity_opts(launch):
-    """The ``-o IdentityFile=`` options for the default ``GIT_SSH_COMMAND``.
+    """The ``-o IdentityFile=`` options for the default ``GIT_SSH_COMMAND`` with ``-F /dev/null``.
 
     Only the named keys that exist, read after the masks are placed, so a strict
     tier's tmpfs ``~/.ssh`` is what is looked at. A user-supplied ``IdentityFile``
@@ -76,6 +203,138 @@ def _git_ssh_identity_opts(launch):
     names = ("id_rsa", "id_ecdsa", "id_ed25519")
     present = [name for name in names if os.path.isfile(os.path.join(launch.ssh_dir, name))]
     return "".join(" -o IdentityFile=~/.ssh/%s" % name for name in present or names)
+
+
+def _git_ssh_config_file(launch):
+    """The ``-F`` argument for the default ``GIT_SSH_COMMAND``: ``~/.ssh/config`` or ``/dev/null``.
+
+    ``-F /dev/null`` keeps ssh off the system config, whose root-owned includes it
+    refuses inside the namespace, but it also drops the user's own config, so a git
+    host reachable only through a ``ProxyCommand``, a ``ProxyJump`` or a host alias
+    there cannot be resolved. The user's file is named instead only when the tier
+    leaves ``~/.ssh`` readable (the strict tier's stand-in holds only ``known_hosts``)
+    and ssh would load it here (:func:`_ssh_config_loadable`), because ssh exits on a
+    config it refuses rather than ignoring it. Anything else keeps ``/dev/null``.
+    """
+    config = os.path.join(launch.ssh_dir, "config")
+    if launch.hide_ssh or not _ssh_config_loadable(launch, config, 0):
+        return "/dev/null"
+    # GIT_SSH_COMMAND is parsed by sh: quote a path carrying anything but plain characters.
+    if all(ch.isalnum() or ch in "/._-+@:," for ch in config):
+        return config
+    return "'%s'" % config.replace("'", "'\\''")
+
+
+def _ssh_config_loadable(launch, path, depth):
+    """Whether ssh would load the config at *path*, and every file it includes, here.
+
+    Read after the masks, so any mask over ``~/.ssh`` counts. Each file must be a
+    regular file, not followed through a link, owned by this uid and not writable by
+    group or others: ssh's own check, and inside the namespace a root-owned file reads
+    as ``nobody`` and fails it. Every ``Include`` must name a path under ``~/.ssh``
+    (relative ones resolve there, as ssh resolves them in a user config), with a glob
+    only in its last component, and every file it matches must pass the same test. A
+    missing main config, a read error, or a chain deeper than
+    eight levels is not loadable; an include that matches nothing is
+    fine, as ssh skips it.
+    """
+    if depth > 8:
+        return False
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return depth > 0
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != launch.real_uid or info.st_mode & 0o022:
+            return False
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    ssh_prefix = launch.ssh_dir.rstrip("/") + "/"
+    for line in text.splitlines():
+        words = _ssh_config_words(line)
+        if not words or words[0].lower() != "include":
+            continue
+        for word in words[1:]:
+            if word.startswith("~/.ssh/"):
+                word = ssh_prefix + word[len("~/.ssh/") :]
+            elif not word.startswith(("/", "~")):
+                word = ssh_prefix + word
+            parent, leaf = os.path.split(word)
+            if (
+                not word.startswith(ssh_prefix)
+                or "/../" in word + "/"
+                # ssh expands a backslash escape in a path; this check would read
+                # a different name than ssh opens.
+                or "\\" in word
+                or any(ch in parent for ch in "*?[$%")
+                or any(ch in leaf for ch in "$%")
+            ):
+                return False
+            if any(ch in leaf for ch in "*?["):
+                try:
+                    names = os.listdir(parent)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+                # glob(3), which ssh uses, matches a leading dot only literally.
+                matches = [
+                    os.path.join(parent, n)
+                    for n in names
+                    if fnmatch.fnmatchcase(n, leaf)
+                    and (not n.startswith(".") or leaf.startswith("."))
+                ]
+            else:
+                matches = [word]
+            for match in matches:
+                if not _ssh_config_loadable(launch, match, depth + 1):
+                    return False
+    return True
+
+
+def _ssh_config_words(line):
+    """*line* split the way ssh splits a config line: quotes group, ``#`` starts a comment.
+
+    The keyword is separated from its arguments by whitespace, by one ``=``, or by
+    one ``=`` with whitespace on either side.
+    """
+    text = line.strip()
+    end = 0
+    while end < len(text) and not text[end].isspace() and text[end] != "=":
+        end += 1
+    if not end or text[0] == "#":
+        return []
+    rest = text[end:].lstrip()
+    if rest.startswith("="):
+        rest = rest[1:]
+    words, word, quote, started = [text[:end]], "", None, False
+    for ch in rest:
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                word += ch
+        elif ch in "\"'":
+            quote, started = ch, True
+        elif ch.isspace():
+            if started:
+                words.append(word)
+            word, started = "", False
+        elif ch == "#" and not started:
+            break
+        else:
+            word += ch
+            started = True
+    if started:
+        words.append(word)
+    return words
 
 
 def drop_privileges(launch):

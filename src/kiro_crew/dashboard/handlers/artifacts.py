@@ -10,6 +10,7 @@ Endpoints
 - ``GET    /api/artifacts/{slug}/versions``    list version numbers
 - ``GET    /api/artifacts/{slug}/versions/{n}``  read a specific version
 - ``GET    /api/artifacts/{slug}/events``      lifecycle event log
+- ``GET    /api/artifacts/{slug}/docx``        markdown or text as a Word file
 
 Authorization
 ~~~~~~~~~~~~~
@@ -67,6 +68,8 @@ __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.sta
 
 if TYPE_CHECKING:  # every owner-defined name this module forwards, for type checkers
     from kiro_crew.dashboard.handlers.artifacts_parts.artifact_comments import (  # noqa: F401
+        _comment_identity,
+        _redact_anchor_context,
         api_artifact_comments,
         api_artifact_delete_comment,
         api_artifact_edit_comment,
@@ -81,6 +84,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _ARTIFACT_FOLDER_ICON_NEXT,
         _ARTIFACT_FOLDER_ICON_TASKS,
         _cancel_artifact_folder_icon_tasks,
+        _prune_icon_state_from_other_loops,
         _serialize_folder,
         _set_pinned_and_reload,
         _spawn_artifact_folder_icon_task,
@@ -142,8 +146,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _clean_pinned_filter,
         _content_cache,
         _content_cache_bytes,
+        _content_cache_key,
         _content_cache_lock,
         _context_snippet,
+        _docx_error,
         _load_content,
         _scan_artifacts,
         _snippet_cache,
@@ -151,6 +157,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _strip_content,
         api_artifact_asset,
         api_artifact_detail,
+        api_artifact_docx,
         api_artifact_events,
         api_artifact_version_detail,
         api_artifact_versions,
@@ -161,6 +168,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _VALID_VISIBILITY,
         _sharing_model_dict,
         _sync_error_response,
+        _validate_expiry_body,
         _validate_sharing_body,
         api_artifact_overwrite_remote,
         api_artifact_publish,
@@ -207,14 +215,17 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_remote_artifacts_fork,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (  # noqa: F401
+        _ANCHOR_INT_MAX,
         _MAX_BODY_BYTES,
         _REMOTE_PROVIDER_TIMEOUT_S,
         _SESSION_KEY_RE,
+        _anchor_int_error,
         _artifact_source_for_request,
         _audit,
         _clean_origin_session_key,
         _err,
         _event_session_id,
+        _is_agent_call,
         _json_response,
         _non_owner_refusal,
         _notify_artifact_update,
@@ -247,6 +258,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
+    from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401
     from kiro_crew.artifacts import MAX_CONTENT_BYTES  # noqa: F401
     from kiro_crew.artifacts import USER_SELECTABLE_KINDS  # noqa: F401
     from kiro_crew.artifacts import ArtifactAlreadyExistsError  # noqa: F401
@@ -275,17 +287,22 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.handlers._shared import bounded_json_error_code  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import string_field_error  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
+    from kiro_crew.executors import discovery_executor  # noqa: F401
     from kiro_crew.executors import subprocess_executor  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
     from kiro_crew.hooks import safe_read_file_bytes_with_identity  # noqa: F401
     from kiro_crew.hooks import stat_identity  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
+    from kiro_crew.notifications.bus import _finite_json  # noqa: F401
     from kiro_crew.publish_governance import bind_egress_session  # noqa: F401
     from kiro_crew.publish_governance import publish_denied_reason  # noqa: F401
     from kiro_crew.publish_provider import DEFAULT_PROVIDER  # noqa: F401
+    from kiro_crew.publish_provider import PROVIDER_DEFAULT_EXPIRY  # noqa: F401
     from kiro_crew.publish_provider import Capability  # noqa: F401
     from kiro_crew.publish_provider import CommentAnchor  # noqa: F401
+    from kiro_crew.publish_provider import ExpiryRequest  # noqa: F401
     from kiro_crew.publish_provider import KindSupport  # noqa: F401
     from kiro_crew.publish_provider import NotPublishedError  # noqa: F401
     from kiro_crew.publish_provider import PublishConflictError  # noqa: F401

@@ -1,9 +1,9 @@
 """The context-management guide's SHARES and rules are pinned to the code.
 
 ``scripts/docs_lint.py`` gates a doc's SYMBOLS (``dead-identifier``) and its PATHS
-(``path-exists``), never what it claims about them. So a doc saying "skills get 15%
-of the base" keeps a resolving symbol and a resolving path after someone changes
-``_SKILLS_CAP`` to ``_budget(0.10)`` -- lint stays green and the doc confidently
+(``path-exists``), never what it claims about them. So a doc saying "lessons get
+22.6% of the base" keeps a resolving symbol and a resolving path after someone changes
+``_LESSONS_CAP`` to ``_budget(0.10)`` -- lint stays green and the doc confidently
 lies, which is worse than saying nothing because a reader has no reason to doubt it.
 
 This module closes that gap for ``docs/architecture/context-management.md``.
@@ -82,8 +82,6 @@ SHARE_ROWS = (
     ("_MEMORY_HISTORY_CAP", ctx._MEMORY_HISTORY_CAP),
     ("_LESSONS_CAP", ctx._LESSONS_CAP),
     ("_SEMANTIC_MEMORY_CAP", ctx._SEMANTIC_MEMORY_CAP),
-    ("_SKILLS_CAP", ctx._SKILLS_CAP),
-    ("_STEERING_CAP", ctx._STEERING_CAP),
     ("_PREAMBLE_HEADROOM", ctx._PREAMBLE_HEADROOM),
 )
 
@@ -266,15 +264,15 @@ def test_skill_injection_table_matches_the_plan_function(doc_text: str) -> None:
     try:
         ctx_mod.agent_skill_globs = lambda _agent, **_kwargs: []
         for is_cc in (False, True):
-            # row 1: kirocrew and its derived worker, unmapped -> the whole catalog
-            for agent in ("kirocrew", "kirocrew-worker"):
+            # row 1: every whole-catalog template, unmapped -> the whole catalog
+            for agent in sorted(ctx_mod.WHOLE_CATALOG_TEMPLATES):
                 assert ctx_mod._skills_injection_plan(agent, is_cc=is_cc) == (True, [])
             # row 3: custom, unmapped -> nothing, on either backend
             assert ctx_mod._skills_injection_plan("custom", is_cc=is_cc) == (False, [])
         ctx_mod.agent_skill_globs = lambda _agent, **_kwargs: list(mapping)
         for is_cc in (False, True):
             # rows 2 and 4: the mapped set only, on either backend
-            for agent in ("kirocrew", "kirocrew-worker", "custom"):
+            for agent in (*sorted(ctx_mod.WHOLE_CATALOG_TEMPLATES), "custom"):
                 assert ctx_mod._skills_injection_plan(agent, is_cc=is_cc) == (True, mapping)
     finally:
         ctx_mod.agent_skill_globs = original
@@ -337,6 +335,9 @@ _BLOCK_ORDER_OMITTED = {
     "working_folder": "§2 per-turn table",
     "folder_path": "§2 per-turn table",
     "resource_advisory": "§2 per-turn table",
+    "mcp_servers": "§2 per-turn table",
+    "aws_access": "§2 per-turn table",
+    "worker_mcp": "§2 per-turn table",
     "user_display": "§2 per-turn table",
     "reply_format_rules": "§2 per-turn table",
     "request_header": "§2 per-turn table",

@@ -11,6 +11,8 @@ import { channelBrandLabel } from '../utils/channelOrigin'
 import { parseErrorCode } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { useAskingNavigate } from './NavigationLeaveGuard'
+import { settingsPath } from './settingsPath'
 import { ContextMenuItem } from './ui/context-menu'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { slotRowByKey } from '../store/slotIndex'
@@ -149,9 +151,40 @@ export function splitOfferLabel(target: ConfiguredChannelTarget): { head: string
   return { head, detail }
 }
 
-export default function LinkedSurfacesSection({ slotKey, variant, channel }: {
+/**
+ * Channels that ignore every message, group chats included, until a person is
+ * on their allow list, and that list a DM target only for an allowed person.
+ * Each maps to the Settings field that allows one and to its menu row's copy,
+ * in flat key maps indexed at the `i18nT()` call: the shape
+ * `check-i18n-keys.mjs` resolves.
+ */
+const ALLOW_LIST_CHANNELS = ['discord', 'feishu', 'webex'] as const
+type AllowListChannel = (typeof ALLOW_LIST_CHANNELS)[number]
+const ALLOW_LIST_FIELD = {
+  discord: 'channels.allowed-user-ids-discord',
+  feishu: 'channels.allowed-user-ids-feishu',
+  webex: 'channels.allowed-emails-webex',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id',
+  webex: 'components.linkedSurfacesSection.webex_add_email',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_WHY_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id_why',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id_why',
+  webex: 'components.linkedSurfacesSection.webex_add_email_why',
+} as const satisfies Record<AllowListChannel, string>
+
+export default function LinkedSurfacesSection({ slotKey, variant, channel, withoutSessionMenu = false }: {
   slotKey: string
   variant: 'dropdown' | 'context'
+  /**
+   * The surface has no session menu (a Bot chat on the Members page), so the
+   * Unlink row's "reconnect anytime from the session menu" would point at a
+   * control that is not there: it says what stops instead.
+   */
+  withoutSessionMenu?: boolean
   /**
    * Render ONE channel's rows only. The paused header chip's menu passes the
    * channel it names: its label reads "Driven from Discord DM · replies
@@ -166,6 +199,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel }: {
   const targetsErrorId = useId()
   const rowErrorIdPrefix = useId()
   const dispatch = useAppDispatch()
+  const navigate = useAskingNavigate()
   const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))
   // No synthesized Slack row. The wire emits a Slack row on exactly the condition
   // it reports `slack_linked`, and the row is what carries `paused` — a row
@@ -544,6 +578,15 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel }: {
     })
   }
 
+  // An allow-list channel with nobody allowed still lists its threads, groups
+  // or spaces and no DM, so nothing said why nothing came back. Read off the
+  // list as the server sends it, whatever this session is bound to: the list
+  // gains no placeholder, because it also decides who the channel's owner is.
+  const needsAllowedUser = channel !== undefined ? [] : ALLOW_LIST_CHANNELS.filter(type => {
+    const own = (targets ?? []).filter(t => t.channel_type === type)
+    return own.length > 0 && !own.some(t => t.target_id.startsWith('user:'))
+  })
+
   return (
     <>
       {/* A failed target load must not look like an empty target list: the
@@ -807,14 +850,37 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel }: {
                 {i18nT('components.linkedSurfacesSection.unlink_from', { label: row.label })}
               </span>
               <span className="truncate text-[11px] text-muted">
-                {i18nT(row.driven
-                  ? 'components.linkedSurfacesSection.unlink_outcome'
-                  : 'components.linkedSurfacesSection.unlink_outcome_out', { label: row.label })}
+                {i18nT(withoutSessionMenu
+                  ? (row.driven
+                    ? 'components.linkedSurfacesSection.unlink_outcome_here'
+                    : 'components.linkedSurfacesSection.unlink_outcome_out_here')
+                  : (row.driven
+                    ? 'components.linkedSurfacesSection.unlink_outcome'
+                    : 'components.linkedSurfacesSection.unlink_outcome_out'), { label: row.label })}
               </span>
             </span>
           </Item>
         )}
         </Fragment>
+      ))}
+      {needsAllowedUser.map(type => (
+        <Item
+          key={type}
+          onSelect={() => {
+            navigate(settingsPath({ tab: 'channels', sub: type, highlight: ALLOW_LIST_FIELD[type] }))
+          }}
+        >
+          <ChannelBrandIcon channel={type} size={13} />
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">
+              {i18nT(ADD_ALLOWED_USER_KEY[type])}
+            </span>
+            {/* Wraps rather than widening the menu: it is a sentence, not a tail. */}
+            <span className="max-w-[240px] whitespace-normal text-[11px] text-muted">
+              {i18nT(ADD_ALLOWED_USER_WHY_KEY[type])}
+            </span>
+          </span>
+        </Item>
       ))}
     </>
   )

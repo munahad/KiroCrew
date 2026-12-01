@@ -1,6 +1,6 @@
 # Cooperative stop, with a hard-kill fallback
 
-A user-initiated Stop (the dashboard button, Slack `!stop`, `/kirocrew stop`)
+A user-initiated Stop (the dashboard button, Slack `!stop`)
 first asks kiro-cli to cancel the turn cooperatively and escalates to a hard
 process kill only when it does not acknowledge within a budget. This note records
 why the escalation exists, why each surface behaves as it does, and the races the
@@ -191,15 +191,19 @@ decision, since `schedule_abort_for` is fire-and-forget and the downstream
 applied-audit only fires on success.
 
 **Eager respawn is a UX optimization, not a correctness requirement.** After a hard
-kill, `_eager_respawn` runs as a tracked background task (a strong reference is
-kept, because the event loop holds only a weak one and the task could otherwise be
-garbage-collected mid-respawn). It calls the ordinary `get_or_create(key)`, so the
-warm pool and the persisted session-resume mapping are honored with no new fast
-path, and then releases the per-session semaphore that `get_or_create` acquires on
-every return path, so the next real user message can run. On failure it logs at
-debug and does nothing more: the next user message calls `get_or_create` again, so
-a transient pool exhaustion recovers on its own and a deeper problem surfaces on
-that message exactly as it would have anyway.
+kill, the successor start (`_respawn_as`) runs as a tracked background task (a
+strong reference is kept, because the event loop holds only a weak one and the task
+could otherwise be garbage-collected mid-respawn). It calls the ordinary
+`get_or_create(key)` with the stopped session's own identity
+(`allocation_identity`, as the reset successor does), so the chat keeps running on
+the agent it is set to, the warm pool and the persisted session-resume mapping are
+honored with no new fast path, and it re-arms the successor's first-turn
+observation, so a failed native resume replays the history. It then releases the
+per-session semaphore that `get_or_create` acquires on every return path, so the
+next real user message can run. On failure it logs at debug and does nothing more:
+the next user message calls `get_or_create` again, so a transient pool exhaustion
+recovers on its own and a deeper problem surfaces on that message exactly as it
+would have anyway.
 
 ### Handler response to a cancelled turn
 
@@ -219,7 +223,7 @@ deliberately **not** treated as a failure:
 
 ### Dashboard
 
-`POST /api/chat/slots/{slot}/stop` (`dashboard/chat_handlers.py`), with an optional
+`POST /api/chat/slots/{slot}/stop` (`dashboard/chat_api/turn_stop.py`), with an optional
 `?force=true`.
 
 **First press** sets `slot._stop_state = "soft_pending"`, inserts a `stop_event`
@@ -231,10 +235,26 @@ provider reports `"idle"`, the orphaned card is resolved immediately. When that
 `"idle"` lands on a slot that still reads `running` — the turn reached its done
 boundary at the provider but the slot has not seen the terminal event settle it —
 the reply carries `info: "no active turn"` so it does not read as "stopped a
-running turn". A genuine in-flight turn whose cooperative cancel does not confirm
-answers `stop_turn` with a non-acked outcome instead, which escalates to the hard
-kill on its own (step 2 above); `"idle"` is the signal that there is no provider
-turn to kill, so the handler names the state rather than forcing a reset.
+running turn". Three cases answer `{"ok": true}` instead, because the press ends a
+turn whose runner holds the slot with no provider turn (session.md): a runner still
+preparing its turn (`turn_stop._cancel_preparing_runner`), a dashboard send still
+waiting in Shared Crew fair admission before its runner starts
+(`admission_entry.cancel_waiting_send`), and a runner that reached the provider and
+outlives its provider turn. For that last one the press waits the soft-stop budget
+(`agent.soft_stop_budget_secs`) for the runner to end, then cancels it
+(`turn_stop._end_runner_past_its_provider_turn`), so a stuck runner does not leave
+the slot `running` press after press.
+A genuine in-flight turn whose cooperative cancel does not confirm answers
+`stop_turn` with a non-acked outcome instead, which escalates to the hard kill on
+its own (step 2 above); `"idle"` is the signal that there is no provider turn to
+kill, so the handler names the state rather than forcing a reset.
+That settle, and the `"compacting"` undo, apply only while `_stop_generation`
+still equals the value this press claimed. A turn end can reset the posture
+during the `stop_turn` await and a later press can claim a new generation or
+escalate this card (`_stop_escalated_card_id`);
+the older press's outcome then leaves that press's card and `soft_pending`
+alone, so its next press still escalates. `/interrupt` follows the same rule
+with its `claim_generation`.
 
 **Second press escalates on ANY second press**, not only when the client computed
 `force=true`. The client derives `force` from the WS-echoed `stop_state`, which can
@@ -258,7 +278,7 @@ The `stop_event` entry is a `system` message whose structured payload is
 JSON-encoded into **both** `cls` (so `parse_cls_meta` populates `meta` on the wire,
 which is what the frontend routes on) and `content` (for consumers that read only
 content). The payload carries `kind`, `id`, `state`
-(`stopping` / `stopped` / `stop_failed_reset`), `outcome`, `ts_start` and `ts_end`.
+(`stopping` / `stopped` / `stop_failed_reset` / `force_stopped`), `outcome`, `ts_start` and `ts_end`.
 `_resolve_stop_event` rewrites it **in place** by id and re-broadcasts, so
 `StopEventCard` transitions from its pulsing "Stopping" state to a settled one.
 
@@ -275,7 +295,9 @@ concurrently drives `_stop_state` back to `idle`:
   cannot carry that fact because teardown resets it to `idle` from `killing` just as
   readily as from `soft_pending`. So the escalation path sets
   `slot._stop_escalated_card_id`, which teardown never touches, and only the **soft**
-  callback defers on it. `hard` is terminal and nothing outranks it. The marker holds
+  callback defers on it. `hard` is terminal and nothing outranks it, and
+  `_resolve_stop_event` reads the same marker to settle an escalated hard kill as
+  `force_stopped` rather than `stop_failed_reset`. The marker holds
   an **id** rather than a boolean, because a bare flag left set would make the NEXT
   card's cooperative ack defer to a hard callback that never fires, stranding that
   card at "stopping".
@@ -309,7 +331,7 @@ three shapes:
   exactly this reason, since a plain soft cancel would be ignored as redundant by the
   backend and the button would be a no-op.
 
-`StopEventCard` renders the three payload states with `lucide-react` icons and the
+`StopEventCard` renders each payload state with `lucide-react` icons and the
 danger design tokens, and the pulsing state uses a Framer Motion opacity loop rather
 than new CSS keyframes.
 
@@ -335,6 +357,70 @@ reply against the ephemeral's own `thread_ts` (falling back to its message ts)
 rather than the session key, because for a linked dashboard session those differ and
 the session key is not a valid Slack thread.
 
+## Sub-agents of the stopped session
+
+A Stop names the parent's turn, and the parent's sub-agents are separate runs
+with their own sessions. Each kind of Stop, and the end of the conversation,
+treats them in its own way. Stop-all (`cancel_for_parent`) is the explicit "stop
+the children too" action and is not covered here.
+
+**A soft Stop leaves the children running.** The user stopped one turn, not the
+work it delegated, so an acknowledged soft cancel in `stop_turn` or the
+dashboard's `stop_slot_turn` cancels or pauses no child. A cancel that is not
+acknowledged within the budget escalates to the hard kill, and the hard-Stop rule
+below then applies. A child that finishes after the Stop is delivered like any
+other completion, so it starts a new parent turn, which the person who pressed
+Stop can read as the Stop being undone. This is current behavior, not a settled
+rule: whether such a completion should wait for the person instead is an open
+design question. For a dashboard tab, `slack/gateway_runtime/subagent_injection.py`
+queues a completion as a `subagent_completion` entry whether the parent is idle
+or busy, and an idle parent starts it through `_start_next_queued_turn` once
+`idle_slot_admits_drain` admits the drain. That gate's only Stop check is that no
+Stop is still in flight. On a Stop, `dashboard/chat_turn/queue_drain.py` gates
+priority entries and drops superseded continuations and revoked recovery replays,
+but a `subagent_completion` entry is not among them, so after the Stop settles it
+still drains and starts a parent turn. A parent with no dashboard tab (a Slack or
+other channel session) has no slot: its completion goes straight into the
+parent's session through `_inject_subagent_into_channel_parent`, which does not
+check for a Stop at all.
+
+**A hard Stop reaps the children that share the parent's process, with a
+reason.** The hard kill's `reset` is a recycle that spares the parent's runs by
+design, but the provider shutdown it ends with takes down every run that opened
+its session on the parent's runtime (`session_sharing`, the default). Left alone,
+each of those runs would fail as an unclaimed runtime death ("killed (provider
+shutdown)") with an error tombstone and a failure report into the parent. So
+`reset(stop_shared_children=True)` selects those runs
+(`_select_shared_children`) and stops them first (`_stop_shared_children`):
+each is stamped `_reap_reason = "user_stop"` with the origin "stopped by a hard
+Stop of the parent", and the reset waits up to `_SHARED_CHILD_STOP_WAIT_SECS`
+(2s) for every reap to start. A started reap is what makes `_run` read the
+shutdown's runtime death as the echo of this stop. A run on a dedicated process
+survives the recycle and is left running, as on a soft Stop. The compaction
+restart's wait for co-tenants uses the same selection.
+
+**The end of the conversation refuses children that were claimed but not
+started.** Conversation teardown cancels the parent's queued and running
+children, and a report from any of them that has not yet passed the delivery
+gate is dropped (`_teardown_cancelled_ids`). A report already past the gate can
+still deliver, as the residual note in `cancellation.py` records.
+Two kinds of child are deliberately left uncancelled. A child parked on a spawn
+approval keeps the person's decision: if they approve it later, it runs and its
+report is dropped. A child whose row a claimer has admitted but not yet started
+is left to that claimer, because the row may carry a decision the person made (a
+spawn approval is the visible case), which a teardown has no standing to revoke.
+The claimer ends it instead of starting it: the pump in
+`subagent_manager/admission/pump.py` reads the teardown mark (`_parent_ended`)
+before the start write and again after it, and a marked row is cancelled
+(`_cancel_torn_down_claim`) rather than started, so no run executes against a
+conversation that has ended.
+
+**A child parked on a spawn approval does not hold the parent's user messages.**
+`subagents_hold_user_messages` skips it, as it skips a stalled child. The rule
+and its reason live in the sub-agent spec
+([`subagent.md`](../../system-specs/modules/subagent.md), the `_STALL_IDLE_SECS`
+row).
+
 ## Context restore after a soft cancel
 
 kiro-cli does not persist a cancelled turn to its ACP conversation log, so after a
@@ -343,7 +429,7 @@ saying. Two mechanisms cover that, both reading the persisted transcript rather 
 the backend's state.
 
 **`context.build_cancelled_turn_preamble`** scans backwards for a `stop_event`
-marker, takes the user message immediately before it plus any assistant text in
+marker, takes the user message that opened the turn plus any assistant text in
 between, caps each at 2000 characters, and renders:
 
 ```
@@ -368,6 +454,27 @@ the NEW user message to the conversation log only **after** the preamble is buil
 so at that moment `recent()` holds only prior turns and the latest user entry is the
 cancelled one. It is consumed one-shot on the first prompt after a cancel, so
 subsequent prompts see only the normal ACP-held conversation.
+
+The dashboard also hands it the prompt's history replay (`replay=`). A cold start
+rebuilds the replay from the same transcript, and a Stop on a fresh chat's first turn
+leaves the first-turn history debt armed, so that replay can already hold the stopped
+request as a `User:` row. The restore then returns `""`: the request reaches the model
+once, through the replay, and the stop note in the session context still says the turn
+was stopped. A replay whose budget dropped the request row keeps the restore.
+
+A mid-turn steer is a `user` row marked `meta.steer`: it was injected into the
+running turn and did not open it. When the newest user row before the marker is a
+steer, the request is the plain `user` row before it, and each steer the turn took
+is carried in the partial assistant response, in order, as
+`[Steered mid-turn] <text>`, outside the cap on the assistant text. A steer whose
+`meta.steerState` is `requeued` is left out: the Stop teardown moved it to the
+queue, where it runs as the next prompt, or the user dismissed it. The Resume
+restore reads its partial output through the same rule
+(`replay._partial_turn_output`). A `recovery` or `user_replay` inject (a Resume
+press, a replay of the user's own words) continues the turn above it, so the walk
+steps past it. When a nudge, a sub-agent completion or any other `inject` row sits
+between them, or the window holds no opener, the steer stays the request, because
+any of those may have opened the turn.
 
 **`context._build_stop_event_notes`** separately injects up to
 `_STOP_EVENT_CAP` (3) short system notes for recent **resolved** `stop_event`

@@ -57,7 +57,6 @@ function defaultDashboardConfig(): DashboardConfigMock {
     auto_open_git_panel: false,
     session_card_source_links: true,
     folder_suggestions_enabled: true,
-    use_builtin_browser: true,
     model_picker_hidden_models: [],
     model_picker_configured: false,
   }
@@ -455,5 +454,29 @@ describe('Settings selectable models', () => {
     fireEvent.click(trigger)
     const sonnetRow = await screen.findByRole('checkbox', { name: 'claude-sonnet-5' })
     expect(sonnetRow.closest('label')?.querySelector('[data-multi-select-hint]')).toBeNull()
+  })
+
+  it('locks a model the Kiro account hid, unticked, and leaves it out of Deselect all', async () => {
+    modelsMock.mockResolvedValue([
+      { model_name: 'auto', description: 'Default' },
+      { model_name: 'model-a', description: 'Model A' },
+      { model_name: 'model-b', description: 'Model B', hidden_by_account: true },
+    ])
+    mount()
+    const trigger = await screen.findByRole('button', { name: 'Selectable Models' })
+    await waitFor(() => expect(trigger).not.toBeDisabled())
+    expect(trigger).toHaveTextContent('Selected 2 / 3')
+    fireEvent.click(trigger)
+    const hidden = await screen.findByRole('checkbox', { name: 'model-b' })
+    expect(hidden).toBeDisabled()
+    expect(hidden).not.toBeChecked()
+    const row = hidden.closest('label')
+    expect(row).toHaveTextContent('Model B')
+    expect(row?.querySelector('[data-multi-select-locked-reason]')).toHaveTextContent('Hidden through your app.kiro.dev settings · Manage Kiro models · Model B')
+    expect(row?.querySelector('[data-multi-select-locked-reason] a')).toHaveAttribute('href', 'https://app.kiro.dev/settings/model')
+    fireEvent.click(screen.getByRole('button', { name: 'Deselect all' }))
+    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledWith({
+      model_picker_hidden_models_add: ['model-a'],
+    }))
   })
 })

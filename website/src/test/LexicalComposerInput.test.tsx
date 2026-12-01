@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LexicalComposerInput from '../components/LexicalComposerInput'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerControl } from '../components/composerControl'
+import type { PromptHistoryItem } from '../components/composerPromptHistory'
 import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { quoteIntoDraft } from '../chat-core/composer/quoteDraft'
 
 const block: PasteBlock = {
   id: 'paste-1',
@@ -45,8 +47,8 @@ function ControlledHost({
   controlRef?: MutableRefObject<ComposerControl | null>
   onUploadFiles?: (files: File[]) => void
   onSelectionChange?: (selection: { start: number; end: number }) => void
-  /** Prompt texts; the host wraps each one as an id-less history entry. */
-  sentMessages?: string[]
+  /** Prompt texts (the host wraps each one as an id-less history entry) or entries. */
+  sentMessages?: Array<string | PromptHistoryItem>
   historyScope?: string
   showFullPastes?: boolean
   readOnly?: boolean
@@ -72,7 +74,7 @@ function ControlledHost({
         controlRef={controlRef}
         onUploadFiles={onUploadFiles}
         onSelectionChange={onSelectionChange}
-        sentMessages={sentMessages?.map(text => ({ text }))}
+        sentMessages={sentMessages?.map(m => (typeof m === 'string' ? { text: m } : m))}
         historyScope={historyScope}
         onEditLastRequest={onEditLastRequest}
         onMentionKey={onMentionKey}
@@ -185,6 +187,42 @@ describe('LexicalComposerInput', () => {
     expect(await screen.findByTestId('paste-token-1')).toBeInTheDocument()
   })
 
+  it('keeps the caret in the text when the host replaces the value, so the next typed text adds no blank lines', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    function QuoteHost() {
+      const [value, setValue] = useState('')
+      return (
+        <>
+          <LexicalComposerInput value={value} blocks={[]} onChange={setValue} onBlocksChange={vi.fn()} onSend={vi.fn()} ariaLabel="Message input" placeholder="Write a message" editorRef={editorRef} />
+          <button onClick={() => setValue(prev => quoteIntoDraft(prev, 'a quoted line'))}>Quote</button>
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </>
+      )
+    }
+    render(<QuoteHost />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    const editor = editorRef.current!
+    // The user has typed, so the editor holds a caret when the quote arrives.
+    await dispatchAtEnd(editor, CONTROLLED_TEXT_INSERTION_COMMAND, 'first comment')
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    const quoted = 'first comment\n\n> a quoted line\n\n'
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(quoted)))
+    // Typed without moving the caret first: a caret left on the root would put
+    // this text in a second paragraph, which reads back as two more newlines.
+    act(() => { editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, 'second comment') })
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(quoted + 'second comment')))
+    expect(editor.getEditorState().read(() => $getRoot().getChildrenSize())).toBe(1)
+  })
+
+  it('does not give a caret to an editor that had none when the host replaces the value', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const props = { blocks: [], onChange: vi.fn(), onBlocksChange: vi.fn(), onSend: vi.fn(), ariaLabel: 'Message input', placeholder: 'Write a message', editorRef }
+    const { rerender } = render(<LexicalComposerInput value="plain" {...props} />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    rerender(<LexicalComposerInput value="pushed by the host" {...props} />)
+    expect(editorRef.current!.getEditorState().read(() => $getSelection())).toBeNull()
+  })
+
   it('copies and cuts selected paste chips as expanded text', async () => {
     const user = userEvent.setup()
     render(<ControlledHost initial={formatToken(block)} initialBlocks={[block]} />)
@@ -239,6 +277,18 @@ describe('LexicalComposerInput', () => {
     expect(screen.getByTestId('blocks').textContent).toBe(blocksBefore)
     expect(blocksBefore).toContain(block.id)
     expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
+  })
+
+  it('keeps the read-only editor focusable so keys can still stop or send a capture', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const { rerender } = render(<ControlledHost initial="hello" editorRef={editorRef} />)
+    const root = screen.getByLabelText('Message input')
+    expect(root).not.toHaveAttribute('tabindex')
+    rerender(<ControlledHost initial="hello" editorRef={editorRef} readOnly />)
+    await waitFor(() => expect(editorRef.current?.isEditable()).toBe(false))
+    expect(root).toHaveAttribute('tabindex', '0')
+    act(() => root.focus())
+    expect(document.activeElement).toBe(root)
   })
 
   it('a single click on a paste chip still only selects it, never expands', async () => {
@@ -450,6 +500,22 @@ describe('LexicalComposerInput', () => {
       // Plain Backspace -> KEY_BACKSPACE_COMMAND -> DELETE_CHARACTER_COMMAND(true).
       fireEvent.keyDown(editable(), { key: 'Backspace' })
       await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('hi there'))
+    })
+
+    // #35447: the read-only twin of the keydown above. A read-only editor is
+    // not editable, and Lexical dispatches no key command then, so neither the
+    // mention handler nor any other key edit reaches the draft.
+    it('a plain Backspace keydown inside a mention leaves it alone while read-only (#35447)', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+      const onMentionKey = vi.fn(mentionKeyEditForSrcMain)
+      const initial = `hi ${MENTION} there`
+      render(<ControlledHost initial={initial} editorRef={editorRef} controlRef={controlRef} onMentionKey={onMentionKey} readOnly />)
+      await waitFor(() => expect(editorRef.current?.isEditable()).toBe(false))
+      await setCaret(controlRef, 3 + MENTION.length)
+      fireEvent.keyDown(editable(), { key: 'Backspace' })
+      expect(onMentionKey).not.toHaveBeenCalled()
+      expect(screen.getByTestId('value').textContent).toBe(initial)
     })
 
     it('a plain Delete keydown just before a mention removes it whole via DELETE_CHARACTER_COMMAND', async () => {
@@ -755,12 +821,12 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument())
   })
 
-  it('navigates prompt history and restores the draft with canonical caret placement', async () => {
+  it('navigates prompt history and returns to the empty composer with canonical caret placement', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
       <ControlledHost
-        initial="draft"
+        initial=""
         editorRef={editorRef}
         controlRef={controlRef}
         sentMessages={['first', 'second']}
@@ -775,16 +841,15 @@ describe('LexicalComposerInput', () => {
       )
     })
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
-    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 0, end: 0 }))
-    act(() => controlRef.current!.setSelection('second'.length))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 6, end: 6 }))
     act(() => {
       editorRef.current!.dispatchCommand(
         KEY_ARROW_DOWN_COMMAND,
         new KeyboardEvent('keydown', { key: 'ArrowDown' }),
       )
     })
-    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('draft'))
-    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(''))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 0, end: 0 }))
   })
 
   function pressArrow(editor: LexicalEditor, key: 'ArrowUp' | 'ArrowDown', init: KeyboardEventInit = {}): boolean {
@@ -797,6 +862,80 @@ describe('LexicalComposerInput', () => {
     })
     return handled
   }
+
+  it('recalls a sent prompt with its paste blocks, so its token comes back as a chip', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={['plain', { text: `see ${formatToken(block)}`, pastes: [block] }]} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+    expect(screen.getByTestId('blocks').textContent).toBe(JSON.stringify([block]))
+    // An older entry with no pastes leaves none of this entry's blocks behind.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^plain$/))
+    expect(screen.getByTestId('blocks').textContent).toBe('[]')
+  })
+
+  it('leaves the caret at the end of a recall and walks a multi-line prompt by line', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    const recalled = 'line1\nline2\nline3'
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={['first', recalled, 'third']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^third$/))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    // ↑ from the end of a one-line recall steps older with no Home press.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(recalled))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: recalled.length, end: recalled.length }))
+    // Last and middle lines: ↑ moves the caret; first and middle lines: ↓ does.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    act(() => controlRef.current!.setSelection(8))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
+    expect(screen.getByTestId('value').textContent).toBe(recalled)
+    // Anywhere on the first line, ↑ steps older.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^first$/))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    // ↓ from the end steps newer at once, and lands on the recall's last line.
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(recalled))
+    act(() => controlRef.current!.setSelection(14))
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^third$/))
+  })
+
+  it('keeps the caret in place when ↑ on the oldest multi-line prompt has nowhere older to go', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    const oldest = 'line1\nline2'
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={[oldest, 'newest']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    pressArrow(editorRef.current!, 'ArrowUp')
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^newest$/))
+    pressArrow(editorRef.current!, 'ArrowUp')
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(oldest))
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    // Let any deferred caret move run before asserting it did not happen.
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    expect(screen.getByTestId('value').textContent).toBe(oldest)
+    expect(controlRef.current!.getSelection()).toEqual({ start: 3, end: 3 })
+  })
 
   it('keeps the recalled prompt when older history loads in front mid-browse', async () => {
     const editorRef = createRef<LexicalEditor>()
@@ -823,14 +962,14 @@ describe('LexicalComposerInput', () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     const { rerender } = render(
-      <ControlledHost initial="draft A" editorRef={editorRef} controlRef={controlRef} historyScope="a" sentMessages={['same']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} historyScope="a" sentMessages={['same']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
     pressArrow(editorRef.current!, 'ArrowUp')
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('same'))
     rerender(
-      <ControlledHost initial="draft A" editorRef={editorRef} controlRef={controlRef} historyScope="b" sentMessages={['other', 'same']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} historyScope="b" sentMessages={['other', 'same']} />,
     )
     act(() => controlRef.current!.setSelection('same'.length))
     expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
@@ -841,7 +980,7 @@ describe('LexicalComposerInput', () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
@@ -854,26 +993,40 @@ describe('LexicalComposerInput', () => {
     expect(screen.getByTestId('value')).toHaveTextContent('second!')
   })
 
-  it('ignores an auto-repeat ↑ that reaches the start of a typed draft', async () => {
+  it('never recalls over a typed draft, held or fresh, even with the caret at its start', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial={'draft line 1\nline 2'} editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp', { repeat: true })).toBe(false)
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(screen.getByTestId('value').textContent).toBe('draft line 1\nline 2')
+  })
+
+  it('keeps a paste chip draft and its content when ↑ is pressed', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    render(
+      <ControlledHost initial={formatToken(block)} initialBlocks={[block]} editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
-    expect(pressArrow(editorRef.current!, 'ArrowUp', { repeat: true })).toBe(false)
-    expect(screen.getByTestId('value')).toHaveTextContent(/^draft$/)
-    // Letting go and pressing again is a deliberate recall.
-    pressArrow(editorRef.current!, 'ArrowUp')
-    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
+    expect(screen.getByTestId('value').textContent).toBe(formatToken(block))
+    expect(JSON.parse(screen.getByTestId('blocks').textContent!)).toEqual([block])
   })
 
   it('keeps walking history on auto-repeat once a prompt is recalled', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))

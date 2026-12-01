@@ -12,20 +12,28 @@ and stays the import path and the patch seam: a patch through it reaches this mo
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
-from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE
-from kiro_crew.mcp_tools.spawn_parts.schemas import _parent_allowlist_filter
+from kiro_crew.agent_discovery import is_internal_agent_spec
+from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
+from kiro_crew.mcp_tools.spawn_parts.schemas import (
+    _parent_allowlist_filter,
+    _roster_with_tools_first,
+    _toolless_agent_names,
+)
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.subagent import (
+from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names: the facade serves it
     format_subagent_usage,
-    is_internal_agent_spec,
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
+from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_shared import DeferredTool
 
 
 def _queued_why(record: Mapping[str, Any]) -> str:
@@ -65,7 +73,11 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             "(the queued list is partial: more spawns may be queued than listed here; "
             "they are accepted and start on their own -- do not spawn them again)"
         )
-    if not agents and not lines:
+    if d.get("error"):
+        # A failed read (a timeout, a refused connection, an HTTP error) has no
+        # run list; calling it empty would tell the caller its runs do not exist.
+        lines.append(f"Error: {d['error']}")
+    elif not agents and not lines:
         lines.append("No subagents running.")
     else:
         for a in agents:
@@ -94,6 +106,8 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
                 progress = f" ({', '.join(parts)})"
             _withheld = a.get("context_withheld") or []
             scope = f"  ctx-withheld: {','.join(_withheld)}" if _withheld else ""
+            if a.get("failover_from"):
+                scope += f"  failover: {a['failover_from']}→{a.get('backend', '?')}"
             lines.append(f"{a['id']}  [{status}]{err}{progress}{scope}  {_redact(a['task'])[:60]}")
     # Always append available agents (fresh read from disk). Same grammar filter and
     # redaction as the two bounded rosters (``_agent_roster_hint`` and the unknown-agent
@@ -110,15 +124,17 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
     # generated specs are NOT: the gateway refuses them, so even the full listing
     # leaves them out (``is_internal_agent_spec``).
     try:
-        names, restricted = _parent_allowlist_filter(
-            a.name or "" for a in mcp_core.list_agents() if not is_internal_agent_spec(a)
+        rows = [a for a in mcp_core.list_agents() if not is_internal_agent_spec(a)]
+        names, restricted = _parent_allowlist_filter(a.name or "" for a in rows)
+        # Agents with tools first; a tool-less one is marked, as in the parameter roster.
+        names, _ = _roster_with_tools_first(
+            names, _toolless_agent_names(rows), limit=None, exclude=()
         )
-        names, _ = visible_agent_names(names, exclude=())
         if names:
             lines.append(f"\nAvailable agents: {', '.join(names)}")
         if restricted:
             lines.append(
-                "(restricted to this agent's toolsSettings.subagent.availableAgents; "
+                "(restricted to this agent's availableAgents; "
                 + ("other installed agents are" if names else "every installed agent is")
                 + " refused at spawn)"
             )
@@ -127,7 +143,7 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def spawn_status(name: str, args: dict[str, Any]) -> str:
+def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     agent_id = args.get("agent_id", "")
     if not agent_id or not agent_id.isalnum():
         return "Error: invalid agent_id"
@@ -207,6 +223,19 @@ def spawn_status(name: str, args: dict[str, Any]) -> str:
         result = "_No result._"
     result, _ = redact_exfiltration_urls(result)
     result, _ = redact_credentials(result)
+    if d.get("failover_from"):
+        # agent.acp_failover moved this run: say where the work went.
+        result = (
+            f"(ran on {d.get('backend', '?')!r}: {d['failover_from']!r} could not start,"
+            " agent.acp_failover)\n" + result
+        )
+    worktree = d.get("worktree")
+    if isinstance(worktree, dict) and worktree.get("path"):
+        # spawn_run isolate: where this run works, while its record lives.
+        result = (
+            f"(worktree: {worktree['path']} detached at {str(worktree.get('base', ''))[:12]})\n"
+            + result
+        )
     if not running:
         # The same notes spawn_sub_agents and the completion event attach, so a
         # later read of the result is not mistaken for verified work. Exactly
@@ -216,9 +245,13 @@ def spawn_status(name: str, args: dict[str, Any]) -> str:
             for flag, note in (
                 ("made_no_tool_calls", NO_TOOL_CALLS_NOTE),
                 ("leaked_tool_call", LEAKED_TOOL_CALL_NOTE),
+                ("served_model_unverified", UNVERIFIED_MODEL_NOTE),
             )
             if d.get(flag) is True
         ]
+        withheld = d.get("crew_tools_withheld")
+        if isinstance(withheld, str) and withheld:
+            notes.append(f"This agent {withheld}")
         if notes:
             result = "\n".join([*notes, result])
 
@@ -264,4 +297,18 @@ def spawn_status(name: str, args: dict[str, Any]) -> str:
         reason, _ = redact_exfiltration_urls(str(d["error"]))
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
-    return out
+    if (
+        spawn_params
+        or (isinstance(meta, dict) and meta)
+        or d.get("done") is not True
+        or d.get("outcome") != "completed"
+        or len(sanitize_string(out)) > MAX_RESPONSE_LEN
+    ):
+        # Only a completed run whose whole sanitized reply fits the response
+        # cap can settle its completion event.
+        return out
+    # A full read of a finished run hands the parent the result its completion
+    # event carries, so that event is settled once this reply is written.
+    from kiro_crew.subagent_read_collected import answer_full_read
+
+    return answer_full_read(out, agent_id)

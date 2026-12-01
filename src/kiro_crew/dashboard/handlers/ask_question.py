@@ -46,6 +46,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.agent_sdk import fits_tool_result
+from kiro_crew.dashboard.app_token_refusal import app_token_refusal
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
@@ -95,8 +96,8 @@ def _deny_app_token(request: web.Request, operation: str) -> web.Response | None
 
     Denying app tokens outright also removes the need to bind each pending
     ``ask_id`` to an originating app: with only dashboard-user tokens accepted,
-    the sole party that can answer is the single dashboard owner — the actor the
-    card is addressed to.
+    the parties that can answer are the owner and the Shared Crew collaborators
+    the card is addressed to (``_deny_non_collaborator``).
 
     Callers are the dashboard UI answering or dismissing a card, so no
     legitimate caller is an app.
@@ -115,12 +116,12 @@ def _deny_app_token(request: web.Request, operation: str) -> web.Response | None
         )
     except Exception:
         logger.warning("SEL audit failed for app-token denial", exc_info=True)
-    return web.json_response(
-        {
-            "error": "app token not permitted for this endpoint",
-            "code": "app_token_forbidden",
-        },
-        status=403,
+    return app_token_refusal(
+        "use the owner-wide /api/ask-question routes",
+        "Question cards are answered in the dashboard. An app reads and answers the "
+        "cards of a session it owns through the /api/chat/slots/{slot}/question routes, "
+        "which need permissions.sessionApproval and a permissions.api entry that covers "
+        "them.",
     )
 
 
@@ -169,7 +170,7 @@ def _deny_non_owner(request: web.Request, operation: str) -> web.Response | None
 #: The refusal a Crew Mode worker's ``ask_question`` gets: its conductor answers it.
 CREW_WORKER_ASK_CODE = "crew_worker_asks_conductor"
 CREW_WORKER_ASK_ERROR = (
-    "You are a Crew Mode worker, so you do not ask the person directly: your "
+    "You are a conductor mode worker, so you do not ask the person directly: your "
     "conductor answers your questions. Call work_report with status 'question' "
     "(reason 'needs_human' when only the person can decide) and say what you need "
     "in the summary. Your conductor answers, or asks the person in its own chat, "
@@ -181,7 +182,7 @@ CREW_WORKER_ASK_ERROR = (
 #: the person), and learns why no answer comes yet: the question waits on the
 #: ledger, and the worker's own pane tells the person to reopen the conductor.
 CREW_WORKER_ASK_CLOSED_ERROR = (
-    "You are a Crew Mode worker, so you do not ask the person directly. Your "
+    "You are a conductor mode worker, so you do not ask the person directly. Your "
     "conductor's tab is closed right now. Call work_report with status 'question' "
     "(reason 'needs_human' when only the person can decide) and say what you need "
     "in the summary; your conductor reads it when the person reopens it, and its "
@@ -235,6 +236,25 @@ def _crew_worker_refusal(state: Any, slot_key: str, session_key: str) -> web.Res
         },
         status=409,
     )
+
+
+def _deny_non_collaborator(request: web.Request, operation: str) -> web.Response | None:
+    """Require the owner or a Shared Crew collaborator. Returns 403 or None.
+
+    Reading, answering and dismissing a question card is a collaboration right:
+    every collaborator sees the card and the first valid answer wins through the
+    shared decision registry. ``collaborators.is_collaborator_request`` admits the
+    owner (``is_owner_dashboard_request``) and a dashboard session whose verified
+    actor a membership boundary admitted (an allowlisted tailnet login behind
+    serve, or an enterprise assertion). Every caller the owner gate refuses for
+    another reason, a Slack-allowlist dashboard token among them, is refused here
+    exactly as before.
+    """
+    from kiro_crew.shared_crew.collaborators import is_collaborator_request
+
+    if is_collaborator_request(request):
+        return None
+    return _deny_non_owner(request, operation)
 
 
 async def api_ask_question(request: web.Request) -> web.Response:
@@ -325,7 +345,22 @@ async def api_ask_question(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     if answers is None:
         return web.json_response({"status": "timeout", "ask_id": ask_id})
+    _answer_reaches_turn(state, session_key)
     return web.json_response({"status": "answered", "ask_id": ask_id, "answers": answers})
+
+
+def _answer_reaches_turn(state: Any, session_key: str) -> None:
+    """Someone answered the turn's question card: those words now reach the turn.
+
+    The answer goes back to the model as tool output, so a linked turn a shared
+    Slack user opened now carries someone else's words too, and its approval cards
+    go back to the owner alone (``slack.turn_requester``).
+    """
+    from kiro_crew.slack.turn_requester import forget_turn_requester
+
+    slot = (getattr(state, "_slots", None) or {}).get(_slot_key_from_session(session_key))
+    if slot is not None:
+        forget_turn_requester(slot)
 
 
 def pending_question_cards(state: DashboardState, slot_key: str | None = None) -> list[dict]:
@@ -388,14 +423,14 @@ async def api_ask_question_pending(request: web.Request) -> web.Response:
       dismiss it (the client no longer knows the ``card_id``) — a stuck state
       that only sending a message could clear.
 
-    Owner-only on the same grounds as the other endpoints: the payload is the
-    question text addressed to the owner.
+    Open to the owner and every collaborator (``_deny_non_collaborator``): the
+    payload is the question text addressed to whoever shares the session.
     """
     state: DashboardState = request.app["state"]
     deny = _deny_app_token(request, "ask_question_pending")
     if deny is not None:
         return deny
-    deny = _deny_non_owner(request, "ask_question_pending")
+    deny = _deny_non_collaborator(request, "ask_question_pending")
     if deny is not None:
         return deny
     out = pending_question_cards(state)
@@ -425,14 +460,14 @@ async def api_ask_question_dismiss(request: web.Request) -> web.Response:
     of that record; the answer half retires through the ordinary user message the
     card's submit sends.
 
-    Owner-only on the same grounds as the other endpoints: it mutates the
-    owner's own session status.
+    Open to the owner and every collaborator (``_deny_non_collaborator``): any of
+    them may retire a card they all see.
     """
     state: DashboardState = request.app["state"]
     deny = _deny_app_token(request, "ask_question_dismiss")
     if deny is not None:
         return deny
-    deny = _deny_non_owner(request, "ask_question_dismiss")
+    deny = _deny_non_collaborator(request, "ask_question_dismiss")
     if deny is not None:
         return deny
     try:
@@ -552,10 +587,50 @@ def _parse_answer_body(
 
 
 def _resolve_or_not_found(
-    state: DashboardState, ask_id: str, answers: dict[str, str] | None, reason: str | None
+    state: DashboardState,
+    ask_id: str,
+    answers: dict[str, str] | None,
+    reason: str | None,
+    *,
+    request: web.Request | None = None,
+    body: dict | None = None,
 ) -> web.Response:
-    """Resolve *ask_id* and answer ``{"ok": true}``, or the 404 for a gone ask."""
-    if not state.resolve_question(ask_id, answers, reason=reason):
+    """Resolve *ask_id* and answer ``{"ok": true}``, or the 404 for a gone ask.
+
+    With *request* (the browser answer route), the verified responder and the
+    body's ``response_id`` ride into the resolution through the shared decision
+    registry, so two collaborators answering at once settle it once.
+    """
+    responder = None
+    response_id = ""
+    if request is not None:
+        from kiro_crew.shared_crew import decisions as shared_decisions
+
+        response_id, response_id_ok = shared_decisions.read_response_id(body or {})
+        if not response_id_ok:
+            return web.json_response(
+                {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
+            )
+        responder = shared_decisions.request_principal(request)
+    if not state.resolve_question(
+        ask_id, answers, reason=reason, responder=responder, response_id=response_id
+    ):
+        if request is not None:
+            # A different answer that lost the race is audited as the conflict.
+            late = shared_decisions.decisions_for(state)
+            decision_id = shared_decisions.question_decision_id(ask_id)
+            settled = shared_decisions.lost_race_reply(
+                (
+                    late.classify_late(
+                        decision_id, response_id, shared_decisions.request_principal(request)
+                    )
+                    if response_id
+                    else late.classify(decision_id, response_id)
+                ),
+                response_id,
+            )
+            if settled is not None:
+                return shared_decisions.respond(settled)
         recorded_reason = state.recent_question_resolutions().get(ask_id)
         if recorded_reason:
             return web.json_response(
@@ -586,7 +661,7 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
     deny = _deny_app_token(request, "ask_question_answer")
     if deny is not None:
         return deny
-    deny = _deny_non_owner(request, "ask_question_answer")
+    deny = _deny_non_collaborator(request, "ask_question_answer")
     if deny is not None:
         return deny
     ask_id = request.match_info["ask_id"]
@@ -602,7 +677,7 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
     if isinstance(parsed, web.Response):
         return parsed
     answers, reason = parsed
-    return _resolve_or_not_found(state, ask_id, answers, reason)
+    return _resolve_or_not_found(state, ask_id, answers, reason, request=request, body=body)
 
 
 # ── Agent asks: the blocking MCP ``ask_question`` ─────────────────────────────
@@ -761,6 +836,22 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             },
             status=429,
         )
+    if clients:
+        # The open card, as a note a chat app can carry (behind the
+        # bridge_approvals preview); scheduled, never awaited.
+        from kiro_crew.notifications.bridge_question_note import schedule_pending_question
+
+        opened = state._agent_asks.get(ask_id) or {}
+        slot = state._slots.get(slot_key)
+        schedule_pending_question(
+            state,
+            ask_id=ask_id,
+            slot_key=slot_key,
+            session_key=session_key,
+            questions=opened.get("questions") or questions,
+            session_title=str(getattr(slot, "display_title", "") or ""),
+            ttl_s=float(state._AGENT_ASK_WINDOW_DEFAULT),
+        )
     return web.json_response({"ask_id": ask_id if clients else "", "clients": clients})
 
 
@@ -791,6 +882,8 @@ async def api_agent_ask_wait(request: web.Request) -> web.Response:
             {"error": "no such ask for this session", "code": "question_not_found"},
             status=404,
         )
+    if isinstance(outcome, dict) and outcome.get("status") == "answered":
+        _answer_reaches_turn(state, session_key)
     return web.json_response(outcome)
 
 

@@ -40,7 +40,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -60,6 +67,7 @@ vi.mock('../pages/chat/ChatSettings', () => ({
 const mocks = vi.hoisted(() => ({
   createChatSlot: vi.fn(), listInstances: vi.fn(), chatFolders: vi.fn(),
   instancesCapabilities: vi.fn(), crewPeerPost: vi.fn(), dashboardConfig: vi.fn(),
+  listApps: vi.fn(), prepareAppSession: vi.fn(), chatSlotProject: vi.fn(),
 }))
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -92,7 +100,7 @@ import { PREVIEW_REMOTE_CREW_CHAT } from '../utils/previewFlags'
 import enManual from '../i18n/locales/en.manual.json'
 import { openCrewWindow, closeCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 
-function renderSidebar(opts: { warm?: Record<string, unknown>; defaultAgent?: string; onOpenPeerSession?: (id: string, key: string) => void; connected?: boolean; folders?: ChatFolder[] } = {}) {
+function renderSidebar(opts: { warm?: Record<string, unknown>; defaultAgent?: string; onOpenPeerSession?: (id: string, key: string) => void; connected?: boolean; folders?: ChatFolder[]; apps?: unknown[] } = {}) {
   const store = createTestStore({
     dashboard: {
       // The creators are gateway-gated, so a case asserting a create reaches the
@@ -113,6 +121,8 @@ function renderSidebar(opts: { warm?: Record<string, unknown>; defaultAgent?: st
   // alone is replaced by the Proxy's default [] mid-test.
   mocks.chatFolders.mockResolvedValue(opts.folders ?? [])
   qc.setQueryData(['chat-folders'], opts.folders ?? [])
+  mocks.listApps.mockResolvedValue(opts.apps ?? [])
+  qc.setQueryData(['apps'], opts.apps ?? [])
   const view = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -147,6 +157,12 @@ function findCreateMenuItem(label: string | RegExp) {
   return screen.findByRole('menuitem', { name: label })
 }
 
+/** Move focus onto a menu row inside act(): Radix flips the row's highlight
+ *  state on focus and blur, so a bare `.focus()` lands after the last barrier. */
+function focusRow(row: HTMLElement) {
+  act(() => { row.focus() })
+}
+
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
@@ -171,6 +187,33 @@ afterEach(() => {
 })
 
 describe('create-button caret menu', () => {
+  const workspaceApp = (enabled: boolean, name = 'ws') => ({
+    name, enabled,
+    manifest: { contributes: { sessionCreateItems: [{ id: 'new-workspace', label: `New ${name} session`, endpoint: `/api/apps/${name}/create` }] } },
+  })
+
+  it('lists an enabled app\'s session row with its app named, and creates on its project', async () => {
+    mocks.prepareAppSession.mockResolvedValue({ project_dir: '/mnt/ws' })
+    renderSidebar({ apps: [workspaceApp(true), workspaceApp(false, 'off')] })
+    openCreateMenu()
+    const row = await findCreateMenuItem(/New ws session/)
+    expect(row.textContent).toContain('ws')
+    expect(screen.queryByRole('menuitem', { name: /New off session/ })).toBeNull()
+    fireEvent.click(row)
+    await waitFor(() => expect(mocks.createChatSlot.mock.calls.at(-1)?.[14]).toBe('/mnt/ws'))
+    expect(mocks.chatSlotProject).not.toHaveBeenCalled()
+    expect(mocks.prepareAppSession).toHaveBeenCalledWith(expect.objectContaining({ app: 'ws', endpoint: '/api/apps/ws/create' }))
+  })
+
+  it('creates no session when the app answers without a project', async () => {
+    mocks.prepareAppSession.mockResolvedValue({})
+    renderSidebar({ apps: [workspaceApp(true)] })
+    openCreateMenu()
+    fireEvent.click(await findCreateMenuItem(/New ws session/))
+    expect(await screen.findByTestId('new-chat-error')).toBeTruthy()
+    expect(mocks.createChatSlot).not.toHaveBeenCalled()
+  })
+
   it('lists "New chat" in the caret menu', async () => {
     renderSidebar()
     openCreateMenu()
@@ -242,7 +285,7 @@ describe('create-button caret menu', () => {
     await findCreateMenuItem('New chat')
     expect(screen.queryByTestId('open-crew-members')).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /^Mates\b/ })).toBeNull()
-    expect(screen.queryByText(/Opens the Mates page/)).toBeNull()
+    expect(screen.queryByText(/Opens the Bots page/)).toBeNull()
     expect(screen.queryByText(/Opens Settings first/)).toBeNull()
     expect(screen.queryByTestId('new-crew-chat')).toBeNull()
     expect(screen.queryByText('New Crew Mode chat')).toBeNull()
@@ -324,10 +367,10 @@ describe('create-button caret menu', () => {
     fireEvent.click(await screen.findByTestId('new-chat-on-crew-i-nobita'))
     await waitFor(() => expect(mocks.crewPeerPost).toHaveBeenCalled())
     // The user opens another crew session while the create is in flight.
-    openCrewWindow({ instanceId: 'i-other', key: 'elsewhere' })
+    act(() => { openCrewWindow({ instanceId: 'i-other', key: 'elsewhere' }) })
     await act(async () => { finish({ key: 'peer-new-1' }) })
     expect(JSON.parse(sessionStorage.getItem('kirocrew.crewWindow') || 'null')).toEqual({ instanceId: 'i-other', key: 'elsewhere' })
-    closeCrewWindow()
+    act(() => { closeCrewWindow() })
   })
 
   it('refuses a crew create across a version mismatch before minting anything', async () => {
@@ -360,19 +403,19 @@ describe('create-button caret menu', () => {
       fireEvent.keyDown(trigger, { key: 'ArrowRight' })
     }
     let row = await screen.findByTestId('new-chat-on-crew-i-nobita')
-    row.focus()
+    focusRow(row)
     await user.keyboard('{Enter}')
     const alert = await screen.findByTestId('new-chat-on-crew-error')
     expect(mocks.crewPeerPost).toHaveBeenCalledTimes(1)
 
     row = await screen.findByTestId('new-chat-on-crew-i-nobita')
-    row.focus()
+    focusRow(row)
     await user.keyboard('{Enter}')
     await waitFor(() => expect(mocks.crewPeerPost).toHaveBeenCalledTimes(2))
     await screen.findByTestId('new-chat-on-crew-error')
 
     row = await screen.findByTestId('new-chat-on-crew-i-nobita')
-    row.focus()
+    focusRow(row)
     await user.keyboard('{ArrowDown}')
     const handoff = screen.getByRole('menuitem', { name: /^Ask the agent$/i })
     expect(handoff).toHaveFocus()

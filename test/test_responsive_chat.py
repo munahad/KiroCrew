@@ -49,6 +49,19 @@ def fixture(tmp_path, monkeypatch):
     return state, slot, request, cfg, binding, claims
 
 
+class _OwnerRequest(dict):
+    """The owner's dashboard request for a path that skips ``eligible``.
+
+    ``accept`` and ``_steer_first`` read the owner predicate for the turn's owner
+    mark, so the double carries the claims by key (``user`` / ``app``) and the
+    state under ``.app`` like the real request does.
+    """
+
+    def __init__(self, state):
+        super().__init__(user="local-app", app="")
+        self.app = {"state": state}
+
+
 def _busy(slot):
     slot.task = asyncio.get_running_loop().create_future()
     rc.begin_turn(slot, protected=False)
@@ -107,6 +120,25 @@ async def test_a_waiting_send_evicted_from_the_window_reuses_its_written_row(fix
     assert not any(existing is row for existing in slot.messages)
     assert rc.reusable_row(slot, [entry], "New question") is row
     assert rc.row_already_written(slot, entry)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_send_keeps_its_paste_blocks_on_the_entry_and_the_row(fixture):
+    """A bot's chat queues every send, so the queue entry is the only way the
+    collapsed paste reaches the row; without it the row draws the whole paste."""
+    _, slot, request, *_ = fixture
+    _busy(slot)
+    pasted = "| a | b |\n| - | - |\n| 1 | 2 |\n- item one\n- item two"
+    block = {"id": "p1", "seq": 1, "lines": 5, "content": pasted}
+    message = f"{pasted}\nplease look"
+    stray = {"id": "p2", "seq": 2, "lines": 1, "content": "text the message never held"}
+    await rc.accept(request, slot, message, {"sendId": "send-a", "pastes": [block]})
+    await rc.accept(request, slot, message + "!", {"sendId": "send-b", "pastes": [block, stray]})
+    first, second = slot._queue
+    assert first["meta"]["pastes"] == [block]
+    assert "pastes" not in second["meta"], "a list with a block outside the text is refused whole"
+    assert first["_responsive_row"]["meta"]["pastes"] == [block]
+    slot.task.cancel()
 
 
 @pytest.mark.asyncio
@@ -584,7 +616,7 @@ async def test_real_turn_keeps_a_waiting_send_where_it_was_sent(fixture, tmp_pat
     state, client = _runner_state(tmp_path)
     slot = _slot("responsive-order")
     state._slots[slot.key] = slot
-    request = SimpleNamespace(app={"state": state})
+    request = _OwnerRequest(state)
     client.client = SimpleNamespace(
         pop_pending_oauth_requests=lambda: [],
         awaiting_permission=False,
@@ -660,7 +692,7 @@ async def test_real_running_turn_hands_one_message_to_same_parent(fixture, tmp_p
     state, client = _runner_state(tmp_path)
     slot = _slot("responsive-handoff")
     state._slots[slot.key] = slot
-    request = SimpleNamespace(app={"state": state})
+    request = _OwnerRequest(state)
     inner = SimpleNamespace(
         pop_pending_oauth_requests=lambda: [],
         awaiting_permission=False,

@@ -1,18 +1,22 @@
-import { useEffect, useState, lazy, Suspense, type ReactNode } from 'react'
+import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
-import { kiroUsageSegment } from './kiroUsageReadout'
+import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
 import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
-import { Bell, Menu, Plug, Unplug } from 'lucide-react'
+import { ResourcePostureChip } from './resourcePostureChip'
+import { Bell, Loader2, Menu, Plug, Unplug } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { isWinElectron } from '../../lib/electron'
 import { setNativeBadgeCount } from '../platform/electronBridge'
 import { SELECTION_INERT_ATTR } from '../../pages/chat/useSelectionInertOverlays'
+import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 import ErrorBoundary from '../../components/ErrorBoundary'
+import ErrorNotice from '../../components/ErrorNotice'
 import { useNotificationSheet, NotificationSheet } from '../notifications/notificationSheet'
 import InstanceTabBar from '../../components/InstanceTabBar'
 import { getTopBarWidgets } from '../../apps/topBarWidgets'
 import { getCapsuleSegments } from '../../apps/capsuleSegments'
 import { useNavShortcutHint } from '../../hooks/useNavShortcutHint'
+import HoverTip from '../../components/HoverTip'
 import { Glass } from '../../components/Glass'
 import WindowsTitlebarMenu from '../../components/WindowsTitlebarMenu'
 import { i18nT } from '../../i18n/t'
@@ -20,6 +24,13 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { GuideRevealScope } from '../../guide/GuideRevealScope'
 import type { AppShell } from '../appShell'
 import { hiddenChromeProps } from '../focus/focusChrome'
+import { MilestonesPill } from '../../components/milestones/MilestonesIndicator'
+import MilestonesSheet from '../../components/milestones/MilestonesSheet'
+import { useExplorePreviewSwitch } from '../../components/milestones/useMilestones'
+import { useExplorePreview } from '../../hooks/usePreviewFlag'
+import { isEmbeddedPane } from '../../lib/embedded'
+import { useAppSelector } from '../../store'
+import { relayHeaderInFront } from '../../store/instancesSlice'
 import { zoneLabel } from '../layout/barItems'
 import { forwardBarContextMenu } from '../layout/barContextMenu'
 import { BarGrid } from '../layout/barGridView'
@@ -28,6 +39,21 @@ import { SAMPLE_BADGES, SEND_FEEDBACK_EVENT, useStatusPlace } from '../../lib/sh
 // Lazy, like App.tsx's update-found popup: the pill renders nothing without an update,
 // so its code rides the on-demand chunk instead of the app core.
 const UpdatePill = lazy(() => import('../../components/UpdatePill'))
+// The crew switcher's Remote Crews window: lazy, since it is closed almost always.
+const RemoteCrewsWindow = lazy(() => import('../../components/remoteCrewsWindow'))
+// The switcher with its Team Crews group, lazy so the relay list's code stays
+// out of the app core. The group renders nothing while the relay viewer is off.
+const TeamCrewsSwitcher = lazy(() => import('../../components/TeamCrewsGroup'))
+
+/** The Crew switcher with Team Crews (the plain one until its code loads); an SSH
+ *  pane's own bar lists the Remote Crews its window relays (lib/paneRelayCrews.ts). */
+function CrewSwitcher() {
+  return !isEmbeddedPane() ? (
+    <Suspense fallback={<InstanceTabBar variant="inline" />}>
+      <TeamCrewsSwitcher variant="inline" />
+    </Suspense>
+  ) : <InstanceTabBar variant="inline" />
+}
 
 // Corner radius, in px, of the top bar's Liquid Glass pills (the search
 // trigger, the readout capsule; components/FeedbackPill.tsx carries the same
@@ -54,10 +80,12 @@ const TOPBAR_PILL_RADIUS = 12
  *  hamburger therefore shows by default and the swap happens on the img's
  *  `load` event, never on an assumption: `loadedSrc` records WHICH src loaded,
  *  so a branding/theme change falls back to the hamburger until the new asset
- *  proves itself, and an `error` clears the record. The img stays mounted
- *  (display:none) while hidden so the browser still fetches it. The hamburger
- *  sits in a w-6 box matching the img, keeping the 40px tap target and the
- *  16px page-gutter alignment identical through the swap. */
+ *  proves itself, and an `error` clears the record. The logo stays mounted
+ *  (display:none) while hidden so the browser still fetches it, and renders
+ *  through PackLoaderImage so an animated pack logo holds its first frame
+ *  under reduced motion. The hamburger sits in a w-6 box matching the logo,
+ *  keeping the 40px tap target and the 16px page-gutter alignment identical
+ *  through the swap. */
 export function MobileNavGlyph({ avatar }: { avatar: string }) {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
   const showLogo = !!avatar && loadedSrc === avatar
@@ -69,7 +97,7 @@ export function MobileNavGlyph({ avatar }: { avatar: string }) {
         </span>
       )}
       {!!avatar && (
-        <img src={avatar} alt="" aria-hidden="true" onLoad={() => setLoadedSrc(avatar)} onError={() => setLoadedSrc(null)} className={`w-6 h-6 rounded-md shrink-0 object-contain transition-transform duration-300 group-hover:rotate-[-8deg] ${showLogo ? '' : 'hidden'}`} />
+        <PackLoaderImage src={avatar} onLoad={() => setLoadedSrc(avatar)} onError={() => setLoadedSrc(null)} className={`w-6 h-6 rounded-md shrink-0 object-contain transition-transform duration-300 group-hover:rotate-[-8deg] ${showLogo ? '' : 'hidden'}`} />
       )}
     </>
   )
@@ -81,8 +109,14 @@ export function MobileNavGlyph({ avatar }: { avatar: string }) {
  * (portaled to the body-level overlay root to escape the topbar's
  * backdrop-filter containing block); clicking an item slides out a detail panel. The full page is
  * preserved at /notifications via the popover's "Open inbox" link.
+ *
+ * `hidden` leaves the button out and keeps the rest: the sheet's hook (the
+ * notes, the banner the sheet portals, a banner tap's way into the sheet) and
+ * the dock badge. The local bar sets it above a relay Crew that draws its own
+ * bell, so the window shows one bell while local notes still raise a banner
+ * and count on the dock.
  */
-export function NotificationsBellButton() {
+export function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
   // The Notifications surface is `hiddenFromNav`, so this bell — not a rail row —
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
@@ -91,9 +125,8 @@ export function NotificationsBellButton() {
   const { items, open, containerRef, bellRef } = sheet
   // Badge counts attention-worthy rows only (RFC Phase 3): passive and
   // muted-channel (silenced) rows are excluded, mirroring the backend's
-  // _unread_count semantics.
+  // unread_count semantics.
   const unacked = items.filter(n => !n.acked && n.priority !== 'passive' && !n.silenced)
-
   // Prototype: production's sample count (66) as a fixed number.
   const shownCount = SAMPLE_BADGES?.bell ?? unacked.length
 
@@ -103,21 +136,17 @@ export function NotificationsBellButton() {
   }, [unacked.length])
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative" data-testid="notifications-bell-host">
+      {!hidden && (
+      <HoverTip label={shownCount > 0 ? i18nT('app.notification_count', { count: shownCount }) : i18nT('app.notifications')}>
       <button
         className={`flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 relative ${open ? 'text-accent' : 'text-muted hover:text-text'}`}
         onClick={sheet.toggle}
-        // Chord declared to assistive tech ONLY, deliberately not in the tooltip.
-        // The render-time i18n gate scans `TEXT_ATTRS` (render-scan.mjs:293 --
-        // title, aria-label, placeholder, alt, aria-placeholder) for Latin runs
-        // under the en-XA pseudolocale, and its attribute branch (:499) has no
-        // opaque escape: the `[data-i18n-opaque]` / `kbd` exemption applies to
-        // ELEMENTS, so a keycap can be exempted in text but never inside an
-        // attribute value. A chord appended here read as 220 untranslated-attribute
-        // findings. `aria-keyshortcuts` is not in that list and is the standards
-        // declaration anyway, so the non-visual route survives; the VISIBLE hint
-        // stays a rail affordance, where it can be marked opaque.
-        title={shownCount > 0 ? i18nT('app.notification_count', { count: shownCount }) : i18nT('app.notifications')}
+        // Chord declared to assistive tech ONLY, deliberately not in the hover
+        // hint (navShortcutHint.test.tsx pins it): the hint is the base copy, and
+        // `aria-keyshortcuts` is the standards declaration, so the non-visual
+        // route survives. The VISIBLE chord stays a rail affordance, where the
+        // render-time i18n gate's `kbd` / `[data-i18n-opaque]` escape can mark it.
         aria-label={i18nT('app.notifications')}
         {...uiLocation('shell.notifications', bellRef)}
         aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
@@ -131,6 +160,8 @@ export function NotificationsBellButton() {
           </span>
         )}
       </button>
+      </HoverTip>
+      )}
       {/* The sheet's scope owner, outside the sheet's own open conditional. */}
       <GuideRevealScope id="menu:shell.notifications" open={open}>
         <NotificationSheet sheet={sheet} />
@@ -148,9 +179,9 @@ export function NotificationsBellButton() {
  */
 export function ShellHeader({ shell }: { shell: AppShell }) {
   const {
-    connected, updateAvailable, authRequired, gatewayStatusMsg, focusChromeInert, colorTheme, resolvedMode, branding, avatar, isMobile,
-    focusActive, topPeek, topPeekSurface, topChromeShown,
-    setKiroUsageOpen, kiroUsageState, usageSegmentHidden, metrics, capsuleCollapsed, setCapsuleCollapsed,
+    connected, gatewayConnecting, updateAvailable, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusChromeInert, colorTheme, resolvedMode, branding, avatar, isMobile,
+    focusActive, topPeek, topPeekSurface, topChromeShown, topbarSearch, relayPaneHeader,
+    setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
     requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen,
   } = shell
@@ -167,17 +198,25 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   const statusTop = useStatusPlace() === 'top'
   // The readout capsule (connection, metrics, credits). Desktop only, and
   // only while status is in the top bar, where the bar grid draws it.
-  const statusCapsule = !isMobile && statusTop ? (() => {
-            const offline = !connected
+  // Checkpoint 68 (note 58): main's relay pane forms, Explore and the
+  // offline/connecting text, all carried by the movable Status item.
+  const paneForm = relayPaneHeader
+  const tabStripOnly = useAppSelector(relayHeaderInFront)
+  const explore = useExplorePreview()
+  useExplorePreviewSwitch(explore)
+  // Note 56: main's "Show search in the top bar" still hides search.
+  const searchHidden = !isMobile && (!topbarSearch || tabStripOnly)
+  const statusCapsule = !isMobile && statusTop && !tabStripOnly ? (() => {
+            const offline = !connected && !gatewayConnecting
             // `gatewayStatusMsg` (useAppShell) is the announced cause; see its
             // comment for why auth wording wins over transport state. It mirrors
-            // the branch the button `title` already uses (minus the
+            // the branch the button's hint already uses (minus the
             // collapse-toggle suffix, which is interaction text, not a status
             // cause).
             // The connection dot doubles as the capsule collapse toggle, so its
             // accessible name must name that action -- not just the gateway
-            // state. title and aria-label share this composed value; the
-            // role="status" live region stays pure gatewayStatusMsg (a status
+            // state. The hint and aria-label share this composed value; the
+            // role="status" live region stays pure gatewayStatusAnnounce (a status
             // region announces the connection cause, not the button's toggle
             // affordance, which would speak "click to collapse" on every
             // reconnect).
@@ -196,46 +235,51 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             // Padding + negative margin keep a usable hit target without
             // growing the visual dot.
             segments.push(
+              <HoverTip key="conn" label={capsuleActionMsg} className="tb-capsule-keep">
               <button
-                key="conn"
-                className="flex items-center justify-center p-1.5 -m-1.5 rounded-full bg-transparent border-none cursor-pointer shrink-0"
+                className="flex items-center justify-center -mx-1 -my-0.5 px-1.5 py-0.5 rounded-md bg-transparent border-none cursor-pointer shrink-0"
                 onClick={() => { pulseCapsuleLayout(); setCapsuleCollapsed(c => !c) }}
-                title={capsuleActionMsg}
                 aria-label={capsuleActionMsg}
                 aria-expanded={!capsuleCollapsed}
               >
                 {/* The glyph's SHAPE carries the state (WCAG 1.4.1): a plug when
-                    connected, an unplugged plug when offline. Colour is only
-                    the second cue, so a red/green colour-blind reader still
-                    sees the state without hovering. */}
-                {offline
+                    connected, an unplugged plug when offline, a spinner while
+                    the first socket is still opening. Colour is only the
+                    second cue, so a red/green colour-blind reader still sees
+                    the state without hovering. */}
+                {/* A relay Crew window still retrying spins in the warn colour:
+                    it is reconnecting on its own, which is not an outage. */}
+                {relayRetrying
+                  ? <Loader2 aria-hidden="true" data-conn-state="reconnecting" size={12} strokeWidth={2.25} className="text-[var(--warn)] animate-spin motion-reduce:animate-none" />
+                  : offline
                   ? <Unplug aria-hidden="true" data-conn-state="offline" size={12} strokeWidth={2.25} className="text-danger transition-colors duration-300 animate-pulse [animation-iteration-count:3]! motion-reduce:animate-none" />
-                  : <Plug aria-hidden="true" data-conn-state="connected" size={12} strokeWidth={2.25} className="text-ok transition-colors duration-300" />}
+                  : gatewayConnecting
+                    ? <Loader2 aria-hidden="true" data-conn-state="connecting" size={12} strokeWidth={2.25} className="text-muted animate-spin motion-reduce:animate-none" />
+                    : <Plug aria-hidden="true" data-conn-state="connected" size={12} strokeWidth={2.25} className="text-ok transition-colors duration-300" />}
                 {/* Live-region announcement lives in its own hidden span:
                     role="status" on the button itself would override its
                     implicit button role for screen readers. */}
-                <span role="status" className="sr-only">{gatewayStatusMsg}</span>
+                <span role="status" className="sr-only">{gatewayStatusAnnounce}</span>
               </button>
+              </HoverTip>
             )
             // Resource pressure indicator — always visible when tight/critical
             if (sysMetrics?.posture && sysMetrics.posture !== 'ample' && sysMetrics.posture !== 'unknown') {
               segments.push(
-                <span
+                <ResourcePostureChip
                   key="resource-health"
-                  className={`${seg} flex items-center gap-1 text-[11px] ${sysMetrics.posture === 'critical' ? 'text-danger' : 'text-warn'}`}
-                  title={sysMetrics.posture === 'critical'
-                    ? i18nT('app.resource_posture_tooltip_critical', { gb: sysMetrics.availableGb?.toFixed(1) ?? '?' })
-                    : i18nT('app.resource_posture_tooltip_tight', { gb: sysMetrics.availableGb?.toFixed(1) ?? '?' })}
-                >
-                  <span aria-hidden="true" className={`inline-block w-2 h-2 rounded-full ${sysMetrics.posture === 'critical' ? 'bg-danger animate-pulse [animation-iteration-count:3]! motion-reduce:animate-none' : 'bg-warn'}`} />
-                  {!isMobile && <span className="font-medium">{sysMetrics.posture === 'critical' ? i18nT('app.resource_critical') : i18nT('app.resource_tight')}</span>}
-                  {!isMobile && sysMetrics.subagentCap != null && <span className="text-muted text-[10px]">· {i18nT('app.subagent_cap', { cap: String(sysMetrics.subagentCap) })}</span>}
-                </span>
+                  posture={sysMetrics.posture}
+                  availableGb={sysMetrics.availableGb}
+                  subagentCap={sysMetrics.subagentCap}
+                  seg={seg}
+                />
               )
             }
             if (!capsuleCollapsed) {
             if (!isMobile) segments.push(metricsSegment(metrics, seg))
-            const usage = kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUsageOpen }, seg, isMobile)
+            const usage = kiroSignInPrompt
+              ? kiroSignInSegment(openKiroSignIn, seg, isMobile)
+              : kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUsageOpen }, seg, isMobile)
             if (usage) segments.push(usage)
             }
             // Extension slot: downstream-registered capsule segments (e.g. an
@@ -264,8 +308,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                  a pulse: 0.25s right after an intentional collapse/expand
                  click, else 0s so header reflows (panel open/close, resize)
                  snap the capsule into place instead of sliding it. */
+              /* Measured only when the segment list changes, the one thing
+                 the pulse animates: measuring on every header render forced a
+                 layout of the page inside each task that re-rendered it. */
               <motion.div
                 layout
+                layoutDependency={segments.map(s => (isValidElement(s) ? s.key : '')).join(',')}
                 transition={{ layout: { duration: capsuleLayoutPulse ? 0.25 : 0, ease: 'easeOut' } }}
                 className="flex items-center shrink-0"
               >
@@ -277,15 +325,43 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 <Glass
                   variant="chip"
                   radius={TOPBAR_PILL_RADIUS}
-                  className={`tb-capsule glass-shadow flex items-center gap-2 h-7 px-2.5 ${offline ? 'glass-danger' : ''}`}
+                  className={`tb-capsule glass-shadow flex items-center gap-2 h-7 px-2.5 ${offline && !relayRetrying ? 'glass-danger' : ''}`}
                 >
                   {segments.flatMap((s, i) => (i === 0 ? [s] : [<span key={`sep-${i}`} className="w-px h-3.5 bg-border shrink-0" aria-hidden="true" />, s]))}
                 </Glass>
               </motion.div>
             )
   })() : null
+  // What sits beside the capsule in the Status item: the offline cause in
+  // words, the reconnecting note, metrics errors and Explore (main's order).
+  const statusExtras = !isMobile && statusTop && !tabStripOnly ? (
+    <>
+      {relayRetrying && (
+        <span data-testid="topbar-reconnecting" className="tb-offline-notice shrink-0 flex items-center gap-1.5 text-xs text-muted min-w-0">
+          <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--warn)] shrink-0" />
+          <span className="tb-offline-notice-msg truncate">{i18nT('app.relay_crew_connecting')}</span>
+        </span>
+      )}
+      {!connected && !gatewayConnecting && !authRequired && !relayRetrying && (
+        <ErrorNotice
+          variant="inline"
+          announce={false}
+          noHandoffReason="The gateway is offline, so a hand-off to the agent cannot be delivered."
+          message={gatewayStatusAnnounce}
+          messageClassName="tb-offline-notice-msg"
+          className="tb-offline-notice shrink-0"
+          testId="topbar-offline-notice"
+        />
+      )}
+      <MetricsErrorNotice metrics={metrics} />
+      {explore && <MilestonesPill />}
+    </>
+  ) : null
   return (
     <>
+      {explore && <MilestonesSheet />}
+      {/* The crew switcher's Remote Crews window; a pane asks this window for it. */}
+      {!isEmbeddedPane() && <Suspense fallback={null}><RemoteCrewsWindow /></Suspense>}
       {/* Topbar */}
       {/* stable theming hook — see website/docs/theming-contract.md */}
       <header
@@ -304,11 +380,13 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         // more when those rungs still leave contents overflowing
         // (useTopbarCollapse in useAppShell). Desktop only, on purpose: below 768px the
         // phone header's icon-only search and container rungs already fit.
-        className={`topbar topbar-glass relative pl-2 pr-3${mobileSingle ? ' topbar-single' : ''}${isMobile ? '' : ' tb-measured'}`}
+        className={`topbar topbar-glass relative pl-2 pr-3${mobileSingle ? ' topbar-single' : ''}${isMobile ? ' topbar-phone' : ' tb-measured'}${searchHidden ? ' topbar-no-search' : ''}`}
         // On a phone the chat title is portaled into this bar, above the
         // transcript: inert while a transcript selection is held, so a dragged
         // handle cannot land on the title (useSelectionInertOverlays).
         {...{ [SELECTION_INERT_ATTR]: '' }}
+        data-relay-pane-header={paneForm ? '' : undefined}
+        data-relay-tab-strip-only={tabStripOnly ? '' : undefined}
         // Both z-indexes come from lib/themeDecorLayer.ts, which derives the
         // theme-overlay ceiling from them — the header must outrank pack
         // decoration in both layouts (#7377), and a literal here could drift.
@@ -337,6 +415,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         {...hiddenChromeProps(focusActive && !topChromeShown && focusChromeInert)}
         {...(focusActive ? topPeek.surfaceProps : {})}
       >
+        {tabStripOnly && (
+          <span role="status" className="sr-only" data-testid="tab-strip-gateway-status">{gatewayStatusAnnounce}</span>
+        )}
         {/* Left: mobile menu toggle + inline instance selector. The brand now
             lives in the sidebar (item 1.1). The selector reuses InstanceTabBar's
             visibility rule — it renders nothing unless >=1 remote instance
@@ -401,7 +482,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
           {/* Design exploration: Back/Forward and the remote Crews switcher sit
               here only when Edit layout puts them in the top bar (both start
               in the sidebar). The phone keeps its switcher here. */}
-          <InstanceTabBar variant="inline" />
+          <CrewSwitcher />
           </div>
         </div>
         )}
@@ -456,7 +537,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             <BarGrid
               zone="top"
               shell={shell}
-              renderStatus={() => <span className="flex items-center gap-1.5">{statusCapsule}{statusCapsule && <MetricsErrorNotice metrics={metrics} />}</span>}
+              renderStatus={() => <span className="flex items-center gap-1.5">{statusCapsule}{statusExtras}</span>}
             />
           </div>
           <div ref={metricsGroupRef} data-topbar-actions className={`relative h-full flex items-center gap-1.5 shrink-0${updateAvailable ? ' tb-has-update' : ''}`}>
@@ -600,7 +681,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               (The activity-panel open toggle now lives in the session header,
               beside the pop-out control — see ChatPage — so opening the panel
               no longer narrows this full-width header.) */}
-          <NotificationsBellButton />
+          <NotificationsBellButton hidden={tabStripOnly} />
           </div>
         </div>
         )}
@@ -623,7 +704,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 <UpdatePill showLabel />
               </Suspense>
             )}
-            <NotificationsBellButton />
+            <NotificationsBellButton hidden={tabStripOnly} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" />
           </div>
         )}

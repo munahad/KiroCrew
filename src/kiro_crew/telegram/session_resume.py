@@ -58,7 +58,7 @@ def _picker_keyboard(nonce: str, choices: tuple[SessionChoice, ...]) -> dict:
             or len(callback_data.encode("ascii")) > _CALLBACK_DATA_MAX_BYTES
         ):
             raise ValueError("session picker callback_data exceeds Telegram's limit")
-        label = _safe_telegram_text(f"{index + 1}. {choice.title}", _BUTTON_LABEL_MAX_CHARS)
+        label = _safe_telegram_text(f"{index + 1}. {choice.label}", _BUTTON_LABEL_MAX_CHARS)
         rows.append([{"text": label, "callback_data": callback_data}])
     return {"inline_keyboard": rows}
 
@@ -373,7 +373,8 @@ class TelegramSessionResume:
 
     @staticmethod
     def _parse_choice(data: str) -> tuple[str, int]:
+        """Parse ``s:<nonce>:<index>``; ASCII digits only, as ``int("²")`` raises."""
         parts = data.split(":")
-        if len(parts) != 3 or parts[0] != "s" or not parts[2].isdigit():
+        if len(parts) != 3 or parts[0] != "s" or not (parts[2].isascii() and parts[2].isdigit()):
             return "", -1
         return parts[1], int(parts[2])

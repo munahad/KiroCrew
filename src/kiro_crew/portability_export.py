@@ -4,7 +4,9 @@ The walk that reads the live home by descriptor and refuses a link at any level,
 SQLite backups taken from a checkpointed database, and the session transcripts and their
 companions within the manifest's budget: the session planner and writer
 (:func:`_plan_sessions`, :func:`_write_sessions`) that ``kiro_crew.portability_stream``
-drives when it builds the archive.
+drives when it builds the archive. Also names the installed apps an export does not
+carry (:func:`unbundled_apps`), records them in the manifest (:func:`recorded_apps`) and
+names on import the ones a machine has not set up (:func:`apps_not_set_up`).
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import time
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path, PurePath, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew._sqlite_compat import sqlite3
@@ -39,6 +41,7 @@ from kiro_crew.portability_archive import (
     _TRANSCRIPT_SUFFIX,
     _chat_stem,
     _entry_is_link,
+    _in_rebuildable_dir,
     _is_excluded,
     _is_rotation_header,
     _keep_top_level_transcript,
@@ -47,6 +50,7 @@ from kiro_crew.portability_archive import (
     _transcript_header_verdict,
     logger,
 )
+from kiro_crew.portability_templates import MAX_TEMPLATE_WARNINGS, _clip
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.snapshot import _DB_SIDECAR_GLOBS
 
@@ -67,15 +71,15 @@ def _wal_checkpoint(db_path: Path) -> None:
 def _sqlite_logical_size(src: Path) -> int:
     """The database's logical byte size (``page_count * page_size``), WAL included.
 
-    This is the size :func:`_backup_sqlite` writes into the archive -- the backup
-    copies every committed page, so a store with committed WAL growth is larger
-    than its main file's ``st_size``. The streaming export's pre-pass budgets each
-    database by this, not ``st_size``, so an active store is not undercounted and
-    the planned selection cannot plan an archive that import would then refuse. A
-    read-only connection; a size that cannot be read falls back to ``st_size``.
+    This is the size :func:`_backup_sqlite` writes, which exceeds the main file's
+    ``st_size`` when the WAL holds committed pages, so the export's pre-pass budgets by
+    it and never plans an archive import would refuse. Falls back to ``st_size``.
     """
+    # Imported here so the facade does not serve the name.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        conn = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True)
+        conn = sqlite3.connect(read_only_uri(src), uri=True)
         try:
             page_count = conn.execute("PRAGMA page_count").fetchone()[0]
             page_size = conn.execute("PRAGMA page_size").fetchone()[0]
@@ -101,7 +105,9 @@ def _backup_sqlite(src: Path, dst: IO[bytes]) -> int:
     memory, not the database. The temp file is removed before this
     returns, whether it succeeds or fails.
     """
-    src_conn = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True)
+    from kiro_crew.sqlite_uri import read_only_uri
+
+    src_conn = sqlite3.connect(read_only_uri(src), uri=True)
     try:
         fd, tmp_name = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -142,7 +148,7 @@ def _keep_for_export(rel: PurePath) -> bool:
     # ``EXCLUDE_DIRS`` walk both stop matching -- ``workspace/notes/.env`` was
     # exported on Windows. Rebuilding from ``parts`` keeps the separator the
     # exclusion rules are written against.
-    if _is_excluded(PurePosixPath(*rel.parts)):
+    if _is_excluded(PurePosixPath(*rel.parts)) or _in_rebuildable_dir(rel.parts):
         return False
     return not (rel.parts[0] == "skills" and "auto" in rel.parts)
 
@@ -321,13 +327,19 @@ def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> i
         real = pinned_fs.fd_real_path(fd)
         if real is None:
             return None  # cannot witness containment -> fail closed
+        # `fd_real_path` folds the `\\?\` prefix off `real`; fold the root the same way.
+        root_cmp = platform_compat.strip_extended_length_prefix(root_real)
         try:
-            if os.path.commonpath([real, root_real]) != root_real:
+            if os.path.commonpath([real, root_cmp]) != root_cmp:
                 return None
         except ValueError:  # different drives on Windows
             return None
         if not fenced_ok and is_sensitive_path(real):
             return None
+        # The fence's targets keep the root's own spelling, so ask in that one too.
+        if not fenced_ok and root_cmp != root_real:
+            if is_sensitive_path(root_real + real[len(root_cmp) :]):
+                return None
     except OSError:
         return None
     else:
@@ -385,13 +397,9 @@ def _add_from_fd(zf: zipfile.ZipFile, fd: int, arcname: str) -> None:
     describes the bytes actually archived — not whatever the name pointed at when
     the header was built.
 
-    ``force_zip64`` is not optional here. ``ZipFile.write`` took a name, stat'd it,
-    and turned ZIP64 on by itself for a large source; a streamed entry does not know
-    its size when the header is written, so without this a file over
-    ``zipfile.ZIP64_LIMIT`` raises ``RuntimeError`` part-way through and the export
-    endpoint answers 500. A multi-GiB file under ``workspace/`` is ordinary — a
-    dataset, a model artifact — and must export, so leaving this off would trade
-    one defect for another.
+    ``force_zip64`` is required: a streamed entry does not know its size when the
+    header is written, so a file over ``zipfile.ZIP64_LIMIT`` (an ordinary multi-GiB
+    dataset under ``workspace/``) would raise ``RuntimeError`` part-way through.
     """
     st = os.fstat(fd)
     info = zipfile.ZipInfo(arcname, date_time=_zip_date_time(st.st_mtime))
@@ -422,7 +430,6 @@ _MANIFEST_BASE_RESERVE = 64 * 1024
 _MANIFEST_PER_MEMBER_RESERVE = 64
 
 
-#: A frozen chat selection a streaming export computes before any body byte:
 #: The stem order a streaming export's pre-pass hands the writer, most-recent-first.
 #: The writer judges each stem authoritatively (privacy + running import budget), so
 #: this only steers order; ``None`` lets the writer discover and sort the stems.
@@ -448,17 +455,14 @@ def _write_sessions(
     or grown past the cap after the pre-pass is left out of the archive, not
     exported stale. The returned counts describe what the archive actually holds.
 
-    The archive must pass this build's own import inventory check, so chats are
-    budgeted against the caps import enforces (`_MAX_IMPORT_MEMBERS` and
-    `_MAX_IMPORT_UNCOMPRESSED`), counting every member already in *zf* and a reserve
-    for the manifest. The budget is charged from what each chat ACTUALLY adds to
-    *zf* (``file_size`` is the uncompressed size the import check sums, and a SQLite
-    backup's size includes its committed WAL pages), so a chat that grew since the
-    pre-pass cannot push the archive over the ceiling.
+    Chats are budgeted against the caps import enforces (`_MAX_IMPORT_MEMBERS`,
+    `_MAX_IMPORT_UNCOMPRESSED`), counting every member already in *zf* plus a manifest
+    reserve, so the archive passes this build's own import check. The budget is charged
+    from what each chat ACTUALLY adds to *zf*, so one that grew since the pre-pass
+    cannot push the archive over the ceiling.
 
-    *order* is the stem order to attempt, most-recent-first (the streaming export's
-    pre-pass hands its planned order so the header's skipped count is an estimate of
-    this one). ``None`` discovers and sorts the candidates here.
+    *order* is the stem order to attempt, most-recent-first (the pre-pass's plan);
+    ``None`` discovers and sorts the candidates here.
     """
     stems = order if order is not None else _session_candidates(mc_real)
 
@@ -567,13 +571,9 @@ def _plan_sessions(
 
     Runs before the first body byte of a streaming export, so the handler can send
     the ``X-Kirocrew-Sessions-Skipped-Size`` header. ``order`` is EVERY candidate
-    stem, most-recent-first -- the writer judges each one authoritatively (privacy +
-    the real import budget) in :func:`_write_sessions` under its write lock and
-    counts the withheld and skipped totals the manifest records. ``skipped`` here is
-    only this pass's size estimate for the header: the writer can leave out MORE
-    chats than this predicted (a chat turned private, or grown past the cap) or
-    FEWER (a chat deleted or shrunk between this pass and the write), so the header
-    is an ESTIMATE of what the archive leaves out, not an exact count either way.
+    stem, most-recent-first; :func:`_write_sessions` judges each one under its write
+    lock and counts the totals the manifest records. ``skipped`` is only an estimate:
+    chats can turn private, grow, shrink or be deleted before the write.
 
     *base_members* / *base_bytes* describe the non-session members this export will
     carry, measured stat-only (:func:`_measure_nonsession_footprint`). A SQLite
@@ -655,3 +655,124 @@ def _chat_companions(mc_real: str, stem: str) -> Iterator[tuple[PurePath, int]]:
                 yield rel, fd
         finally:
             os.close(fd)
+
+
+def unbundled_apps() -> tuple[list[str], int]:
+    """The installed apps a whole-install export leaves behind, with their data.
+
+    No export carries an app or its data, so every installed app is named except a
+    built-in that is off (:func:`_named_apps`). Returns ``(names, more)``, sorted
+    case-insensitively and bounded like
+    :func:`~kiro_crew.portability_templates.unbundled_agent_templates`.
+    """
+    names = sorted((app["name"] for app in _named_apps()), key=lambda n: (n.casefold(), n))
+    kept = names[:MAX_TEMPLATE_WARNINGS]
+    return [_clip(n) for n in kept], len(names) - len(kept)
+
+
+#: Most apps a whole-install export records in its manifest for the import to name
+#: (:func:`recorded_apps`), as many as it lists agent templates.
+MAX_RECORDED_APPS = 200
+
+
+def recorded_apps() -> tuple[list[dict[str, Any]], int]:
+    """The apps :func:`unbundled_apps` names, as the export's manifest records them.
+
+    Each is ``{"id", "name", "enabled"}`` in id order, its name clipped, at most
+    :data:`MAX_RECORDED_APPS`, so the import can name the ones the other machine has
+    not set up (:func:`apps_not_set_up`). Returns ``(rows, past_cap)``: *past_cap*
+    counts the named apps past the cap, which the manifest records so the import can
+    say it did not check them.
+    """
+    named = _named_apps()
+    kept = named[:MAX_RECORDED_APPS]
+    return [{**app, "name": _clip(app["name"])} for app in kept], len(named) - len(kept)
+
+
+def _named_apps() -> list[dict[str, Any]]:
+    """Every installed app the export names, in id order: ``{"id", "name", "enabled"}``.
+
+    A folder with no install record is not an installed app (an uninstall that kept
+    the app's data leaves one). A built-in that is off, adopted onto its repository or
+    not, is not named: every install registers it switched off, and nothing on disk
+    tells one the person used from one they never opened. A record that cannot be read
+    is named, as on, never a failed export. ``name`` is what the Apps page shows, the
+    manifest's display name or else the id, so a damaged manifest still names the app.
+    Read-only: it creates no folder, and an unreadable apps folder answers ``[]``,
+    because this feeds warnings and must never fail the export.
+    """
+    from kiro_crew.apps import manager  # noqa: PLC0415 -- the apps family imports heavily
+    from kiro_crew.apps.builtin_adoption import is_adopted_record  # noqa: PLC0415 -- as above
+
+    try:
+        ids = manager._recorded_app_names(manager.apps_dir())
+    except OSError as exc:
+        logger.warning("Export: could not list the installed apps: %s", exc)
+        return []
+    named: list[dict[str, Any]] = []
+    for app_id in ids:
+        try:
+            if not (manager.app_dir(app_id) / manager.INSTALLED_META_FILENAME).is_file():
+                continue
+            record = manager._read_installed(app_id)
+            if (
+                record is not None
+                and not record.enabled
+                and (manager._builtin_owns_install(record) or is_adopted_record(app_id, record))
+            ):
+                continue
+            on = record is None or record.enabled
+        except Exception:  # noqa: BLE001 - app-writable record: unreadable reads as named
+            on = True
+        named.append({"id": app_id, "name": manager._app_display_name(app_id), "enabled": on})
+    return named
+
+
+def apps_not_set_up(manifest: object) -> tuple[list[str], int, int]:
+    """The apps an archive's *manifest* records (:func:`recorded_apps`) that this install
+    has not set up: no install record here, or on there and off here.
+
+    An app that was off there and is installed here is not named, so a restore onto the
+    same machine does not ask to turn on an app the person turned off. A record here
+    that cannot be read counts as installed and off. The manifest is the archive's, so
+    an id that is not an app name is skipped and a name is clipped; an older archive,
+    with no list, names none. Returns ``(names, more, unlisted)``, *names* and *more*
+    bounded like :func:`unbundled_apps`. *unlisted* counts the other machine's apps
+    nothing here checked: the export's ``unbundled_apps_past_cap`` and the list's rows
+    past :data:`MAX_RECORDED_APPS`.
+    """
+    from kiro_crew.apps import manager  # noqa: PLC0415 -- as above
+    from kiro_crew.apps.execution import APP_NAME_RE  # noqa: PLC0415 -- as above
+
+    rows = manifest.get("unbundled_apps") if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict) or not isinstance(rows, list):
+        return [], 0, 0
+    past_cap = manifest.get("unbundled_apps_past_cap")
+    unlisted = max(0, len(rows) - MAX_RECORDED_APPS)
+    if isinstance(past_cap, int) and not isinstance(past_cap, bool) and past_cap > 0:
+        unlisted += past_cap
+    names: list[str] = []
+    for row in rows[:MAX_RECORDED_APPS]:
+        app_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(app_id, str) or APP_NAME_RE.fullmatch(app_id) is None:
+            continue
+        if _set_up_here(manager, app_id, was_on=row.get("enabled") is not False):
+            continue
+        name = row.get("name")
+        names.append(name if isinstance(name, str) and name.strip() else app_id)
+    names.sort(key=lambda n: (n.casefold(), n))
+    kept = names[:MAX_TEMPLATE_WARNINGS]
+    return [_clip(n) for n in kept], len(names) - len(kept), unlisted
+
+
+def _set_up_here(manager: Any, app_id: str, *, was_on: bool) -> bool:
+    """Whether this install has *app_id*, and has it on when it *was_on* there."""
+    try:
+        if not (manager.app_dir(app_id) / manager.INSTALLED_META_FILENAME).is_file():
+            return False
+        if not was_on:
+            return True
+        record = manager._read_installed(app_id)
+    except Exception:  # noqa: BLE001 - app-writable record: unreadable reads as off
+        return False
+    return record is not None and record.enabled

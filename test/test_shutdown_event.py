@@ -19,6 +19,7 @@ import asyncio
 import pytest
 
 import kiro_crew
+from kiro_crew.testing.module_table import load_private_copy
 
 
 def test_shutdown_event_importable_without_running_loop() -> None:
@@ -147,3 +148,19 @@ def test_shutdown_event_get_raises_without_loop() -> None:
         assert "without a running event loop" in str(e)
     finally:
         kiro_crew.shutdown_event.clear()
+
+
+def test_a_reload_keeps_the_event_earlier_importers_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``importlib.reload(kiro_crew)`` (the auto-update) must not split the signal.
+
+    Re-runs a private copy of the package body in its own namespace, which is what
+    a reload does, so the shared ``kiro_crew`` module is never rebound.
+    """
+    module = load_private_copy("kiro_crew", "_kiro_crew_reload_probe", monkeypatch)
+    held = module.shutdown_event
+
+    module.__spec__.loader.exec_module(module)
+    held.set()
+
+    assert module.shutdown_event is held
+    assert module.shutdown_event.is_set()

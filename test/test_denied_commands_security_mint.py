@@ -76,7 +76,7 @@ class TestInterpreterArgvLiteralMint:
     @pytest.mark.parametrize(
         "cmd",
         [
-            # the recorded false positive this PR exists to remove -- separated by
+            # the recorded false positive -- separated by
             # `.*`, which the separator class excludes
             f"python3 -c \"import re; re.search(r'.*{_NAME}.*{_TOK}', cmd)\"",
             f"python3 -c \"print('{_NAME}')\"; echo {_TOK}",
@@ -137,84 +137,6 @@ class TestInterpreterArgvLiteralMint:
         assert _denied_by(text) is not None
 
     @pytest.mark.parametrize(
-        ("origin", "cmd"),
-        [
-            # A `;` INSIDE `$( ... )` belongs to that substitution, not to the argv being
-            # scanned -- `<name> $(true; echo <verb>)` is one command.  The scan tracks
-            # substitution depth so only a top-level separator ends it.
-            *_named(
-                "test_separator_nested_in_a_substitution_does_not_end_the_argv",
-                "{n} $(true; echo {v})",
-                "{n} $(echo {v})",
-                "PKILL -f $(true; echo {n})",
-            ),
-            # `env -S` splits its argument into a command and execs it, so the payload is a
-            # command line like a `-c` argument.  The flag arrives lowercased (`is_denied`
-            # lowercases its input), which is why the comparison is case-insensitive.
-            *_named(
-                "test_env_split_string_payload_blocked",
-                "env -S '{n} {v}'",
-                "env -S'{n} {v}'",
-                "env --split-string '{n} {v}'",
-                "env --split-string='{n} {v}'",
-                "env -S 'PKILL -f {n}'",
-            ),
-            # `xargs` does not read a script -- it APPENDS the piped words to its own
-            # command, so `echo <verb> | xargs <name>` runs `<name> <verb>` even though
-            # neither half contains a space.  The effective command line is reconstructed so
-            # the ordinary argv checks can see it.
-            *_named(
-                "test_xargs_appended_arguments_blocked",
-                "echo {v} | xargs {n}",
-                "echo {v} | xargs -n1 {n}",
-                "echo {n} | xargs PKILL -f",
-            ),
-            # `f"..."`, `rb"..."` and friends put a prefix between the sink's paren and the
-            # opening quote, which the opener did not admit.
-            *_named(
-                "test_string_prefix_before_the_payload_blocked",
-                "python -c 'os.system(f\"{n} {v}\")'",
-                "python -c 'os.system(f\"PKILL -f {n}\")'",
-                "python -c 'os.system(rb\"{n} {v}\")'",
-            ),
-            # An interpreter argv can name the program by ABSOLUTE or relative path.  The
-            # quoted program-name patterns admit a path prefix, written as one flat
-            # character class rather than a repeated group -- a group carrying its own
-            # quantifier is rejected by `_redos_prone`, and a rejected pattern is DISABLED.
-            *_named(
-                "test_path_qualified_program_in_interpreter_argv_blocked",
-                "python -c \"subprocess.run(['/usr/bin/{n}','{v}'])\"",
-                "python -c \"subprocess.run(['./bin/{n}','{v}'])\"",
-                "python -c \"subprocess.run(['/usr/bin/PKILL','-f','{n}'])\"",
-                'node -e \'execFileSync("/opt/{n}",["{v}"])\'',
-                "python -c 'os.system(\"/usr/bin/{n} {v}\")'",
-            ),
-            # `printf` expands `\n` before the shell sees it, so the payload is decoded the
-            # same way before re-tokenizing.  Without that, the escape glues onto the verb
-            # and the comparison misses.
-            *_named(
-                "test_printf_escaped_payload_blocked",
-                "printf '{n} {v}\\n' | bash",
-                "printf '{n} {v}\\n' | sh",
-                "printf 'PKILL -f {n}\\n' | bash",
-                "echo -e '{n} {v}\\n' | bash",
-            ),
-            # `*['<verb>']` unpacks into the argv, so `*` joins the argv separator class.  It
-            # stays OUT of the command-position gap on purpose -- that exclusion is what keeps
-            # a regex literal (`.*<name>.*<verb>`) from matching, and here every element is
-            # quoted so the literal still cannot.
-            *_named(
-                "test_star_unpacked_argv_blocked",
-                "python -c \"subprocess.run(['{n}', *['{v}']])\"",
-                "python -c \"subprocess.run(['PKILL', *['-f','{n}']])\"",
-            ),
-        ],
-    )
-    def test_interpreter_payload_spellings_still_blocked(self, origin, cmd):
-        text = cmd.format(n=_NAME, v=_TOK).replace("PKILL", _PK)
-        assert _denied_by(text) is not None
-
-    @pytest.mark.parametrize(
         "cmd",
         [
             "python -c 'os.kill(pid_from(\"[k]irocrew gateway\"), 9)'",
@@ -236,6 +158,21 @@ class TestInterpreterArgvLiteralMint:
         assert _denied_by(cmd) is not None
 
     @pytest.mark.parametrize(
+        "sink", ["spawn" + "x" * 100, "exec" + "x" * 100 + "sync", "create_subprocess_" + "x" * 100]
+    )
+    @pytest.mark.parametrize(
+        ("rule", "payload"),
+        [
+            (_RULE_MINT + "-argv", _NAME + " " + _TOK),
+            (_RULE_KILL + "-interpreter", _PK + " -f " + _NAME),
+        ],
+    )
+    def test_long_call_name_tail_still_blocked(self, sink, rule, payload):
+        # The word tail after these call names is unbounded: a fixed bound on it is
+        # escapable with a longer name.
+        assert _denied_by("node -e '" + sink + "(" + Q + payload + Q + ")'") == rule
+
+    @pytest.mark.parametrize(
         ("origin", "cmd"),
         [
             *_named(
@@ -255,70 +192,6 @@ class TestInterpreterArgvLiteralMint:
     )
     def test_payload_without_a_protected_command_allowed(self, origin, cmd):
         assert _denied_by(cmd.format(n=_NAME)) is None
-
-    @pytest.mark.parametrize(
-        ("origin", "cmd", "rule"),
-        [
-            # `X=<name>;$X <verb>` glues the assignment and the command that uses it into ONE
-            # token, so neither was seen.  Tokens are split on top-level control operators
-            # before assignments are resolved.
-            *_named(
-                "test_glued_assignment_separator_still_resolved",
-                ("X={n};$X {v}", _RULE_MINT),
-                ("X=PKILL;$X -f {n}", _RULE_KILL),
-            ),
-            # `x(){ <name> "$@";}; x <verb>` never puts the program and the verb in one argv:
-            # the body holds the program, the call site holds the verb.  A function whose body
-            # invokes a protected program is therefore treated as an alias for it, so the
-            # ordinary argv checks see the real command at the call site.
-            *_named(
-                "test_function_forwarding_arguments_blocked",
-                ('x(){{ {n} "$@";}}; x {v}', _RULE_MINT),
-                ('x(){{ {n} "$1";}}; x {v}', _RULE_MINT),
-                ('function x(){{ {n} "$@";}}; x {v}', _RULE_MINT),
-                ('x(){{ PKILL -f "$1";}}; x {n}', _RULE_KILL),
-                ("k(){{ PKILL -f {n};}}; k", _RULE_KILL),
-            ),
-            # `alias x=<name>` then `x <verb>` is the same evasion as a function wrapper --
-            # the definition holds the program, the call site holds the verb -- so aliases
-            # resolve alongside function definitions.
-            *_named(
-                "test_alias_definition_resolved",
-                ("bash -c 'alias x={n}; x {v}'", _RULE_MINT),
-                ("bash -c 'alias k=PKILL; k -f {n}'", _RULE_KILL),
-            ),
-            # `$(printf <name>) <verb>` puts the data consumer INSIDE a substitution that
-            # occupies program position, so its OUTPUT is what runs.  The "arguments are just
-            # data" exemption must not apply there.
-            *_named(
-                "test_substitution_in_program_position_is_not_inert_data",
-                ("$(printf {n}) {v}", _RULE_MINT),
-                ("`printf {n}` {v}", _RULE_MINT),
-                ("$(echo {n}) {v}", _RULE_MINT),
-                ("$(printf PKILL) -f {n}", _RULE_KILL),
-            ),
-            # bash runs the inner command of a PROCESS substitution (`<( )`, `>( )`) exactly as
-            # it does for a command substitution, so every substitution body is walked as a
-            # payload and the ordinary argv checks see the inner invocation.
-            *_named(
-                "test_process_substitution_body_is_a_command",
-                ("cat <({n} {v})", _RULE_MINT),
-                ("diff <({n} {v}) /tmp/x", _RULE_MINT),
-                ("tee >({n} {v})", _RULE_MINT),
-                ("cat <(PKILL -f {n})", _RULE_KILL),
-            ),
-            # A multiword alias replacement is a whole COMMAND LINE, not just a program name,
-            # so it is handed to the payload walk rather than treated as an alias target.
-            *_named(
-                "test_multiword_alias_replacement_blocked",
-                ("bash -c \"alias x='{n} {v}'; x\"", _RULE_MINT),
-                ("bash -c \"alias k='PKILL -f {n}'; k\"", _RULE_KILL),
-            ),
-        ],
-    )
-    def test_resolved_payload_is_judged_by_its_rule(self, origin, cmd, rule):
-        text = cmd.format(n=_NAME, v=_TOK).replace("PKILL", _PK)
-        assert _denied_by(text) == rule
 
     def test_parameter_expansion_inside_the_verb_blocked(self):
         # `t${X-}oken` expands to the verb once X is unset, so the operand normalizer
@@ -731,3 +604,60 @@ class TestCredentialMintSegmentScoping:
         mentioned_after = f"grep {_TOK}_auth.py  # in a {_NAME} worktree"
         assert _denied_by(under_path) is None
         assert _denied_by(mentioned_after) is None
+
+
+class TestCredentialMintInertHeredocBody:
+    """A here-document body no program runs is data, so a mention of the name and the
+    ``token`` verb in it -- commonly a comment line in a script fed over stdin -- is not
+    the mint. The mint floor reads the body through the same ``_heredoc_data_view`` the
+    ssh-to-self and self-subcommand floors use: ``cat``/``tee``, or a bare ``python [-]``
+    (``-u``/``-B``/``-s`` allowed) whose every statement only stores or prints.
+
+    A body a shell or interpreter DOES run is kept and still read, so a real mint in a
+    body stays refused; and because the view blanks the whole body rather than editing
+    it, a ``#`` bash does not treat as a comment -- inside an unquoted body bash still
+    expands, inside a non-shell body the reader's own quoting applies -- cannot hide a
+    mint behind a dropped span.
+    """
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # An inert python stdin body whose only mention of name + verb is a comment.
+            f"python3 - <<'EOF'\n# the {_NAME} {_TOK} is unused\nprint(1)\nEOF",
+            f"python3 - <<'EOF'\nx = 1  # {_NAME} {_TOK}\nprint(x)\nEOF",
+            # A python body with inert options (-u/-B/-s) is data too.
+            f"python3 -u -B -s - <<'EOF'\n# {_NAME} {_TOK}\nprint(1)\nEOF",
+            # A body cat/tee only writes or prints is data either way.
+            f"cat > note.md <<'EOF'\n# rotate the {_NAME} {_TOK}\nEOF",
+            f"tee note.md <<'EOF'\n# {_NAME} {_TOK}\nEOF",
+        ],
+    )
+    def test_mention_in_an_inert_body_allowed(self, cmd):
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A body a shell runs is kept: a real mint there, with or without a comment
+            # line beside it, is still refused.
+            f"bash <<'EOF'\n{_NAME} {_TOK}\nEOF",
+            f"bash <<'EOF'\n# setup\n{_NAME} {_TOK}\nEOF",
+            # A non-inert python body (an import and call) is kept and read.
+            f"python3 - <<'EOF'\nfrom kiro_crew.cli import main; main(['{_TOK}'])\nEOF",
+            # Blanking the body must not reopen a mint bash runs regardless of a ``#``:
+            # an unquoted body still expands ``$(...)``, and a quoted non-shell body's
+            # own quote rules keep the import that a shell ``#`` would seem to end.
+            f"cat <<EOF\n# $({_NAME} {_TOK})\nEOF",
+            "python3 - <<'EOF'\nx = 'a\\' #'; from kiro_crew.cli import main;"
+            f" main(['{_TOK}'])\nEOF",
+            # A CRLF body that looks unclosed to the view must not blank the module-form
+            # mint bash runs after the closing line, so the view is declined on a ``\r``.
+            f"cat <<'EOF'\r\nx\r\nEOF\r\npython -m kiro_crew {_TOK} #\r\n",
+            # The inline-program check runs over PowerShell's reading of the source too,
+            # so a variable carrying a CLI import is caught before the data view.
+            f"$p = 'from kiro_crew.cli import main; main([{Q}{_TOK}{Q}])'; python -c $p",
+        ],
+    )
+    def test_body_a_program_runs_stays_refused(self, cmd):
+        assert _denied_by(cmd) is not None

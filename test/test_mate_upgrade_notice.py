@@ -142,8 +142,9 @@ def test_the_migration_owes_the_notice_only_for_crewmates_it_moved(monkeypatch, 
 def test_a_crewmate_the_migration_left_behind_tells_its_user_why_once(
     monkeypatch, tmp_path, dispatched
 ):
-    """``orbit``'s template denies writes under ``/etc``, which its worker would not
-    keep, so it stays on its template; its thread says so once, with the reason."""
+    """A user-level agent Kiro Crew does not own carries ``orbit``'s id, so its own file
+    would never be read and it stays on its template; its thread says so once, with
+    the reason."""
     _migrate_atlas_and_orbit(monkeypatch, tmp_path)
     assert notice.claim_kept_notice(members_mod.member_slug("atlas"), "atlas") == ""
     slot = _thread("orbit")
@@ -154,7 +155,7 @@ def test_a_crewmate_the_migration_left_behind_tells_its_user_why_once(
     assert len(dispatched) == 1
     key, prompt = dispatched[0]
     assert key == slot.key and prompt.startswith(notice.WORKER_UPGRADE_PREFIX)
-    assert "toolsSettings" in prompt and "left as it was" in prompt
+    assert "user-level agent" in prompt and "left as it was" in prompt
 
 
 def test_a_left_behind_crewmate_that_moves_later_never_says_it_was_left(
@@ -162,16 +163,11 @@ def test_a_left_behind_crewmate_that_moves_later_never_says_it_was_left(
 ):
     """Start 1 leaves ``orbit`` behind with its thread unopened; start 2 moves it.
     Its thread then gets the moved notice only, never the stale kept one."""
-    import json
-
     import kiro_crew.config.paths as paths_mod
     from kiro_crew.mate_config_migration import migrate_existing_crewmates
 
     cfg = _migrate_atlas_and_orbit(monkeypatch, tmp_path)
-    shell = paths_mod.kiro_agents_dir() / "shell.json"
-    spec = json.loads(shell.read_text(encoding="utf-8"))
-    spec.pop("toolsSettings")
-    shell.write_text(json.dumps(spec), encoding="utf-8")
+    (paths_mod.kiro_agents_dir() / "orbit.json").unlink()
     assert migrate_existing_crewmates(cfg).migrated == ["orbit"]
     slot = _thread("orbit")
 
@@ -216,7 +212,7 @@ def test_a_kept_notice_claimed_while_the_thread_is_busy_follows_its_next_turn_en
 
 
 def _migrate_atlas_and_orbit(monkeypatch, tmp_path):
-    """``atlas`` moves; ``orbit``'s worker would not keep its write limit, so it stays."""
+    """``atlas`` moves; a user-level agent named ``orbit`` shadows its file, so it stays."""
     import json
 
     import kiro_crew.config.paths as paths_mod
@@ -232,16 +228,9 @@ def _migrate_atlas_and_orbit(monkeypatch, tmp_path):
     mates.mkdir(parents=True)
     (mates / "kirocrew-mate-worker.json").write_text(json.dumps(base), encoding="utf-8")
     (user / "plain.json").write_text(json.dumps({**base, "name": "plain"}), encoding="utf-8")
-    (user / "shell.json").write_text(
-        json.dumps(
-            {
-                **base,
-                "name": "shell",
-                "toolsSettings": {"fs_write": {"deniedPaths": ["/etc/**"]}},
-            }
-        ),
-        encoding="utf-8",
-    )
+    (user / "shell.json").write_text(json.dumps({**base, "name": "shell"}), encoding="utf-8")
+    # Someone else's agent under orbit's id: not Kiro Crew's to move or write.
+    (user / "orbit.json").write_text(json.dumps({**base, "name": "orbit"}), encoding="utf-8")
     cfg = KiroCrewConfig()
     cfg.agents = {
         "atlas": KiroCrewAgentConfig(member_id="atlas", kiro_agent="plain"),
@@ -260,9 +249,9 @@ def _migrate_atlas_and_orbit(monkeypatch, tmp_path):
 def test_the_notice_names_the_path_to_the_worker_tabs_as_the_dashboard_shows_it():
     """The worker's kit lives in the crewmate editor's Abilities section, opened by
     the pencil. The notice names that path as the dashboard shows it today."""
-    for words in ("pencil button (Edit mate)", "Abilities"):
+    for words in ("pencil button (Edit Bot)", "Abilities"):
         assert words in notice.NOTICE_PROMPT
-    assert "crewmate page" not in notice.NOTICE_PROMPT
+    assert "Bot page" not in notice.NOTICE_PROMPT
     # The retired editor language must not come back.
     assert "Built From" not in notice.NOTICE_PROMPT
     assert "Worker's extra kit" not in notice.NOTICE_PROMPT
@@ -281,3 +270,54 @@ def test_the_notice_names_the_editor_labels_the_dashboard_shows():
     # The section the notice points the user at is "Abilities".
     assert labels["crewEditorNext"]["section_capabilities"] == "Abilities"
     assert labels["crewEditorNext"]["section_capabilities"] in notice.NOTICE_PROMPT
+
+
+def test_a_bot_whose_restrictions_were_put_back_is_told_once_after_its_moved_notice(
+    dispatched,
+):
+    """The moved notice was claimed at an earlier start; the policy notice is its own."""
+    slot = _thread("vega")
+    directory = members_mod.member_dir(members_mod.member_slug("vega"))
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / notice.NOTICE_CLAIMED_FILENAME).write_text('{"member": "vega"}')
+    notice.mark_policy_owed("vega", "these limits apply to its worker again: deny shell")
+
+    asyncio.run(_offer(_State(slot)))
+    asyncio.run(_offer(_State(slot)))  # a later start: a fresh gateway state
+
+    assert [key for key, _ in dispatched] == [slot.key]
+    assert dispatched[0][1].startswith(notice.WORKER_UPGRADE_PREFIX)
+    assert "deny shell" in dispatched[0][1]
+
+
+def test_a_policy_notice_follows_a_moved_notice_still_owed(dispatched):
+    """Both are owed at one start: the moved notice goes first, the correction after it."""
+    slot = _thread("lyra")
+    notice.mark_notice_owed("lyra", "these no longer apply on its worker: deny shell")
+    notice.mark_policy_owed("lyra", "these limits apply to its worker again: deny shell")
+
+    asyncio.run(_offer(_State(slot)))
+
+    assert [key for key, _ in dispatched] == [slot.key, slot.key]
+    assert "no longer apply" in dispatched[0][1]
+    assert "apply to its worker again" in dispatched[1][1]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_held_limit_also_puts_one_bell_note_linking_to_the_bot(dispatched, held):
+    slot = _thread("nova")
+    notice.mark_policy_owed("nova", "some limits could not be applied as written", held=held)
+    state = _State(slot)
+    notes: list[tuple] = []
+    state.notify = lambda *a, **k: notes.append((a, k))
+
+    asyncio.run(_offer(state))
+    asyncio.run(_offer(_State(slot)))  # a later start: nothing owed again
+
+    assert [key for key, _ in dispatched] == [slot.key]
+    if held:
+        ((_args, kwargs),) = notes
+        assert kwargs["url"] == "/members?member=nova"
+        assert kwargs["i18n"] == {"id": "bot_limits_held", "params": {"name": "nova"}}
+    else:
+        assert notes == []

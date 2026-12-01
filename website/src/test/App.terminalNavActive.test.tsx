@@ -36,10 +36,14 @@ vi.mock('../pages/LogsPage', () => ({ default: () => null }))
 vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 vi.mock('../pages/NotificationsPage', () => ({ default: () => null }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: () => <div data-testid="cli-panel" />,
+}))
+vi.mock('../components/terminalSessions', () => ({
+  preloadTerminal: vi.fn(),
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => vi.fn(),
+  preloadTerminalOnIntent: () => {},
 }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
@@ -103,8 +107,12 @@ describe('App nav rail — Terminal row reflects the docked panel state', () => 
     )
   })
   afterEach(() => {
-    __resetBottomTerminal()
-    setTerminalEnabledFlag(false)
+    // The nav row and the dock panel are still mounted here, so the reset's emit
+    // re-renders each of them.
+    act(() => {
+      __resetBottomTerminal()
+      setTerminalEnabledFlag(false)
+    })
   })
 
   it('is unlit and aria-pressed=false while the panel is closed', async () => {

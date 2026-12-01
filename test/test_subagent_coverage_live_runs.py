@@ -21,6 +21,12 @@ from kiro_crew import subagent as sa
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.testing.wait import async_wait_until
 
+
+@pytest.fixture(autouse=True)
+def _close_subagent_managers(close_subagent_managers) -> None:
+    """Every manager built here opens tasks.db; close it at teardown, not at GC."""
+
+
 # ── Manager: session sharing / provider probes ────────────────────────────
 
 
@@ -44,10 +50,7 @@ class TestShouldUseSessionSharing:
         with patch("kiro_crew.subagent.KiroCrewConfig.load", side_effect=RuntimeError):
             assert mgr._should_use_session_sharing(_info(parent_session_key="dash:1")) is False
 
-    @pytest.mark.parametrize(
-        "override",
-        [{"model": "sonnet"}, {"allowed_tools": ["read"]}, {"bare": True}],
-    )
+    @pytest.mark.parametrize("override", [{"allowed_tools": ["read"]}, {"bare": True}])
     def test_cc_specific_spawn_excluded(self, override: dict) -> None:
         mgr = _manager()
         cfg = MagicMock()
@@ -55,6 +58,20 @@ class TestShouldUseSessionSharing:
         info = _info(parent_session_key="dash:1", **override)
         with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
             assert mgr._should_use_session_sharing(info) is False
+
+    @pytest.mark.parametrize("pin", [{"model": "pin-model-x"}, {"routed_model": "pin-model-x"}])
+    def test_a_model_is_the_sharing_plans_question_not_this_one(self, pin: dict) -> None:
+        mgr = _manager()
+        cfg = MagicMock()
+        cfg.agent.session_sharing = True
+        info = _info(parent_session_key="dash:1", **pin)
+        with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
+            assert mgr._should_use_session_sharing(info) is True
+            # The plan owns the pin, and a parent with no capability record refuses it.
+            assert (
+                mgr._sharing_plan(_info(parent_session_key="dash:1", agent="a", **pin)).shared
+                is False
+            )
 
     def test_parentless_spawn_excluded(self) -> None:
         mgr = _manager()
@@ -87,12 +104,8 @@ class TestGetParentRuntime:
 class TestIsCcProvider:
     """Which HOME tree a session's files live in, asked as a capability.
 
-    ``_is_cc_provider`` reads ``SessionCapabilities.provider_seam`` through
-    ``capabilities_of``, so these tests hand it a provider carrying a real
-    capability record instead of patching a module-level predicate. The third case
-    is the one a bare attribute read gets wrong: a shape that is not a provider
-    must answer False, which is what the ``isinstance`` gate in ``capabilities_of``
-    buys.
+    The providers carry a real capability record. The third case is a non-provider shape,
+    which must answer False through ``capabilities_of``'s ``isinstance`` gate.
     """
 
     @staticmethod
@@ -210,16 +223,15 @@ class TestSteerRun:
         info = _info("a")
         mgr._agents["a"] = info
 
-        async def _finish() -> None:
-            # flake-ok: pre-existing 20 ms delay before the finisher flips done while steer_run polls; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing 20 ms delay inside the finisher task, moved verbatim; tracked for a de-flake pass
-            await asyncio.sleep(0.02)
+        def _finish_on_first_lookup(_key: object) -> None:
+            # steer_run asks the session manager for a provider once, before its
+            # grace poll starts. The run finishes at that lookup, so the first
+            # poll after the wait sees done and must answer not_running.
             info.done = True
+            return None
 
-        finisher = asyncio.ensure_future(_finish())
+        mgr._sessions.get_provider.side_effect = _finish_on_first_lookup
         ok, detail = await mgr.steer_run("a", "hi")
-        # flake-ok: awaits the finisher task, which ends after its own 20 ms sleep; moved verbatim
-        await finisher
         assert ok is False
         assert detail.startswith("not_running")
 

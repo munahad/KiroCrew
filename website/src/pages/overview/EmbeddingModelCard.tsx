@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Input, Badge } from '../../components/ui'
+import EmbeddingSetupStatus from './EmbeddingSetupStatus'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -150,7 +151,8 @@ export function embedModelErrorCode(err: unknown): string {
 
 const POLL_MS = 2000
 
-export default function EmbeddingModelCard() {
+/** `onDirtyChange` is true while the path field holds an edit not yet applied. */
+export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const queryClient = useQueryClient()
   const embeddingRead = useQuery({
     queryKey: ['member-memory', 'default', 'embedding-status'],
@@ -264,6 +266,8 @@ export default function EmbeddingModelCard() {
   // reapply is wanted. Any other path is a model change. The label never gates
   // the button: the disabled guards below are the same for both readings.
   const samePath = !!status && path.trim() === (status.model_path || '')
+  const dirty = touched && !samePath
+  useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false) }, [dirty, onDirtyChange])
 
   const check = useCallback(async () => {
     const p = path.trim()
@@ -297,7 +301,9 @@ export default function EmbeddingModelCard() {
     <>
       <Card data-testid="embed-model-card">
         <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')}</CardTitle>
-        <div className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</div>
+        {/* A <p>, so a grouped Settings frame lifts it out of the box beside the title. */}
+        <p className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</p>
+        <EmbeddingSetupStatus />
 
         {/* Active model */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-bg-elevated border border-border rounded mb-3">

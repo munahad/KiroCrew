@@ -19,7 +19,11 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_delivery import ATTACHMENT_LIST_MAX_ITEMS, ATTACHMENT_PATH_MAX_LEN
-from kiro_crew.dashboard.state import is_stop_event_row, is_turn_interrupted
+from kiro_crew.dashboard.state import (
+    is_model_unavailable_row,
+    is_stop_event_row,
+    is_turn_interrupted,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -52,12 +56,22 @@ def record_close_interruption(slot: _ChatSlot) -> bool:
     """
     if is_turn_interrupted(slot.messages) or _latest_turn_was_deliberately_stopped(slot.messages):
         return False
+    # Lazy import: the persistence facade's owner-import contract forbids a
+    # module-level import this facade does not already carry.
+    from kiro_crew.dashboard.gateway_notice import (
+        GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE,
+        gateway_notice_meta,
+    )
+
     slot.append(
         "error",
         _CLOSE_INTERRUPTION_MSG,
         "msg msg-err",
         broadcast=False,
-        meta={"kind": _CLOSE_INTERRUPTION_KIND},
+        meta={
+            "kind": _CLOSE_INTERRUPTION_KIND,
+            **gateway_notice_meta(GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE),
+        },
     )
     return True
 
@@ -209,6 +223,41 @@ def _latest_turn_was_deliberately_stopped(messages: list[dict]) -> bool:
     return False
 
 
+def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
+    """Whether the newest turn already ends in an error row the person can read.
+
+    The one shape that needs no restart row: the cut turn already says it
+    failed. An unanswered opener proves the interruption to the classifier but
+    shows the person nothing, so a chat cut after a tool call read as silent,
+    with no reply and no error.
+    """
+    for message in reversed(messages):
+        if message.get("role") == "error":
+            return True
+        if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
+            return False
+    return False
+
+
+def _latest_turn_settled_by_refused_model(messages: list[dict]) -> bool:
+    """Whether the newest turn ends in the card a refused model's spent ladder leaves.
+
+    A tail walk that stops at the first row a later turn could have written. That
+    card settles the turn (see ``state.is_model_unavailable_row``), so a marker that outlived
+    the process after the card was written must not land an interruption row
+    that offers Resume to the same refused model.
+    """
+    for message in reversed(messages):
+        if is_model_unavailable_row(message):
+            return True
+        # Any row a later turn writes ends the walk: a newer opener (a user row,
+        # a monitor nudge, a drained sub-agent completion, an inject) or its work (assistant text, a tool row)
+        # belongs to a turn the card did not settle.
+        if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
+            return False
+    return False
+
+
 def _reconcile_local_turn_marker(
     slot: _ChatSlot,
     generation: int,
@@ -234,11 +283,12 @@ def _reconcile_local_turn_marker(
     window bound into the frozen prefix, and a check against the window alone
     would append a duplicate that the next save then writes for good. Callers
     that hold only the window pass nothing and the window is searched. Only
-    then is the tail judged: when the transcript already proves the
-    interruption (an unanswered user row, a trailing error) no second row is
-    needed; when the newest turn ends in the user's own Stop card, that intent
-    wins. Otherwise one ``error`` row lands at the tail so the classifier,
-    composer and sidebar agree.
+    then is the tail judged: when the newest turn already ends in an error row
+    no second row is needed; when it ends in the user's own Stop card, that
+    intent wins. Otherwise one ``error`` row lands at the tail so the
+    classifier, composer and sidebar agree. An unanswered opener gets the row
+    too: it proves the interruption to the classifier, but a person reading
+    the chat saw no reply and no error.
 
     Every window save rewrites the window from its first row, so a lost
     opener implies every row after it is lost too and the tail is where it
@@ -249,6 +299,15 @@ def _reconcile_local_turn_marker(
     """
     if generation <= 0:
         return False
+    # The dispatcher's evidence, kept past the clear below for a reader that runs
+    # later (a code channel's restart resume): the cut turn's generation and the
+    # identity of the row the turn was started from, when the copy names one.
+    prompt_meta_in = prompt.get("meta") if prompt is not None else None
+    slot._restored_turn_marker = {
+        "generation": generation,
+        "ts": str(prompt.get("ts") or "") if prompt is not None else "",
+        "mid": str(prompt_meta_in.get("mid") or "") if isinstance(prompt_meta_in, dict) else "",
+    }
     if prompt is not None and not _window_holds_row(
         slot.messages if persisted is None else persisted, prompt
     ):
@@ -263,15 +322,27 @@ def _reconcile_local_turn_marker(
             broadcast=False,
             meta=dict(prompt_meta) if isinstance(prompt_meta, dict) and prompt_meta else None,
         )
-    if not is_turn_interrupted(slot.messages) and not _latest_turn_was_deliberately_stopped(
-        slot.messages
+    if (
+        not _latest_turn_shows_an_error(slot.messages)
+        and not _latest_turn_was_deliberately_stopped(slot.messages)
+        and not _latest_turn_settled_by_refused_model(slot.messages)
     ):
+        # Lazy import: the persistence facade's owner-import contract forbids a
+        # module-level import this facade does not already carry.
+        from kiro_crew.dashboard.gateway_notice import (
+            GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART,
+            gateway_notice_meta,
+        )
+
         slot.append(
             "error",
             _RESTART_INTERRUPTION_MSG,
             "msg msg-err",
             broadcast=False,
-            meta={"kind": _RESTART_INTERRUPTION_KIND},
+            meta={
+                "kind": _RESTART_INTERRUPTION_KIND,
+                **gateway_notice_meta(GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART),
+            },
         )
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None

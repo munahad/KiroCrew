@@ -20,11 +20,15 @@ import { i18nT } from '../i18n/t'
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
-const brandingEnv = vi.hoisted(() => ({ directLocal: false }))
+const brandingEnv = vi.hoisted(() => ({ directLocal: false, desktopLauncher: true }))
 const platformEnv = vi.hoisted(() => ({ value: 'other' as 'other' | 'darwin' | 'windows' }))
 
 vi.mock('../hooks/useBranding', () => ({
-  useBranding: () => ({ botName: 'Test', avatar: '', directLocal: brandingEnv.directLocal }),
+  useBranding: () => ({
+    botName: 'Test', avatar: '',
+    directLocal: brandingEnv.directLocal,
+    desktopLauncher: brandingEnv.desktopLauncher,
+  }),
 }))
 
 vi.mock('../hooks/useGatewayPlatform', () => ({
@@ -46,6 +50,7 @@ vi.mock('../utils/clipboard', () => ({
 }))
 
 import { api } from '../api/client'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -61,6 +66,7 @@ const realFetch = globalThis.fetch
 beforeEach(() => {
   vi.clearAllMocks()
   brandingEnv.directLocal = false
+  brandingEnv.desktopLauncher = true
   platformEnv.value = 'other'
   __resetPathKindCache()
 })
@@ -120,6 +126,7 @@ describe('FilePathMenu in-app rows', () => {
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
     // Neither in-app row touches the gateway's native opener.
     expect(api.revealPath).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers "Open in side panel" for a directory, opening that directory itself as a folder tab', async () => {
@@ -136,6 +143,7 @@ describe('FilePathMenu in-app rows', () => {
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
     expect(onFileOpen).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers no in-app row for a directory when the host passes only a file opener', async () => {
@@ -157,6 +165,7 @@ describe('FilePathMenu in-app rows', () => {
     )
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith('C:\\Users\\me')
+    await waitForMenuFocusRestore()
   })
 
   it('offers no folder row for a path with no containing folder', async () => {
@@ -216,6 +225,24 @@ describe('FilePathMenu in-app rows', () => {
       await waitFor(() => expect(api.revealPath).toHaveBeenCalledWith(FILE, 'reveal'))
     })
 
+    it('a direct-local session on a host with no desktop launcher keeps only the in-app rows and Copy path', async () => {
+      // The reported case: an `ssh -L` browser reads as direct-local, and the
+      // headless gateway host can answer a reveal only with a clipboard copy.
+      // The rows that act on the viewer's own screen are what is left to offer.
+      brandingEnv.directLocal = true
+      brandingEnv.desktopLauncher = false
+      const menu = await openMenu(
+        <FilePathMenu filePath={FILE} onFileOpen={vi.fn()} onFolderOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>,
+      )
+      expect(menu.textContent).toContain(OPEN_IN_PANEL())
+      expect(menu.textContent).toContain(OPEN_FOLDER())
+      expect(menu.textContent).toContain('Copy path')
+      expect(menu.textContent).not.toContain('Open with default app')
+      expect(menu.textContent).not.toContain('Show in file manager')
+    })
+
     it('a Windows gateway still hides "Open with default app" when in-app handlers are passed', async () => {
       brandingEnv.directLocal = true
       platformEnv.value = 'windows'
@@ -268,6 +295,7 @@ describe('path chip menu threads the renderer handlers', () => {
 
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFileOpen).toHaveBeenCalledWith(FILE, { line: 12 })
+    await waitForMenuFocusRestore()
   })
 
   it('a remote file chip opens its containing folder in the side panel', async () => {
@@ -279,6 +307,7 @@ describe('path chip menu threads the renderer handlers', () => {
     await rightClickChip(container, 'file')
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
+    await waitForMenuFocusRestore()
   })
 
   it('a remote directory chip opens that directory in the side panel', async () => {
@@ -291,6 +320,7 @@ describe('path chip menu threads the renderer handlers', () => {
     expect(menu.textContent).not.toContain(OPEN_FOLDER())
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
+    await waitForMenuFocusRestore()
   })
 
   it('a chip in a renderer with no handlers keeps the native-only menu', async () => {

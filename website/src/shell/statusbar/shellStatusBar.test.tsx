@@ -12,7 +12,7 @@ vi.mock('../../hooks/useBottomTerminal', () => ({ toggleBottomTerminal: toggle }
 
 function shellWith(over: Partial<AppShell>): AppShell {
   return {
-    terminalEnabled: true, terminalPoppedOut: false, bottomTerminalOpen: false, activeSlotProject: '/proj',
+    terminalEnabled: true, terminalPoppedOut: false, bottomTerminalOpen: false, getActiveSlotProject: () => '/proj',
     hasRenderableMobileConnect: true, mobileConnectOpen: false, setMobileConnectOpen: vi.fn(), allAppGroup: [],
     ...over,
   } as unknown as AppShell

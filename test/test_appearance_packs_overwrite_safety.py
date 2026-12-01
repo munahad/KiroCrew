@@ -57,9 +57,9 @@ class TestOverwriteKeepsTheOldPackUntilTheNewOneLands:
                 raise OSError(5, "Input/output error")
             return real_replace(src, dst, *a, **kw)
 
-        monkeypatch.setattr(os, "replace", fail_on_the_commit)
-        _save(store, "mine", "second")
-        monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "replace", fail_on_the_commit)
+            _save(store, "mine", "second")
 
         assert art.exists(), "the pack was lost"
         assert art.read_text() == original
@@ -105,7 +105,7 @@ class TestLinkedPackDeleteIsRefused:
 class TestOrphanedBackupRecovery:
     def test_a_stranded_backup_is_restored_on_load(self, tmp_path):
         """The overwrite is two renames (target->backup, staging->target).
-        Dying between them leaves the pack existing ONLY as `<name>.old.<pid>`
+        Dying between them leaves the pack existing ONLY as `<name>.old.<transaction>`
         — which the listing filters out, so the art sits on disk while the
         gallery shows the pack as gone. Load must put it back."""
         store = ap.AppearanceStore(tmp_path)

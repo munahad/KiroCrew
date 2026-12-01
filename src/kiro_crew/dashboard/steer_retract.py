@@ -47,13 +47,18 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import responsive_chat
 from kiro_crew.dashboard.chat_delivery import (
+    CHAT_BANNER_META_KEY,
     STEER_RETRACTABLE_META,
     STEER_STATE_RETRACTED,
     STEER_STATE_WRITTEN,
     attachment_meta,
+    banner_meta,
     find_written_steer_row,
+    knowledge_meta,
+    queue_author_meta,
     queue_for_next_turn,
     quote_meta,
+    steer_origin_kwargs,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -379,6 +384,14 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     from kiro_crew.dashboard.chat_handlers import crew_steer_discarded, crew_steer_requeued
 
     held = dict(slot._steer_attachment_meta.get(record.message) or {})
+    # Read before `_forget` drops it: a queued take-back keeps the owner mark the
+    # steer carried, as the turn-end requeue does, and never more than the user mark.
+    owner_origin = record.directive_user_origin and bool(
+        slot._steer_owner_origin.get(record.message, False)
+    )
+    # Same read for the composer mark: a take-back to the queue is still the
+    # session's own human's send, so it keeps passing the sub-agent hold.
+    composer_send = record.message in slot._steer_act_now
     _forget(slot, record.message)
     _mark_retracted(state, slot, record)
     if record.action != RETRACT_QUEUE:
@@ -392,8 +405,15 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
             slot,
             record.message,
             directive_user_origin=record.directive_user_origin,
+            directive_owner_origin=owner_origin,
+            composer_send=composer_send,
             attachments=attachment_meta(held),
             quote=quote_meta(held).get("quote"),
+            banner=banner_meta(held).get(CHAT_BANNER_META_KEY, ""),
+            knowledge=knowledge_meta(held),
+            # The steer's own server-named author, so the queued entry, its frame
+            # and its drained row still name the person who sent it.
+            author=queue_author_meta(held).get("author"),
             admission=record.admission,
         )
         crew_steer_requeued(
@@ -412,6 +432,7 @@ def _forget(slot: "_ChatSlot", message: str) -> None:
         slot._steer_send_ids,
         slot._steer_user_origin,
         slot._steer_channel_origin,
+        slot._steer_owner_origin,
         slot._steer_admissions,
         slot._steer_attachment_meta,
         slot._steer_decision_strips,
@@ -491,7 +512,7 @@ async def _send_again(slot: "_ChatSlot", messages: list[str]) -> None:
         wire = responsive_chat.turn_state(slot).steers.get(message, message)
         slot._steer_rpc_in_flight.add(message)
         try:
-            sent = await client.steer(wire)
+            sent = await client.steer(wire, **steer_origin_kwargs(slot, message))
         except Exception as exc:
             sent = False
             if getattr(exc, "ambiguous_delivery", False) is True:

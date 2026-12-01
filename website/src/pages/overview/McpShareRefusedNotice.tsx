@@ -1,48 +1,26 @@
 /**
- * The notice the MCP servers list shows when a server config asks to share is
- * not shared, because the gateway refused its launch until it is approved.
+ * The line the MCP servers list shows when a server set to share is not shared
+ * and the approval card above it does not list it (it cannot be approved there).
  *
- * The approval itself stays on Settings > Developer > MCP Management: that page
- * reads the exact launch and the approve write is checked against it. This
- * notice only makes the refusal visible where people look, and links to that
- * page.
+ * The Sharing view shows each such server's reason and its Remove button. This
+ * line only makes the servers visible on the Servers view, and links to the
+ * Sharing view, which the router serves for anyone, with or without Developer Mode.
  */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { api, type McpManagedServer } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
+import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import type { GatewayStatus } from '../settings/mcpManagementModel'
+import { waitingForApproval, type GatewayStatus } from '../settings/mcpManagementModel'
+import { MCP_GATEWAY_STATUS_QUERY_KEY, STATUS_POLL_MS, isPermanentRefusal, refusedShares } from './mcpShareRefusedQuery'
 
-/** Developer > MCP Management, where a refused launch is approved. */
-export const MCP_MANAGEMENT_PATH = '/settings/developer/mcp-pool'
+/** Customize → MCP Servers on its Sharing view, where a refused launch is approved. */
+export const MCP_MANAGEMENT_PATH = '/capabilities?tab=mcp-servers&view=sharing'
 
-/** How often the open notice re-reads gateway status. */
-export const STATUS_POLL_MS = 30_000
-
-/**
- * Servers config asks to share whose launch is refused, sorted by name.
- *
- * The gateway does the matching (`share_refused`): a refusal is recorded under
- * the rewriter's alias for a slash-named server, which the client cannot derive.
- */
-export function refusedShares(status: GatewayStatus | undefined): string[] {
-  if (!status?.enabled) return []
-  return Object.keys(status.share_refused ?? {}).sort()
-}
-
-/**
- * True for a read refused by who is asking (403: not the owner, 404: a gateway
- * without the route). Those are permanent answers for this viewer, not a fault
- * of the sharing check, so the notice stays silent on them and stops polling.
- * An expired session's 403 (`authRequired`) is not: the dashboard refreshes the
- * session, so retries and polling carry on.
- */
-function isPermanentRefusal(error: unknown): boolean {
-  if (!(error instanceof ApiError)) return false
-  return error.status === 404 || (error.status === 403 && !error.authRequired)
-}
+// Re-exported so this path stays the import path its callers use.
+export { STATUS_POLL_MS, refusedShares, isPermanentRefusal } from './mcpShareRefusedQuery'
 
 export default function McpShareRefusedNotice({
   className = '',
@@ -50,9 +28,9 @@ export default function McpShareRefusedNotice({
 }: {
   className?: string
   /**
-   * The host page holds staged edits that leaving it would drop. The chat
+   * The host page holds staged edits that are not applied yet. The chat
    * hand-off is then off, and the MCP Management link opens a new tab so this
-   * page, and its staged edits, stay where they are.
+   * page, and its staged edits, stay in view.
    */
   stagedChanges?: boolean
 }) {
@@ -60,10 +38,14 @@ export default function McpShareRefusedNotice({
   // mounted: a gateway restart can record a new refusal behind an open tab, and
   // the shared client caches with no expiry. A permanent refusal stops the poll.
   const { data: status, isError, error } = useQuery<GatewayStatus>({
-    queryKey: ['mcpGatewayStatus'],
+    queryKey: MCP_GATEWAY_STATUS_QUERY_KEY,
     queryFn: () => api.mcpGatewayStatus(),
     retry: (count, err) => !isPermanentRefusal(err) && count < 1,
     refetchInterval: query => (isPermanentRefusal(query.state.error) ? false : STATUS_POLL_MS),
+  })
+  const { data: servers } = useQuery<{ servers: McpManagedServer[] }>({
+    queryKey: ['mcpGatewayServers'],
+    queryFn: () => api.mcpGatewayServers(),
   })
   if (isError && !isPermanentRefusal(error)) {
     return (
@@ -75,21 +57,24 @@ export default function McpShareRefusedNotice({
       />
     )
   }
-  const names = refusedShares(status)
+  // A server the approval card above lists (an approvable launch) is answered
+  // there; naming it again here only repeats the card. The rest (too many
+  // launches, a launch with no approvable identity, a name the card cannot
+  // match) is said once, and the Sharing view shows each one's own reason.
+  const waiting = new Set(waitingForApproval(servers?.servers ?? [], status?.launch_refused).map(s => s.name))
+  const names = refusedShares(status).filter(name => !waiting.has(name))
   if (names.length === 0) return null
   const review = i18nT('pages.overview.mcpTab.share_refused_review')
-  // A refused share is a launch the gateway rejected, so it is an error surface:
-  // the hand-off is on unless the host page holds staged edits it would drop.
+  // Nothing failed: the gateway is keeping these servers inside each chat, and
+  // their tools work there, so this is quiet info, not a warning or an error.
   return (
-    <ErrorNotice
+    <StatusNotice
+      tone="info"
       className={className}
-      message={i18nT('pages.overview.mcpTab.share_refused', { count: names.length, names: names.join(', ') })}
-      askAgent={!stagedChanges}
-      actionPlacement="below"
+      message={i18nT('pages.overview.mcpTab.share_refused', { count: names.length, names: fmtList(names, { style: 'narrow' }) })}
       testId="mcp-share-refused"
       footer={
-        <span className="text-muted">
-          {i18nT('pages.overview.mcpTab.share_refused_restart')}{' '}
+        <span className="block">
           {stagedChanges ? (
             <Link to={MCP_MANAGEMENT_PATH} className="text-accent hover:underline" target="_blank" rel="noopener noreferrer">
               {review}

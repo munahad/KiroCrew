@@ -11,10 +11,11 @@ and every import sits at module level, ahead of the isolation it builds.
 :func:`main` forks. The parent writes the child's identity uid/gid maps and waits; the
 child enters the user and mount namespaces (:func:`enter_namespaces`), then
 :func:`run_child` builds the sandbox through its stages -- among them
-:func:`stage_private_windows`, :func:`seal_readonly`, :func:`mask_sensitive`,
-:func:`apply_carveouts`, :func:`mask_sensitive_files`, :func:`mask_ssh_keys`,
-:func:`scrub_env`, :func:`drop_privileges`, :func:`install_seccomp` and
-:func:`refuse_hardlinked_credentials` -- and ends in :func:`exec_agent`.
+:func:`stage_private_windows`, :func:`pin_seal_parents`, :func:`seal_readonly`,
+:func:`mask_sensitive`, :func:`apply_carveouts`, :func:`mask_sensitive_files`,
+:func:`mask_ssh_keys`, :func:`scrub_env`, :func:`drop_privileges`,
+:func:`install_seccomp` and :func:`refuse_hardlinked_credentials` -- and ends in
+:func:`exec_agent`.
 :func:`run_child` and :func:`place_masks` fix the order. The child keeps the real uid
 and gid: no uid 0, no uid 65534.
 
@@ -46,6 +47,7 @@ if __name__ == "__main__":
 # imported while it is still pre-isolation, so no post-isolation code touches the
 # filesystem for stdlib.
 import ctypes  # noqa: E402
+import fnmatch  # noqa: E402
 import os  # noqa: E402
 import platform as _plat  # noqa: E402
 import stat  # noqa: E402
@@ -62,6 +64,10 @@ _MS_REMOUNT = 32
 _MS_BIND = 4096
 _MS_REC = 16384
 _MS_PRIVATE = 1 << 18
+#: Where the launcher reads the mounts of its own namespace.
+_MOUNTINFO = "/proc/self/mountinfo"
+#: Where the launcher reads which mount one of its descriptors sits on (``mnt_id:``).
+_FDINFO = "/proc/self/fdinfo/%d"
 #: ``umount2`` flag: take the mount out of this namespace's tree now and let the kernel
 #: release it when the last reference goes. Retires a private window's staging mount,
 #: which is a second path to that window's real tree.
@@ -80,6 +86,15 @@ _S_IFMT = 0o170000
 _S_IFLNK = 0o120000
 _S_IFDIR = 0o040000
 _S_IFREG = 0o100000
+
+#: What follows the pid-tagged prefix in the name of a stage directory, one a tmpfs of
+#: this mount namespace is mounted on (:func:`stage_stand_ins_privately`, the unreadable
+#: mask's stage). From the host such a directory is empty, and it is a mount point,
+#: never a bind source, so the janitor
+#: (``kiro_crew.sandbox_mount_sweep._cleanup_stale_sandbox_mount_sources``) can remove
+#: one a dead launcher left without proving that no namespace binds it. ``-`` is outside
+#: ``tempfile``'s name alphabet, so no stand-in's random suffix starts with this text.
+_STAGE_MARK = "stage-"
 
 
 def _load_libc():
@@ -141,8 +156,19 @@ class Launch:
         self.sensitive_dir_ids = plan["sensitive_dir_ids"]
         self.private_dirs = plan["private_dirs"]
         self.private_dir_ids = plan["private_dir_ids"]
+        #: The private windows remounted read-only after their bind. Absent from the
+        #: payload when no spawn asked for one, which seals none.
+        self.readonly_windows = frozenset(plan.get("readonly_windows", ()))
         self.readonly_dirs = plan["readonly_dirs"]
+        self.parent_pins = plan["parent_pins"]
+        #: The ``apps/<app>`` folder of each credential-masking app, pinned after every mask.
+        self.mask_parent_pins = plan["mask_parent_pins"]
         self.writable_dirs = plan["writable_dirs"]
+        #: The operator's read-only directories and the write exceptions inside them
+        #: (``agent.sandbox_readonly_paths`` / ``agent.sandbox_readonly_exceptions``).
+        #: Absent from the payload when unset, which applies nothing.
+        self.operator_readonly_dirs = plan.get("operator_readonly_dirs", [])
+        self.operator_writable_dirs = plan.get("operator_writable_dirs", [])
         self.sensitive_files = plan["sensitive_files"]
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
@@ -165,7 +191,18 @@ class Launch:
         #: tool rather than protect data. Absent in an older payload -> seal nothing,
         #: which is exactly main's behaviour before this control.
         self.seal_windowless_masks = frozenset(plan.get("seal_windowless_masks", ()))
+        #: The masked directories sealed read-only even when private windows are bound
+        #: inside them: the scratch root, whose windows are the only places a sandboxed
+        #: process may write under it. Each window is a mount of its own, so the remount
+        #: of the stand-in leaves it read-write. Absent in an older payload -> no mask is
+        #: sealed around its windows.
+        self.seal_windowed_masks = frozenset(plan.get("seal_windowed_masks", ()))
         self.mask_occupants = plan["mask_occupants"]
+        #: ``{"record", "nonce", "names"}``: where the gateway records the config files
+        #: it published itself, the nonce of the gateway process that built this plan,
+        #: and the names whose changed occupant the pin may look up there. Empty in an
+        #: older payload, which vouches for nothing -- the pin's behaviour before this.
+        self.published_file_record = plan.get("published_file_record") or {}
         self.crew_home_aliases = plan["crew_home_aliases"]
         self.expose_files = plan["expose_files"]
         self.env_prefixes = plan["env_prefixes"]
@@ -206,14 +243,32 @@ class Launch:
         #: into the window's real tree, not into the ancestor's stand-in, so an absent
         #: leaf there is a moved object and the nested re-hide must refuse it.
         self.bound_windows = set()
+        #: Each root sealed around its windows that a later mask contains, mapped to a
+        #: descriptor on its sealed mount, so it can be mounted back on top of that mask.
+        self.sealed_mounts = {}
+        #: The seals' parents whose pins land inside the operator's read-only layer, which
+        #: are pinned on top of it; ``None`` until :func:`pin_seal_parents` reads them.
+        self.layer_pins = None
+        #: ``(written, resolved)`` spellings of the mask paths and ``~/.ssh``, read before
+        #: the first mask is mounted (:func:`_mask_spelling`).
+        self.mask_spellings = {}
         #: The tmpfs every bind source is created on, or ``None`` for the system tempdir.
         self.tmpfs_src = None
+        #: ``(root_fd, stage, host_root)`` while the stand-ins are created on a tmpfs
+        #: of this namespace's own (:func:`stage_stand_ins_privately`), else ``None``.
+        self.stand_in_stage = None
         #: The pid-tagged prefix of every bind source this launcher creates.
         self.src_prefix = ""
         #: The exposed files' bytes, read before the masks hide their parents.
         self.expose_data = {}
         #: Private window -> the staging mount that holds its real inode.
         self.private_stage = {}
+        #: Private window -> ``(dev, ino)`` of the directory staged for it, which the
+        #: window reads as once it is bound (:func:`confirm_sealed_roots`).
+        self.staged_window_ids = {}
+        #: Sealed root -> ``(host path of its stand-in, how)``: ``"open"`` until
+        #: :func:`_close_stand_in_source` makes it ``"closed"`` (:func:`confirm_sealed_roots`).
+        self.stand_in_sources = {}
         #: Whether this process made itself non-dumpable before unsharing its mounts.
         self.nondumpable = False
 
@@ -272,7 +327,12 @@ def pick_stand_in_root(launch):
     permanently. Cross-fs binds use distinct inode spaces and cannot leak that way. So
     each candidate (``/run/user/$UID``, then ``/dev/shm``) is verified to sit on a
     different filesystem from HOME; with none available the system default tempdir is
-    used and the kernel-race risk accepted -- better to function than to refuse to start.
+    used, pinned outside every tree this launcher masks or seals and every operator
+    read-only directory, else inside a window it binds back, else, when the operator's
+    read-only layer is set, where ``tempfile`` then picks among the values outside the
+    trees and the platform defaults, inside that layer included
+    (:func:`_pin_tempdir_outside_masks`), and the kernel-race risk accepted
+    when the private stage is refused too -- better to function than to refuse to start.
 
     Every bind-mount SOURCE is tagged with this process's pid. The kernel pins a bind
     source for the mount's lifetime, so these entries cannot be unlinked here and are
@@ -285,7 +345,150 @@ def pick_stand_in_root(launch):
     root = _first_stand_in_root(launch)
     if root is not None:
         launch.tmpfs_src = root
+    else:
+        _pin_tempdir_outside_masks(launch)
     launch.src_prefix = "kirocrew_sb_%d_" % os.getpid()
+
+
+#: The variables ``tempfile`` reads its default directory from, in its own order.
+_TEMP_ENV_KEYS = ("TMPDIR", "TEMP", "TMP")
+
+#: The directories ``tempfile`` tries after those variables on Linux, in its own order. The
+#: working directory it tries last is not among them.
+_TEMP_PLATFORM_DIRS = (
+    "/".join(("", "tmp")),
+    "/".join(("", "var", "tmp")),
+    "/".join(("", "usr", "tmp")),
+)
+
+
+def _pin_tempdir_outside_masks(launch):
+    """Fix the system tempdir this launcher falls back to outside every tree it hides or seals.
+
+    With no stand-in root, the private stand-in stage (:func:`stage_stand_ins_privately`) is
+    made in ``tempfile``'s default directory, and so is every stand-in when that stage is
+    refused. ``tempfile`` takes the directory from ``TMPDIR``, ``TEMP`` or ``TMP`` and
+    caches it, and a spawn's environment names its scratch directory there, which sits
+    under the masked scratch root. A stage made inside a tree this launcher then hides or
+    seals is covered by that tree's own mount, so :func:`retire_stand_in_stage` cannot
+    remove it and it stays in the host's tree. A stand-in made there is hidden or made
+    read-only the same way, so the next create there, or the window bind that names it,
+    ends the launch. The trees are every masked directory, every sealed path and, on the
+    strict tier, ``~/.ssh``, which :func:`mask_ssh_keys` hides last. Each value is judged
+    by :func:`_held_in`'s rule, a relative one from this launcher's working directory,
+    which is where ``tempfile`` resolves it: under either its written or its resolved
+    spelling inside a tree, it counts as inside, because the kernel follows a link such
+    as a symlinked data home into the tree while the stage is still removed by the
+    written name. This runs before any mask is placed, so it resolves through the host's
+    tree.
+
+    The first pass sets aside every variable that names a path inside a tree, clears the
+    cache, lets ``tempfile`` pick and cache its directory from what is left (``/tmp`` and
+    the platform's other defaults), and puts the values back for the agent; ``scrub_env``
+    decides later what the agent keeps. A spawn's own scratch directory is a window the
+    launcher binds back read-write inside the masked root, so it can hold the stage: the
+    stage's host directory is still reached through the window bind when it is retired,
+    and the stand-ins live on the stage's tmpfs. It cannot hold the stand-ins themselves
+    when the stage is refused: the window's staging directory is then made inside the
+    window, the root's mask covers it, and the bind that opens the window does not find
+    it. So a variable naming a window :func:`stage_private_windows` will bind is tried
+    only in a second pass, when nothing outside the trees is usable, and a stage refused
+    after that ends the launch at the window bind. A directory ``tempfile`` falls back to
+    that no variable and no platform default named, the working directory (the user's
+    project), is never taken. With nothing left this refuses: a stage or stand-in created
+    inside a tree would stay behind or end the launch later, less clearly.
+
+    An operator read-only directory (``agent.sandbox_readonly_paths``) is avoided too, but
+    never refused. :func:`seal_operator_readonly` binds it recursively after the stage is
+    mounted, which copies the stage and the window stages on it read-only, inside a write
+    exception as well, and that copy stays at the stage's host path once the stage is
+    detached: a read-only view of every window's real tree, a leaf masked inside a window
+    included. So a value inside one is set aside with the trees in both passes above.
+
+    Each pass judges ``tempfile``'s one pick and tries nothing after it: ``tempfile`` stops
+    at the first writable directory among the variables left in place and then ``/tmp``,
+    ``/var/tmp`` and ``/usr/tmp``. So when no variable left in place is usable, a writable
+    ``/tmp`` inside an operator entry ends both passes even where ``/var/tmp``, outside
+    it, would be usable. When no earlier pass accepted its pick and the layer is set, a
+    last pass leaves every value outside the trees in place and accepts ``tempfile``'s
+    pick from them and the platform defaults when that pick lies outside the trees, in a
+    window or inside the layer, so the spawn runs with its stage there; anything else
+    still refuses as above.
+    """
+    hidden = [os.path.normpath(t) for t in (*launch.sensitive_dirs, *launch.readonly_dirs)]
+    if launch.hide_ssh:
+        hidden.append(os.path.normpath(launch.ssh_dir))
+    # The operator's read-only directories, write exceptions included: the layer's
+    # recursive bind copies every mount below an entry, an exception's too.
+    layer = [os.path.normpath(o) for o in launch.operator_readonly_dirs]
+    # The windows :func:`stage_private_windows` will bind: each under a mask, and pinned
+    # the way that stage pins it, so a link it would skip is no window here either.
+    windows = []
+    for p in launch.private_dirs:
+        root = max(
+            (d.rstrip("/") for d in launch.sensitive_dirs if p.startswith(d.rstrip("/") + "/")),
+            key=len,
+            default="",
+        )
+        if not root:
+            continue
+        try:
+            os.close(_pin_below_mask(root, p))
+        except (OSError, ValueError):
+            continue
+        windows.append(os.path.normpath(p))
+
+    # Where ``tempfile`` resolves a relative variable: this process's working directory,
+    # which nothing changes before :func:`enter_exec_cwd`.
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+
+    def _held_by(path):
+        """``"tree"``, ``"window"``, ``"layer"`` or ``"outside"``, by :func:`_held_in`'s rule.
+
+        A masked or sealed tree and a window are judged first, so an operator entry inside
+        one never changes its answer.
+        """
+        groups = (("window", windows), ("tree", hidden))
+        crew = _held_in(launch, path, groups, ("tree", "window"), cwd)
+        return crew or _held_in(launch, path, (("layer", layer),), ("layer",), cwd) or "outside"
+
+    # ``tempfile`` reads ``os.environ``; in a launch that IS the agent's environment.
+    values = {k: os.environ[k] for k in _TEMP_ENV_KEYS if os.environ.get(k)}
+    held = {k: _held_by(v) for k, v in values.items()}
+    outside = [k for k in values if held[k] == "outside"]
+    in_window = [k for k in values if held[k] == "window"]
+    passes = [(outside, {"outside"})]
+    if in_window:
+        passes.append((outside + in_window, {"outside", "window"}))
+    if layer:
+        in_layer = [k for k in values if held[k] == "layer"]
+        passes.append((outside + in_window + in_layer, {"outside", "window", "layer"}))
+    for kept, accepted in passes:
+        aside = {k: v for k, v in values.items() if k not in kept}
+        for key in aside:
+            del os.environ[key]
+        tempfile.tempdir = None
+        try:
+            chosen = tempfile.gettempdir()
+        except FileNotFoundError:
+            chosen = None
+        finally:
+            os.environ.update(aside)
+        named = {os.path.abspath(values[k]) for k in kept} | set(_TEMP_PLATFORM_DIRS)
+        # ``tempfile`` returns a relative variable as given (``TMPDIR=.`` gives ``.``).
+        chosen = os.path.abspath(chosen) if chosen is not None else None
+        if chosen is not None and chosen in named and _held_by(chosen) in accepted:
+            return
+    sys.exit(
+        "sandbox: BLOCKED -- no stand-in root qualified and no temporary directory "
+        "outside the masked and sealed trees is usable, so the masks could not be "
+        "placed. Make /run/user/<uid> or /dev/shm a writable tmpfs on another "
+        "filesystem than HOME, or make /tmp writable, or lower agent.sandbox to run "
+        "without this control deliberately."
+    )
 
 
 def _first_stand_in_root(launch, skip=None):
@@ -310,6 +513,127 @@ def _first_stand_in_root(launch, skip=None):
         except (OSError, ValueError):
             continue
     return None
+
+
+def _stage_warning(parent, why):
+    sys.stderr.write(
+        "sandbox: WARNING -- could not stage the stand-ins on a private tmpfs (%s); "
+        "they stay in %s, where the host can delete them while this sandbox runs.\n" % (why, parent)
+    )
+
+
+def _covers_device(fd, under_dev):
+    """Whether *fd* sits on a device other than *under_dev*: a fresh mount over it."""
+    return os.fstat(fd).st_dev != under_dev
+
+
+def stage_stand_ins_privately(launch):
+    """Move the stand-in root onto a tmpfs that exists in this mount namespace only.
+
+    The roots :func:`pick_stand_in_root` picks are shared with the host, and the host
+    empties them while a sandbox runs: at a user's last logout systemd-logind removes
+    ``/run/user/$UID`` and, with ``RemoveIPC=yes`` (its default), deletes every
+    ``/dev/shm`` entry the uid owns, directories included. A deleted stand-in takes the
+    private-window mount points inside it along, because removing a directory that is a
+    mount point in another namespace detaches that mount there. The agent then loses
+    its scratch window, ``$TMPDIR`` with it, and every create under it fails ENOENT.
+
+    So one stage directory is made under the chosen root, a tmpfs is mounted on it in
+    this namespace, and every stand-in is created inside it through a descriptor held
+    on the tmpfs root (``/proc/self/fd/<n>``), which no host-side rename or delete
+    re-aims. The host sees one empty directory, which :func:`retire_stand_in_stage`
+    removes once the masks are placed. A tmpfs is a filesystem of its own, so every bind
+    source stays off HOME's filesystem, also when no candidate root qualified. The
+    stage takes the stand-ins' pid-tagged prefix followed by ``_STAGE_MARK``
+    (:func:`_stage_mkdtemp`), so the janitor reclaims one a killed launcher leaves on
+    any host, also one whose ``/proc`` hides other users' tasks. Any failure keeps the
+    host root, which is where the stand-ins lived before this stage existed.
+    """
+    try:
+        stage = _stage_mkdtemp(launch)
+    except OSError as exc:
+        _stage_warning(launch.tmpfs_src or tempfile.gettempdir(), exc.strerror)
+        return
+    # Read after the create: a retry moves the stand-in root, and the stage is compared
+    # with the root it was actually made in.
+    parent = os.path.dirname(stage)
+    err = 0
+    try:
+        pin = os.open(stage, _O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+    except OSError as exc:
+        _stage_warning(parent, exc.strerror)
+        return
+    try:
+        # The device the stage sits on before the mount, read off the pin: the host
+        # root itself can vanish before the comparison, and its name is not re-read.
+        under_dev = os.fstat(pin).st_dev
+        target = ("/proc/self/fd/%d" % pin).encode()
+        if launch.libc.mount(b"tmpfs", target, b"tmpfs", _MS_NOSUID | _MS_NODEV, b"mode=0700") != 0:
+            err = ctypes.get_errno() or -1
+    finally:
+        os.close(pin)
+    root_fd = -1
+    if not err:
+        try:
+            root_fd = os.open(stage, _O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+        except OSError:
+            pass
+        if root_fd >= 0 and not _covers_device(root_fd, under_dev):
+            os.close(root_fd)
+            root_fd = -1
+    if root_fd < 0:
+        try:
+            os.rmdir(stage)
+        except OSError:
+            pass
+        _stage_warning(parent, "errno %d" % err if err else "the stage was replaced")
+        return
+    launch.stand_in_stage = (root_fd, stage, launch.tmpfs_src)
+    launch.tmpfs_src = "/proc/self/fd/%d" % root_fd
+
+
+def retire_stand_in_stage(launch):
+    """Detach the private stand-in stage and remove its empty host-side directory.
+
+    Runs once every mask is placed; nothing after it creates a stand-in. Each mask
+    bound from the stage holds the tmpfs by itself, so detaching the stage changes
+    nothing the agent sees. It removes the second, writable path to every stand-in and
+    frees the host's empty stage directory, except a stage reached through a read-only
+    window, whose empty host directory stays. The descriptor names the stage's own mount, and
+    no copy of it stays reachable at its host path once that is detached: the seals' parents
+    outside the operator's read-only layer were pinned before the stage was mounted
+    (:func:`run_child`), and the stage is made outside the layer's directories, or in a
+    window, whose path the crew mask that holds the window covers, with any copy the layer
+    or a seal parent pinned on top of it made there, since every crew mask is placed after
+    both (:func:`_pin_tempdir_outside_masks`). Two stages leave a copy at that path: one the
+    last pass of that function made inside the layer leaves the layer's read-only copy, and
+    one made inside the folder of a credential-masking app leaves the copy that folder's pin
+    makes after every mask (:func:`pin_mask_parents`), with the sealed stand-in's entry
+    already covered in it.
+    ``tmpfs_src`` goes back to the host root
+    because the descriptor it named is closed here. A stage that will not detach stays
+    mounted with a warning: the stand-ins are still out of the host's reach, and a sealed
+    root's stand-in entry on it is already covered read-only (:func:`_close_stand_in_source`),
+    which :func:`confirm_sealed_roots` checks.
+    """
+    if launch.stand_in_stage is None:
+        return
+    root_fd, stage, host_root = launch.stand_in_stage
+    launch.stand_in_stage = None
+    launch.tmpfs_src = host_root
+    detached = launch.libc.umount2(("/proc/self/fd/%d" % root_fd).encode(), _MNT_DETACH) == 0
+    err = 0 if detached else ctypes.get_errno()
+    os.close(root_fd)
+    if not detached:
+        sys.stderr.write(
+            "sandbox: WARNING -- could not detach the private stand-in stage %s (errno %d)"
+            "; it stays mounted.\n" % (stage, err)
+        )
+        return
+    try:
+        os.rmdir(stage)
+    except OSError:
+        pass
 
 
 #: What a create under the chosen stand-in root fails with once a different directory
@@ -357,6 +681,19 @@ def _stand_in_mkdtemp(launch):
     )
 
 
+def _stage_mkdtemp(launch):
+    """A fresh, empty stage directory under the stand-in root, by its path.
+
+    Named like a stand-in with ``_STAGE_MARK`` after the pid-tagged prefix. Only a
+    directory that is a mount point for a tmpfs of this namespace and never a bind
+    source may be made here: the janitor removes a dead launcher's empty stage without
+    the coverage proof that keeps a live mount's source in place.
+    """
+    return _on_stand_in_root(
+        launch, lambda root: tempfile.mkdtemp(dir=root, prefix=launch.src_prefix + _STAGE_MARK)
+    )
+
+
 def _stand_in_mkstemp(launch):
     """``(fd, path)`` of a fresh, empty stand-in file under the stand-in root."""
     return _on_stand_in_root(
@@ -367,18 +704,27 @@ def _stand_in_mkstemp(launch):
 # -- the launcher program continues in sandbox_launcher_parts/mask_stages.py --
 
 
+# -- the launcher program continues in sandbox_launcher_parts/sealed_roots.py --
+
+
 # -- the launcher program continues in sandbox_launcher_parts/exec_lockdown.py --
 
 
 def place_masks(launch):
     """Place every mount, in the order the kernel's mount semantics require.
 
-    Windows are staged before anything is masked, read-only seals land before the hides
-    placed on top of them, carve-outs after the seals they punch through, the exposed
-    files are restored into their empty masks, and the single files and ``~/.ssh`` are
-    masked last.
+    Windows are staged before anything is masked, the operator's read-only layer lands
+    next so every crew rule is placed on top of it, the seals' parents inside that layer
+    are pinned on top of it, read-only seals land before the hides placed on top of them,
+    carve-outs after the seals they punch through, the exposed files are restored into
+    their empty masks, the single files and ``~/.ssh`` are masked, and the folder of each
+    app that declares a credential mask is pinned last, over masks already in place. A
+    root sealed around its windows is mounted back on top of every mask that contains it.
+    Every other seal parent is pinned before this runs (:func:`run_child`).
     """
     stage_private_windows(launch)
+    seal_operator_readonly(launch)
+    pin_seal_parents(launch, True)
     seal_readonly(launch)
     mask_sensitive(launch)
     apply_carveouts(launch)
@@ -386,19 +732,37 @@ def place_masks(launch):
     verify_fail_closed_aliases(launch)
     mask_sensitive_files(launch)
     mask_ssh_keys(launch)
+    pin_mask_parents(launch)
+    # Every mask that could contain a sealed root is placed; its descriptor is not needed.
+    while launch.sealed_mounts:
+        os.close(launch.sealed_mounts.popitem()[1])
 
 
 def run_child(launch, argv):
     """Build the sandbox in this (already namespaced) process, then exec *argv*.
 
     Every mask is placed before the environment is scrubbed and the process confined,
-    and the crew-home aliases are checked on both sides of the masks.
+    every sealed root is confirmed sealed once the stand-in stage is retired, and the
+    crew-home aliases are checked on both sides of the masks. The seals' parents are
+    pinned before the stand-in stage is mounted: the pin is a recursive bind, which
+    copies every mount already below it, and a copy of the stage would keep each
+    stand-in reachable, writable, at its host path after the stage was detached by its
+    descriptor. Those inside the operator's read-only layer are pinned on top of it
+    (:func:`place_masks`). When a test sets ``KIROCREW_SANDBOX_MOUNT_REPORT=1``, the mounts are
+    reported once they are built or a stage refused (:func:`report_mount_view`).
     """
     pick_stand_in_root(launch)
     check_crew_home_aliases(launch)
     preread_exposed_files(launch)
-    place_masks(launch)
-    confirm_crew_home_aliases(launch)
+    try:
+        pin_seal_parents(launch)
+        stage_stand_ins_privately(launch)
+        place_masks(launch)
+        retire_stand_in_stage(launch)
+        confirm_sealed_roots(launch)
+        confirm_crew_home_aliases(launch)
+    finally:
+        report_mount_view(launch)
     scrub_env(launch)
     drop_privileges(launch)
     install_seccomp(launch)
@@ -466,7 +830,15 @@ if __name__ == "__main__":
 # ``kiro_crew.sandbox_launcher_parts``. The renderer drops these lines.
 from kiro_crew._facade_compose import compose as _facade_compose  # noqa: E402
 from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
+    _drop_sealed_temp_env,
+    _exec_cwd_base,
+    _fold_crew_home_alias,
+    _git_ssh_config_file,
     _git_ssh_identity_opts,
+    _held_in,
+    _lexical,
+    _ssh_config_loadable,
+    _ssh_config_words,
     drop_privileges,
     enter_exec_cwd,
     exec_agent,
@@ -477,20 +849,40 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
     seccomp_program,
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
+    _close_stand_in_source,
+    _held_below,
+    _hold_seal_parent,
+    _hold_sealed_mount,
+    _make_sealed_mount_points,
+    _mask_order,
+    _mask_spelling,
+    _mount_id_of,
+    _mount_ids_at,
+    _mount_points_below,
     _mount_private_tmpfs,
     _open_unreadable_stand_in,
     _pin_below_mask,
+    _pin_over_themselves,
+    _pinned_inside_layer,
+    _reach_stand_in,
+    _reattach_sealed_masks,
+    _record_sealed_source,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
+    _seal_path,
+    _sealed_mounts_under,
     _stage_is_fresh_mount,
+    _unescape_mount_point,
     apply_carveouts,
     check_crew_home_aliases,
-    confirm_crew_home_aliases,
     mask_sensitive,
     mask_sensitive_files,
     mask_ssh_keys,
+    pin_mask_parents,
+    pin_seal_parents,
     preread_exposed_files,
     restore_exposed_files,
+    seal_operator_readonly,
     seal_readonly,
     stage_private_windows,
     verify_fail_closed_aliases,
@@ -506,16 +898,26 @@ from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402
     _mount_or_die,
     _mount_or_warn,
     _pin_mount_path,
+    _pin_stand_in,
+    _published_by_gateway,
+    _read_published_record,
     _register_stand_in,
     _retire_stage_or_die,
     _stand_in_identity,
     _verify_masked_name,
+)
+from kiro_crew.sandbox_launcher_parts.sealed_roots import (  # noqa: E402
+    _confirm_no_writable_source,
+    confirm_crew_home_aliases,
+    confirm_sealed_roots,
+    report_mount_view,
 )
 
 #: The composed parts, in the order their text runs in the program.
 _PARTS = (
     "kiro_crew.sandbox_launcher_parts.pinned_mounts",
     "kiro_crew.sandbox_launcher_parts.mask_stages",
+    "kiro_crew.sandbox_launcher_parts.sealed_roots",
     "kiro_crew.sandbox_launcher_parts.exec_lockdown",
 )
 _facade_compose(globals(), [sys.modules[part] for part in _PARTS])

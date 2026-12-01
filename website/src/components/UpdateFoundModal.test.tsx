@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { useState, type ReactElement } from 'react'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 
 import { renderWithProviders, createTestStore } from '../test/helpers'
-import { sseStatus, setUpdateProgress } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected, sseStatus, setUpdateProgress } from '../store/dashboardSlice'
 import { i18nT } from '../i18n/t'
 import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
@@ -23,8 +24,11 @@ vi.mock('../api/client', () => {
       patchConfig: vi.fn(),
       checkUpdate: vi.fn(),
       applyUpdate: vi.fn(),
+      disarmUpdate: vi.fn(),
+      restartGateway: vi.fn(),
       armUpdate: vi.fn(),
       armStatus: vi.fn(),
+      status: vi.fn(),
     },
   }
 })
@@ -38,8 +42,8 @@ function withNudgeConfig(record: Record<string, unknown> | undefined) {
   mockedApi.kirocrewConfig.mockResolvedValue({ dashboard: { update_nudge: record } } as never)
 }
 
-async function mount(initial?: UpdateState, store = createTestStore()) {
-  const rendered = renderWithProviders(<UpdateFoundModal />, { store })
+async function mount(initial?: UpdateState, store = createTestStore(), ui: ReactElement = <UpdateFoundModal />, route = '/') {
+  const rendered = renderWithProviders(ui, { store, route })
   const push = async (next: UpdateState) => {
     await act(async () => { rendered.queryClient.setQueryData(['update-state'], next) })
   }
@@ -70,8 +74,14 @@ beforeEach(() => {
   mockedApi.patchConfig.mockReset()
   mockedApi.checkUpdate.mockReset()
   mockedApi.applyUpdate.mockReset()
+  mockedApi.disarmUpdate.mockReset()
+  mockedApi.restartGateway.mockReset()
   mockedApi.armUpdate.mockReset()
   mockedApi.armStatus.mockReset()
+  mockedApi.status.mockReset()
+  // The status read after an arm: pending by default, so a test that does not
+  // set it sees only the status frames it dispatches itself.
+  mockedApi.status.mockReturnValue(new Promise(() => {}) as never)
   mockedApi.patchConfig.mockResolvedValue({} as never)
   mockedApi.checkUpdate.mockResolvedValue({ changes: '' } as never)
   mockedApi.armUpdate.mockResolvedValue({
@@ -108,12 +118,38 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(byName('components.updateFoundModal.download')).toBeInTheDocument()
   })
 
+  it('stays closed on Settings > About, which already shows the update', async () => {
+    await mount(found, createTestStore(), <UpdateFoundModal />, '/settings/about')
+    expect(dialog()).toBeNull()
+  })
+
+  it('opens a mandatory update on Settings > About despite a persisted skip', async () => {
+    withNudgeConfig({ version: '8.8.8', skipped: true })
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_required: true, update_min_version: '8.0.0',
+    }), <UpdateFoundModal />, '/settings/about')
+    expect(dialog()).toBeInTheDocument()
+    expect(screen.getByTestId('update-required-note')).toHaveTextContent('8.0.0')
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument()
+  })
+
   it('never opens for a replayed payload', async () => {
     const { container } = await mount({ ...found, replayed: true })
     expect(container.firstChild).toBeNull()
     // The deterministic detector: a replayed payload is not a candidate, so
     // the nudge record must never even be consulted — a paint-timing race
     // cannot fake this the way an empty container can.
+    expect(mockedApi.kirocrewConfig).not.toHaveBeenCalled()
+  })
+
+  it('never opens when the edition update widget owns the prompts', async () => {
+    // The edition's own top-bar widget offers the found build itself; a
+    // second offer here would contradict it. Not a candidate at all, so the
+    // nudge record is never consulted, the same detector as the replay case.
+    const { container } = await mount({ ...found, updatePrompts: 'edition' })
+    expect(container.firstChild).toBeNull()
     expect(mockedApi.kirocrewConfig).not.toHaveBeenCalled()
   })
 
@@ -170,8 +206,7 @@ describe('UpdateFoundModal — desktop source', () => {
     }
     const { container } = await mount(found)
     // Their consent prompt is the staged-build modal at `downloaded`; a popup
-    // here would claim "nothing downloads until you choose" while the main
-    // process is already downloading.
+    // here would ask about a download the main process has already started.
     expect(container.firstChild).toBeNull()
     expect(mockedApi.kirocrewConfig).not.toHaveBeenCalled()
   })
@@ -237,7 +272,6 @@ describe('UpdateFoundModal — desktop source', () => {
     await waitFor(() => expect(dialog()).toBeInTheDocument())
     expect(screen.getByTestId('update-found-preference-error')).toHaveTextContent(
       i18nT('pages.settings.aboutPanel.auto_download_unreadable'))
-    expect(screen.queryByText(i18nT('components.updateFoundModal.nothing_downloads_until_you_choose_to'))).toBeNull()
   })
 
   it('still asks when a later re-read fails, rather than trusting the older answer', async () => {
@@ -290,7 +324,14 @@ describe('UpdateFoundModal — desktop source', () => {
   })
 
   it('Skip this version persists ONE atomic record and closes', async () => {
-    const { queryClient } = await mount(found)
+    // The route merges in a skip another dashboard saved; this is what it stores.
+    const stored = { version: '9.9.9', snoozed_until: 0, skipped: true, skipped_versions: ['9.9.8', '9.9.9'] }
+    mockedApi.patchConfig.mockImplementation(async () => {
+      // A config read after the write fails: the cache must not need one.
+      mockedApi.kirocrewConfig.mockRejectedValue(new Error('offline'))
+      return { dashboard: { update_nudge: stored } } as never
+    })
+    const { queryClient, push } = await mount(found)
     await waitFor(() => expect(dialog()).toBeInTheDocument())
     fireEvent.click(byName('components.updateFoundModal.skip_this_version'))
     await waitFor(() => expect(dialog()).not.toBeInTheDocument())
@@ -301,11 +342,11 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(mockedApi.patchConfig).toHaveBeenCalledWith('dashboard.update_nudge', {
       version: '9.9.9', snoozed_until: 0, skipped: true,
     })
-    // The cache mirrors the write, so a later candidate in this session
-    // reads the fresh record instead of the pre-skip one.
-    await waitFor(() => expect(queryClient.getQueryData(['mc-config-update-nudge'])).toEqual({
-      version: '9.9.9', snoozed_until: 0, skipped: true,
-    }))
+    // The cache holds the STORED record the PATCH answered with, so a later
+    // candidate in this session reads the merged skips and still opens.
+    await waitFor(() => expect(queryClient.getQueryData(['mc-config-update-nudge'])).toEqual(stored))
+    await push({ state: 'found', version: '9.9.10', notes: '' })
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
   })
 
   it('Remind me tomorrow persists a ~24h snooze in one record and closes', async () => {
@@ -370,9 +411,71 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(mockedApi.patchConfig).toHaveBeenCalledWith('dashboard.update_nudge',
       expect.objectContaining({ skipped: true }))
   })
+
+  it('an Escape pressed the moment it appears still snoozes it', async () => {
+    // An open from a default-priority update (here the hold lifting outside an
+    // event) whose render runs past the scheduler's 5 ms slice lets React yield
+    // before it runs passive effects, so a listener attached there would miss a
+    // press in that gap. A render that outlasts the slice forces the yield.
+    function SlowBody() {
+      const end = performance.now() + 20
+      while (performance.now() < end) { /* outlast the scheduler slice */ }
+      return null
+    }
+    let release: () => void = () => {}
+    function Host() {
+      const [held, setHeld] = useState(true)
+      release = () => setHeld(false)
+      return <>{!held && <SlowBody />}<UpdateFoundModal held={held} /></>
+    }
+    const { queryClient } = await mount(found, undefined, <Host />)
+    await waitFor(() => expect(queryClient.getQueryState(['mc-config-update-nudge'])?.status).toBe('success'))
+    expect(dialog()).not.toBeInTheDocument()
+
+    const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const prior = g.IS_REACT_ACT_ENVIRONMENT
+    let pressedEscape!: () => void
+    const pressed = new Promise<void>(resolve => { pressedEscape = resolve })
+    const watch = new MutationObserver(() => {
+      const shown = document.querySelector('[role="dialog"]')
+      if (!shown) return
+      watch.disconnect()
+      fireEvent.keyDown(shown, { key: 'Escape' })
+      pressedEscape()
+    })
+    // Undone even when the test times out, so a failure cannot leak into the next test.
+    const restore = () => { watch.disconnect(); g.IS_REACT_ACT_ENVIRONMENT = prior }
+    onTestFinished(restore)
+    // Let React schedule the open as it does in the app, not flush it in act().
+    g.IS_REACT_ACT_ENVIRONMENT = false
+    watch.observe(document.body, { childList: true, subtree: true })
+    release()
+    await pressed
+    restore()
+    await waitFor(() => expect(mockedApi.patchConfig).toHaveBeenCalledWith(
+      'dashboard.update_nudge', expect.objectContaining({ version: '9.9.9', skipped: false }),
+    ))
+  })
 })
 
 describe('UpdateFoundModal — gateway source', () => {
+  it('stays closed on Settings > About in a browser, where About shows the gateway update', async () => {
+    delete (window as unknown as { updateAPI?: unknown }).updateAPI
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '0.4.0', update_command: 'x-update',
+    }), <UpdateFoundModal />, '/settings/about')
+    expect(dialog()).toBeNull()
+  })
+
+  it('opens on Settings > About in the desktop app for a gateway it does not bundle', async () => {
+    // The desktop About page draws a gateway update only for a policy-governed
+    // install, so an adopted or remote gateway's update keeps its popup there.
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '0.4.0', update_command: 'x-update',
+    }), <UpdateFoundModal />, '/settings/about')
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+  })
+
   it('prints the folded display version but keys snooze/skip on the raw stamp', async () => {
     // A promoted stable candidate: the popup's text must show the clean
     // release, while the persisted per-version verdict keys on the raw stamp
@@ -404,145 +507,326 @@ describe('UpdateFoundModal — gateway source', () => {
     expect(screen.getByText('0.4.0rc14')).toBeInTheDocument()
   })
 
-  it('opens with Update now when the gateway can apply in-process', async () => {
+  it('names no version when a behind-only checkout reports the running one', async () => {
+    // A git checkout behind its upstream at the same version string: the
+    // candidate is the build already running, so "0.13.0 is available" lies.
+    await mount(undefined, gatewayStore({
+      version: '0.13.0', update_available: true, update_latest_version: '0.13.0',
+      update_latest_version_display: '0.13.0', update_can_apply: true, update_commits_behind: 3,
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByText(i18nT('pages.settings.aboutPanel.a_newer_version_is_available'))).toBeInTheDocument()
+    expect(screen.queryByText('0.13.0')).not.toBeInTheDocument()
+  })
+
+  it('opens with Update when I restart when the gateway can apply in-process', async () => {
     mockedApi.checkUpdate.mockResolvedValue({ changes: 'zzq gw notes' } as never)
     await mount(undefined, gatewayStore({
       update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
     }))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
     expect(screen.getByText('8.8.8')).toBeInTheDocument()
-    expect(byName('components.updateFoundModal.update_now')).toBeInTheDocument()
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('zzq gw notes')).toBeInTheDocument())
   })
 
-  it('Update now applies via the gateway endpoint', async () => {
-    mockedApi.applyUpdate.mockResolvedValue({} as never)
+  it('Update when I restart ARMS the update and says nothing restarts now', async () => {
+    mockedApi.applyUpdate.mockResolvedValue({ armed: true, version: '8.8.8' } as never)
     await mount(undefined, gatewayStore({
       update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
     }))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
     await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(
-      screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
-    ).toBeInTheDocument())
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+    expect(screen.queryByText(i18nT('components.updateFoundModal.updating_and_restarting'))).toBeNull()
   })
 
-  it('a network drop during apply reads as the restart, not a failure', async () => {
-    mockedApi.applyUpdate.mockRejectedValue(new TypeError('fetch failed'))
+  it('shows the armed state once the arm is answered, before any status push', async () => {
+    const status = { update_available: true, update_latest_version: '8.8.8', update_can_apply: true }
+    mockedApi.applyUpdate.mockResolvedValue({ ok: true, armed: true, version: '8.8.8' } as never)
+    const store = gatewayStore(status)
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+    // No status frame is dispatched here: the arm's own answer flips the popup.
+    await waitFor(() => expect(byName('components.updateFoundModal.restart_to_update')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.update_when_i_restart') })).toBeNull()
+    expect(screen.getByText(i18nT('components.updateFoundModal.update_armed_note'))).toBeInTheDocument()
+    // Recorded in the status store, the one source the popup reads.
+    expect(store.getState().dashboard.status?.update_armed_version).toBe('8.8.8')
+    expect(mockedApi.status).not.toHaveBeenCalled()
+    expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1)
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+  })
+
+  it('a click right after the arm turns the button into Restart does not restart; one after the guard does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // Runs even when the test times out inside a waitFor, unlike a finally.
+    onTestFinished(() => { vi.useRealTimers() })
+    const status = { update_available: true, update_latest_version: '8.8.8', update_can_apply: true }
+    mockedApi.applyUpdate.mockResolvedValue({ ok: true, armed: true, version: '8.8.8' } as never)
+    mockedApi.restartGateway.mockReturnValue(new Promise(() => {}) as never)
+    await mount(undefined, gatewayStore(status))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+    await waitFor(() => expect(byName('components.updateFoundModal.restart_to_update')).toBeInTheDocument())
+    // The second click of a double click.
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(1_001) })
+    await waitFor(() => expect(byName('components.updateFoundModal.restart_to_update')).not.toBeDisabled())
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+    await waitFor(() => expect(mockedApi.restartGateway).toHaveBeenCalledTimes(1))
+    expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('an arm answer that does not say armed leaves the status store alone', async () => {
+    const status = { update_available: true, update_latest_version: '8.8.8', update_can_apply: true }
+    mockedApi.applyUpdate.mockResolvedValue({ ok: true } as never)
+    const store = gatewayStore(status)
+    const before = store.getState().dashboard.status
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+    await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(byName('components.updateFoundModal.update_when_i_restart')).not.toBeDisabled())
+    expect(store.getState().dashboard.status).toBe(before)
+    // The next status push still brings the arm.
+    act(() => { store.dispatch(sseStatus({ ...status, update_armed_version: '8.8.8' } as StatusData)) })
+    await waitFor(() => expect(byName('components.updateFoundModal.restart_to_update')).toBeInTheDocument())
+  })
+
+  it('a late arm answer does not show the arm again after a newer frame showed it cancelled', async () => {
+    let resolveArm: (v: unknown) => void = () => {}
+    mockedApi.applyUpdate.mockReturnValue(new Promise(r => { resolveArm = r }) as never)
+    mockedApi.disarmUpdate.mockResolvedValue({ armed: false } as never)
+    const status = { update_available: true, update_latest_version: '8.8.8', update_can_apply: true }
+    const store = gatewayStore(status)
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+    await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseStatus({ ...status, update_armed_version: '8.8.8' } as StatusData)) })
+    fireEvent.click(await screen.findByTestId('update-cancel-armed'))
+    await waitFor(() => expect(mockedApi.disarmUpdate).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseStatus({ ...status } as StatusData)) })
+    await act(async () => { resolveArm({ ok: true, armed: true, version: '8.8.8' }) })
+    await waitFor(() => expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument())
+    expect(store.getState().dashboard.status?.update_armed_version).toBeFalsy()
+    expect(screen.queryByTestId('update-cancel-armed')).toBeNull()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.restart_to_update') })).toBeNull()
+  })
+
+  it('an arm response that lands after the status frame reports it armed leaves the modal usable', async () => {
+    let resolveArm: (v: unknown) => void = () => {}
+    mockedApi.applyUpdate.mockReturnValue(new Promise(r => { resolveArm = r }) as never)
+    const status = { update_available: true, update_latest_version: '8.8.8', update_can_apply: true }
+    const store = gatewayStore(status)
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+    await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseStatus({ ...status, update_armed_version: '8.8.8' } as StatusData)) })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    await act(async () => { resolveArm({ armed: true, version: '8.8.8' }) })
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+    expect(screen.queryByText(i18nT('components.updateFoundModal.updating_and_restarting'))).toBeNull()
+    // The answer landed after the push flipped the button, so the second click
+    // of a double click could still reach it: the restart guard holds it first.
+    const restart = byName('components.updateFoundModal.restart_to_update')
+    expect(restart).toBeDisabled()
+    fireEvent.click(restart)
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+    // Once the guard ends the modal is usable: Restart is enabled again.
+    await act(async () => { vi.advanceTimersByTime(1_001) })
+    await waitFor(() => expect(byName('components.updateFoundModal.restart_to_update')).not.toBeDisabled())
+  })
+
+  it('an armed update offers the restart and the way back, not another install', async () => {
     await mount(undefined, gatewayStore({
       update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_armed_version: '8.8.8',
     }))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    expect(byName('components.updateFoundModal.restart_to_update')).toBeInTheDocument()
+    expect(screen.getByText(i18nT('components.updateFoundModal.update_armed_note'))).toBeInTheDocument()
+    mockedApi.disarmUpdate.mockResolvedValue({ armed: false } as never)
+    fireEvent.click(screen.getByTestId('update-cancel-armed'))
+    await waitFor(() => expect(mockedApi.disarmUpdate).toHaveBeenCalledTimes(1))
+  })
+
+  it('says so when taking the armed update back fails', async () => {
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_armed_version: '8.8.8',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    mockedApi.disarmUpdate.mockRejectedValue(new Error('nope'))
+    fireEvent.click(screen.getByTestId('update-cancel-armed'))
+    await waitFor(() => expect(screen.getByTestId('update-cancel-armed-error').textContent)
+      .toContain(i18nT('components.updateFoundModal.cancel_update_failed')))
+  })
+
+  it('shows why the last boot-time apply failed', async () => {
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      pending_apply_error: 'zzq installer said no',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByTestId('update-apply-error-note').textContent).toContain('zzq installer said no')
+  })
+
+  it('a command provider offers "Don\'t remind me" in place of Skip this version', async () => {
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_managed_by: 'command',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByRole('button', {
+      name: i18nT('components.updateFoundModal.dont_remind_me_about_version', { version: '8.8.8' }),
+    })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.skip_this_version') })).toBeNull()
+  })
+
+  it('a declined restart confirmation is a quiet cancel, with no error shown', async () => {
+    const { WorkConfirmDeclined } = await import('../utils/workInFlight')
+    mockedApi.restartGateway.mockRejectedValue(new WorkConfirmDeclined('Restart cancelled.'))
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_restart_ready: true,
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+    await waitFor(() => expect(mockedApi.restartGateway).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Restart cancelled.')).toBeNull()
+    expect(byName('components.updateFoundModal.restart_to_update')).not.toBeDisabled()
+  })
+
+  it('an update already installed beside the running one offers the restart, not another install', async () => {
+    mockedApi.restartGateway.mockResolvedValue({} as never)
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+      update_restart_ready: true, update_restart_ready_version: '8.8.8', update_restart_ready_reason: 'staged',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByTestId('update-restart-ready-note')).toHaveTextContent(
+      i18nT('components.updateFoundModal.update_installed_restart_note'),
+    )
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.update_when_i_restart') })).toBeNull()
+
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+
+    await waitFor(() => expect(mockedApi.restartGateway).toHaveBeenCalledTimes(1))
+    expect(mockedApi.applyUpdate).not.toHaveBeenCalled()
     await waitFor(() => expect(
       screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
     ).toBeInTheDocument())
   })
 
-  it('a background step failure after the accepted POST replaces "restarting" with the reason', async () => {
-    // The endpoint answers `updating` before pull/build/pip run; a pip refusal
-    // arrives later on the update_progress stream. Left unread, the modal
-    // would say "restarting…" forever for a restart that never comes.
-    mockedApi.applyUpdate.mockResolvedValue({} as never)
-    const store = gatewayStore({
-      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
-    })
-    await mount(undefined, store)
+  it('a staged older version leaves a newer offer installable', async () => {
+    mockedApi.applyUpdate.mockResolvedValue({ armed: true, version: '8.8.9' } as never)
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.9', update_can_apply: true,
+      update_restart_ready: true, update_restart_ready_version: '8.8.8', update_restart_ready_reason: 'staged',
+    }))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
-    await waitFor(() => expect(
-      screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
-    ).toBeInTheDocument())
-    // The worker announces its first live step before anything can fail.
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: 'Pulling latest changes…' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq pip install -e exited 1' })) })
-    await waitFor(() => expect(screen.getByText('zzq pip install -e exited 1')).toBeInTheDocument())
-    expect(screen.queryByText(i18nT('components.updateFoundModal.updating_and_restarting'))).toBeNull()
-    // The primary action is back so the user can retry once the cause is fixed.
-    expect(byName('components.updateFoundModal.update_now')).not.toBeDisabled()
-  })
 
-  it('a failure whose frames beat the POST answer still ends the attempt', async () => {
-    // The gateway answers `updating` before the worker runs, but a merge that
-    // fails at once pushes `pulling` then `error` within milliseconds — both
-    // can land before the HTTP answer. An attempt that only started listening
-    // on that answer would read the failure as a stale predecessor and spin
-    // forever; and the answer, arriving after the failure rendered, must not
-    // raise the restarting latch back over it.
-    let resolvePost: (v: unknown) => void = () => {}
-    mockedApi.applyUpdate.mockReturnValue(new Promise(r => { resolvePost = r }) as never)
-    const store = gatewayStore({
-      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
-    })
-    await mount(undefined, store)
-    await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.restart_to_update') })).toBeNull()
+    expect(screen.queryByTestId('update-restart-ready-note')).toBeNull()
+
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
+
     await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
-    // Worker frames first, POST still pending.
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: '' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq ff failed before the answer' })) })
-    await waitFor(() => expect(screen.getByText('zzq ff failed before the answer')).toBeInTheDocument())
-    // Then the late answer.
-    await act(async () => { resolvePost({}) })
-    for (let i = 0; i < 4; i++) await act(async () => { await new Promise(r => setTimeout(r, 10)) })
-    expect(screen.getByText('zzq ff failed before the answer')).toBeInTheDocument()
+    expect(mockedApi.restartGateway).not.toHaveBeenCalled()
+  })
+
+  it('a staged version newer than the offer leaves the offer installable', async () => {
+    // Every writer of the note records the version that was on offer, so a staged
+    // version newer than the offer was staged from another lane: insider 0.14.1rc2
+    // staged, then Stable picked with its feed at 0.14.0rc5. A restart would start
+    // the insider build instead of installing Stable.
+    mockedApi.applyUpdate.mockResolvedValue({ armed: true, version: '0.14.0rc5' } as never)
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '0.14.0rc5', update_can_apply: true,
+      update_channel: 'stable', update_channel_move_pending: false,
+      update_restart_ready: true, update_restart_ready_version: '0.14.1rc2', update_restart_ready_reason: 'staged',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.restart_to_update') })).toBeNull()
+    expect(screen.queryByTestId('update-restart-ready-note')).toBeNull()
+  })
+
+  it('a restart-ready note without a version still offers the restart', async () => {
+    mockedApi.restartGateway.mockResolvedValue({} as never)
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: false,
+      update_can_arm: true, update_restart_ready: true, update_restart_ready_reason: 'assets_gone',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+
+    expect(byName('components.updateFoundModal.restart_to_update')).toBeInTheDocument()
+  })
+
+  const restartReadyStatus: Partial<StatusData> = {
+    update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+    update_restart_ready: true,
+  }
+
+  it('a restart request lost in transit while the gateway is still connected ends as failed at once', async () => {
+    // The gateway answers a Restart before it restarts, so a dropped request
+    // with the dashboard socket still up means no restart is coming.
+    mockedApi.restartGateway.mockRejectedValue(new TypeError('fetch failed'))
+    const store = gatewayStore(restartReadyStatus)
+    store.dispatch(sseConnected())
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+    expect(await screen.findByTestId('update-found-action-error'))
+      .toHaveTextContent(i18nT('components.updateFoundModal.update_failed'))
     expect(screen.queryByText(i18nT('components.updateFoundModal.updating_and_restarting'))).toBeNull()
-    expect(byName('components.updateFoundModal.update_now')).not.toBeDisabled()
+    expect(byName('components.updateFoundModal.restart_to_update')).toBeEnabled()
+    expect(byName('components.updateFoundModal.dismiss')).toBeEnabled()
+    expect(byName('components.updateFoundModal.skip_this_version')).toBeEnabled()
+    expect(byName('components.updateFoundModal.remind_me_tomorrow')).toBeEnabled()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(dialog()).not.toBeInTheDocument())
   })
 
-  it('a retry does not re-read the previous attempt\'s failure still in the store', async () => {
-    // Nothing clears update_progress between attempts: the previous terminal
-    // step sits in the store until the worker's first push replaces it. A
-    // retry that honoured it would flip straight back to the old failure and
-    // never show the update it just started.
-    mockedApi.applyUpdate.mockResolvedValue({} as never)
-    const store = gatewayStore({
-      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
-    })
+  it('reads the connection when the restart request fails, not when it was sent', async () => {
+    // Connected at the click, dropped before the request fails: the restart
+    // the person asked for, so the popup stays on restarting.
+    let rejectRestart!: (e: unknown) => void
+    mockedApi.restartGateway.mockReturnValue(new Promise((_, reject) => { rejectRestart = reject }) as never)
+    const store = gatewayStore(restartReadyStatus)
+    store.dispatch(sseConnected())
     await mount(undefined, store)
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
+    await waitFor(() => expect(mockedApi.restartGateway).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseDisconnected(null)) })
+    await act(async () => { rejectRestart(new TypeError('fetch failed')) })
     await waitFor(() => expect(
       screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
     ).toBeInTheDocument())
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: '' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq first attempt' })) })
-    await waitFor(() => expect(screen.getByText('zzq first attempt')).toBeInTheDocument())
-
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
-    await waitFor(() => expect(
-      screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
-    ).toBeInTheDocument())
-    // Settle: the stale terminal step is still what the store holds.
-    for (let i = 0; i < 4; i++) await act(async () => { await new Promise(r => setTimeout(r, 10)) })
-    expect(screen.queryByText('zzq first attempt')).toBeNull()
-    expect(screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting'))).toBeInTheDocument()
-
-    // The second attempt's own failure still lands.
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: '' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq second attempt' })) })
-    await waitFor(() => expect(screen.getByText('zzq second attempt')).toBeInTheDocument())
+    expect(screen.queryByTestId('update-found-action-error')).toBeNull()
+    expect(byName('components.updateFoundModal.dismiss')).toBeDisabled()
   })
 
-  it('handing the failure to the agent closes the modal so the chat it opens is visible', async () => {
-    // The hand-off soft-navigates to chat UNDER this full-screen modal; left
-    // open, the click would look like it did nothing.
-    mockedApi.applyUpdate.mockResolvedValue({} as never)
-    const store = gatewayStore({
-      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
-    })
-    await mount(undefined, store)
+  it('a restart request that fails once the socket has dropped stays on restarting', async () => {
+    // The gateway went down under the request: the restart the person asked for.
+    mockedApi.restartGateway.mockRejectedValue(new TypeError('fetch failed'))
+    await mount(undefined, gatewayStore(restartReadyStatus))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    fireEvent.click(byName('components.updateFoundModal.restart_to_update'))
     await waitFor(() => expect(
       screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
     ).toBeInTheDocument())
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: '' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq pip refused' })) })
-    await waitFor(() => expect(screen.getByText('zzq pip refused')).toBeInTheDocument())
-    fireEvent.click(byName('components.askAgent.ask_the_agent'))
-    await waitFor(() => expect(dialog()).toBeNull())
+    expect(screen.queryByTestId('update-found-action-error')).toBeNull()
   })
 
   it('an unrelated progress event before any apply here leaves the modal alone', async () => {
@@ -561,8 +845,23 @@ describe('UpdateFoundModal — gateway source', () => {
       update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
     }))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
     await waitFor(() => expect(screen.getByText('zzq dirty tree')).toBeInTheDocument())
+  })
+
+  it('a transport failure while arming ends the attempt and leaves Dismiss usable', async () => {
+    mockedApi.applyUpdate.mockRejectedValue(new TypeError('fetch failed'))
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8', update_can_apply: true,
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    const arm = byName('components.updateFoundModal.update_when_i_restart')
+    fireEvent.click(arm)
+    await waitFor(() => expect(mockedApi.applyUpdate).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('update-found-action-error'))
+      .toHaveTextContent(i18nT('components.updateFoundModal.update_failed'))
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeEnabled()
+    expect(byName('components.updateFoundModal.dismiss')).toBeEnabled()
   })
 
   it('an armable managed install prepares the host approval command, never the installer', async () => {
@@ -584,8 +883,29 @@ describe('UpdateFoundModal — gateway source', () => {
     expect(screen.getByTestId('in-app-update-action')).toBe(action)
     expect(action).toHaveTextContent(/copy command/i)
     expect(screen.getByTestId('in-app-update-armed')).toHaveTextContent(/gateway host/i)
-    expect(screen.getByTestId('arm-countdown')).toBeInTheDocument()
+    // One line, the command and Copy: no countdown.
+    expect(screen.queryByTestId('arm-countdown')).not.toBeInTheDocument()
     expect(screen.queryByText('curl -fsSL zzq.sh | sh')).not.toBeInTheDocument()
+  })
+
+  it('an armable update is the title and one button: no body sentence, the hint in an info button', async () => {
+    await mount(undefined, gatewayStore({
+      update_available: true, update_latest_version: '8.8.8',
+      update_can_apply: false, update_can_arm: true,
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByTestId('in-app-update-action')).toHaveTextContent(/update to v8\.8\.8/i)
+    expect(dialog()!).not.toHaveTextContent(/is available\./i)
+    const hint = i18nT('components.updateFoundModal.you_can_update_anytime_from_settings_about')
+    // Not shown in the body, but reachable from the keyboard as the info button's description.
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    const info = byName('components.infoTip.more_information')
+    fireEvent.focus(info)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(hint)
+    expect(info).toHaveAccessibleDescription(hint)
+    // Skip and Remind me tomorrow stay.
+    expect(screen.getByRole('button', { name: i18nT('components.updateFoundModal.skip_this_version') })).toBeInTheDocument()
+    expect(byName('components.updateFoundModal.remind_me_tomorrow')).toBeInTheDocument()
   })
 
   it('an arm failure renders the shared error notice with agent hand-off', async () => {
@@ -699,14 +1019,14 @@ describe('UpdateFoundModal — mandatory update (update_required)', () => {
       .not.toBeInTheDocument()
     // The primary action survives — a forced prompt with no way forward would
     // just be a lock screen.
-    expect(byName('components.updateFoundModal.update_now')).toBeInTheDocument()
+    expect(byName('components.updateFoundModal.update_when_i_restart')).toBeInTheDocument()
   })
 
   it('a required apply failure keeps the enforcement overlay visible', async () => {
     mockedApi.applyUpdate.mockRejectedValue(new ApiError('zzq apply refused'))
     await mount(undefined, gatewayStore(requiredStatus))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
+    fireEvent.click(byName('components.updateFoundModal.update_when_i_restart'))
 
     const notice = await screen.findByTestId('update-found-action-error')
     expect(within(notice).queryByRole('button', {
@@ -728,32 +1048,39 @@ describe('UpdateFoundModal — mandatory update (update_required)', () => {
     expect(mockedApi.patchConfig).not.toHaveBeenCalled()
   })
 
+  it('a required armable offer armed for the next start turns into its restart, never a dead end', async () => {
+    // A managed venv on the stable link: the arm installs at the next start and
+    // answers `armed`. The dialog cannot be dismissed, so it must offer the restart.
+    mockedApi.armUpdate.mockResolvedValue({ ok: true, status: 'armed', version: '8.8.8' } as never)
+    mockedApi.restartGateway.mockResolvedValue({} as never)
+    const status = { ...requiredStatus, update_can_apply: false, update_can_arm: true } as StatusData
+    const store = gatewayStore(status)
+    await mount(undefined, store)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('in-app-update-action'))
+    await waitFor(() => expect(mockedApi.armUpdate).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseStatus({ ...status, update_armed_version: '8.8.8' } as StatusData)) })
+
+    const restart = await screen.findByRole('button', { name: i18nT('components.updateFoundModal.restart_to_update') })
+    expect(screen.getByText(i18nT('components.updateFoundModal.update_armed_note'))).toBeInTheDocument()
+    fireEvent.click(restart)
+    await waitFor(() => expect(mockedApi.restartGateway).toHaveBeenCalledTimes(1))
+  })
+
+  it('an armable offer whose arm names another version keeps its Update', async () => {
+    await mount(undefined, gatewayStore({
+      ...requiredStatus, update_can_apply: false, update_can_arm: true, update_armed_version: '8.8.7',
+    }))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(screen.getByTestId('in-app-update-action')).toHaveTextContent(/update to v8\.8\.8/i)
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.restart_to_update') }))
+      .not.toBeInTheDocument()
+  })
+
   it('names the floor that made the update mandatory', async () => {
     await mount(undefined, gatewayStore(requiredStatus))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
     expect(screen.getByTestId('update-required-note').textContent).toContain('8.0.0')
-  })
-
-  it('a failed mandatory apply offers no agent hand-off and stays up', async () => {
-    // The hand-off closes the modal; a mandatory prompt that a failed apply
-    // could wave away would enforce nothing. The failure still reads, and the
-    // installer command remains the way out via a terminal.
-    mockedApi.applyUpdate.mockResolvedValue({} as never)
-    const store = gatewayStore({ ...requiredStatus, update_command: 'zzq installer --channel stable' })
-    await mount(undefined, store)
-    await waitFor(() => expect(dialog()).toBeInTheDocument())
-    fireEvent.click(byName('components.updateFoundModal.update_now'))
-    await waitFor(() => expect(
-      screen.getByText(i18nT('components.updateFoundModal.updating_and_restarting')),
-    ).toBeInTheDocument())
-    act(() => { store.dispatch(setUpdateProgress({ step: 'pulling', detail: '' })) })
-    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'zzq pip refused' })) })
-    await waitFor(() => expect(screen.getByText('zzq pip refused')).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: i18nT('components.askAgent.ask_the_agent') })).toBeNull()
-    expect(screen.getByTestId('update-required-fallback-command').textContent)
-      .toContain('zzq installer --channel stable')
-    expect(dialog()).toBeInTheDocument()
-    expect(byName('components.updateFoundModal.update_now')).not.toBeDisabled()
   })
 
   it('required without a candidate version never opens (nothing to offer)', async () => {

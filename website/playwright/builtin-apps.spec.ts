@@ -25,7 +25,7 @@ test.describe('Builtin App Route resolution', () => {
     // Settings page renders — confirm we are NOT redirected to /chat
     await expect(page).toHaveURL(/\/settings/)
     // Settings page heading (inside #main-content, not the nav label)
-    await expect(page.locator('#main-content').getByText('Settings', { exact: true })).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('#main-content').getByText('Account & Settings', { exact: true })).toBeVisible({ timeout: 10000 })
   })
 
   test('static route /artifacts is NOT caught by the catch-all', async ({ page }) => {
@@ -34,15 +34,6 @@ test.describe('Builtin App Route resolution', () => {
     // Artifacts page should render without redirect. Scoped with .first():
     // 'Artifacts' also appears as the nav rail label.
     await expect(page.locator('text=Artifacts').first()).toBeVisible({ timeout: 10000 })
-  })
-
-  // ── /worlds — WorldsPage ─────────────────────────────────────────────────
-
-  test('/worlds renders Agent Worlds page', async ({ page }) => {
-    await page.goto('/worlds', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/worlds/)
-    await expect(page.getByText('Agent Worlds')).toBeVisible({ timeout: 10000 })
-    await expect(page.getByTestId('collapse-panel')).toBeVisible({ timeout: 10000 })
   })
 
   // ── /channels — ChannelPage ───────────────────────────────────────────────

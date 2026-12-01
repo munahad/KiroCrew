@@ -23,7 +23,7 @@ import ipaddress
 import logging
 import re
 
-# ``socket`` is not used directly here anymore (the hostname helpers moved to
+# ``socket`` is not used directly here (the hostname helpers live in
 # ``urls``), but it is re-exported on purpose: callers and tests patch
 # ``origin.socket.gethostname`` / ``.gethostbyname``, and because this is the one
 # shared stdlib module object, patching it through this name still reaches the
@@ -53,12 +53,17 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     is_local_only,
     is_loopback,
     machine_hostname,
+    origin_floor,
+    origin_permitted,
     parse_dashboard_url,
     resolve_dashboard_host,
     should_canonicalize_host,
 )
+from kiro_crew.shared_crew import access
+from kiro_crew.shared_crew.contracts import SSM_GUEST_REQUEST_KEY, SSM_REQUEST_KEY, SsmGuest
 
 if TYPE_CHECKING:  # aiohttp is needed for annotations only
+    import asyncio
     from collections.abc import Iterable
 
     from aiohttp import web
@@ -88,6 +93,47 @@ _PROXY_FORWARD_HEADERS = (
 )
 
 
+def is_ssm_request(request: web.Request) -> bool:
+    """Whether the SSM listener admitted *request*.
+
+    An AWS Systems Manager port forward reaches the gateway as a loopback
+    connection with no forwarding header, the exact shape of the machine's own
+    user. The listener marks what it admits, and no peer-address test may trust
+    such a request as local.
+    """
+    read = getattr(request, "get", None)
+    if read is None:
+        return False
+    return read(SSM_REQUEST_KEY) is True or isinstance(read(SSM_GUEST_REQUEST_KEY), SsmGuest)
+
+
+#: Request key the entry gate sets on a request that arrived on the entry port
+#: (``dashboard.entry_gate``). A proxy in front connects from loopback, so the tests
+#: that would take it for this machine's own user, or for one client, read it through
+#: :func:`is_entry_request`: :func:`is_direct_local_request`,
+#: :func:`is_host_forwarded_request` and :func:`is_proxied_request` here, the
+#: forwarded tailnet checks in ``dashboard.tailnet``, and the address pin in
+#: ``dashboard.token_auth``. Other loopback tests read the peer address alone (the
+#: missing ``Origin`` and ``Host`` carve-outs, ``X-Forwarded-Proto`` in
+#: :func:`is_https_request`, token auth's internal-path branch). On the entry port the
+#: gate refuses a ``Host`` that does not name loopback, a local credential header and
+#: any path outside the Crew API, and requires a bearer token, so a caller behind the
+#: proxy still needs a valid token whatever those tests answer.
+ENTRY_REQUEST_KEY = "auth_entry"
+
+
+def is_entry_request(request: web.Request) -> bool:
+    """Whether *request* arrived on the entry port.
+
+    The port is for a reverse proxy that forwards callers on other machines. A
+    request is an entry request because of the socket it arrived on, never because
+    of a header, so it is never direct local and always forwarded, whatever
+    forwarding headers the proxy added or left out.
+    """
+    read = getattr(request, "get", None)
+    return read is not None and read(ENTRY_REQUEST_KEY) is True
+
+
 def is_direct_local_request(request: web.Request) -> bool:
     """Return ``True`` only for a request made directly from this machine.
 
@@ -98,7 +144,9 @@ def is_direct_local_request(request: web.Request) -> bool:
     ``Forwarded``/``X-Forwarded-*``/``X-Real-IP`` headers; a browser talking
     to localhost directly never does. So: loopback peer AND no forwarding
     headers ⇒ direct local. Anything else is treated as remote (fail-closed
-    for the secret-reveal and config-write gates).
+    for the secret-reveal and config-write gates). A request the SSM listener
+    admitted is never direct local (:func:`is_ssm_request`), nor is one that
+    arrived on the entry port (:func:`is_entry_request`).
 
     Known limits: an SSH port-forward (``ssh -L``), socat relay, or a proxy
     that strips all forwarding headers is indistinguishable from a local
@@ -111,9 +159,46 @@ def is_direct_local_request(request: web.Request) -> bool:
     headers. Hosted/multi-user deployments should force read-only via a
     server-side policy regardless of request origin.
     """
+    if is_ssm_request(request) or is_entry_request(request):
+        return False
     if not is_loopback(request.remote or ""):
         return False
     return not any(h in request.headers for h in _PROXY_FORWARD_HEADERS)
+
+
+def is_host_forwarded_request(request: web.Request) -> bool:
+    """Return ``True`` for a port forward the container's host delivered to loopback.
+
+    Some development containers run their SSH server on the host rather than in
+    the container. An ``ssh -L`` forward to the container's ``127.0.0.1`` then
+    arrives from the host's end of the container's link-local link (a peer such
+    as ``169.254.255.193``), not from loopback, so :func:`is_direct_local_request`
+    refuses it although it is the same SSH forward that arrives from loopback
+    on an ordinary host.
+
+    Admitted only when the socket's own address is loopback and the peer is
+    link-local. The kernel drops a packet for ``127.0.0.0/8`` that arrives on a
+    real interface, so a non-loopback peer on a loopback socket exists only where
+    the host itself routes into the container's loopback: the same host-level
+    position as SSH to this machine, which :func:`is_direct_local_request`
+    already accepts. Forwarding headers and the Session Manager listener are
+    refused exactly as there.
+
+    For app web origins only. The secret-reveal and config-write gates keep
+    :func:`is_direct_local_request`.
+    """
+    if is_ssm_request(request) or is_entry_request(request):
+        return False
+    if any(h in request.headers for h in _PROXY_FORWARD_HEADERS):
+        return False
+    transport = request.transport
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, tuple) or not sockname or not is_loopback(str(sockname[0])):
+        return False
+    try:
+        return ipaddress.ip_address(request.remote or "").is_link_local
+    except ValueError:
+        return False
 
 
 def is_proxied_request(request: web.Request) -> bool:
@@ -150,7 +235,21 @@ def is_proxied_request(request: web.Request) -> bool:
     This is NOT the inverse of :func:`is_direct_local_request`, which also
     requires loopback because it answers a different question ("is this the
     local machine", for the secret-reveal and config-write gates).
+
+    A request the Kiro relay delivered is proxied by construction: every person
+    on the relay reaches this gateway through the one relay client, so it answers
+    ``True`` whatever headers the person's client sent. So is a request that arrived
+    on the entry port: every caller behind the proxy presents the proxy's address.
     """
+    if is_entry_request(request):
+        return True
+    # Imported here, not at module level: the relay package reads the prefix from
+    # ``relay_headers``, which imports aiohttp, and this module is on the slim MCP
+    # entry's import path (``port_resolution``), which must not load aiohttp.
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+
+    if published_relay_caller(request) is not None:
+        return True
     return any(h in request.headers for h in _PROXY_FORWARD_HEADERS)
 
 
@@ -385,6 +484,22 @@ def _log_origin_refusal(request: web.Request, reason: str, origin_base: str) -> 
     )
 
 
+def _ssm_origins_for(request: web.Request) -> set[str]:
+    """The SSM listener's own origins, only for a request that arrived on its port.
+
+    They are deliberately NOT in the shared ``allowed_origins``: that set is read by
+    every listener, so a local process squatting the same port on the other loopback
+    family would otherwise pass the dashboard's own CSRF check.
+    """
+    holder = request.app.get("ssm_gate_ref")
+    gate = getattr(holder, "gate", None)
+    if gate is None or getattr(holder, "withdrawn", False) or not gate.owns(request):
+        return set()
+    from kiro_crew.dashboard import ssm_gate
+
+    return ssm_gate.origins(gate.port)
+
+
 def check_origin(
     request: web.Request,
     *,
@@ -402,6 +517,7 @@ def check_origin(
     also logged here (see :func:`_log_origin_refusal`).
     """
     allowed: set[str] = request.app["allowed_origins"]
+    allowed = allowed | _ssm_origins_for(request) if "ssm_gate_ref" in request.app else allowed
     origin = request.headers.get("Origin") or ""
     if not origin and fallback_header:
         origin = request.headers.get(fallback_header, "")
@@ -435,14 +551,14 @@ def check_origin(
     canon = _canonical_origin(origin_base)
     if canon is not None:
         _scheme, canon_host, canon_port = canon
-        # An enterprise build matches a non-loopback origin exactly as listed
+        # An LTS build matches a non-loopback origin exactly as listed
         # (``dashboard_origins`` is an exact-origin list): no other spelling passes.
         # Each approved origin is stored in ``urls.stored_origin`` form (the
         # ``origin_policy_item`` spelling a browser sends), so the exact
         # ``origin_base in allowed`` test above is the comparison in that form.
         from kiro_crew import edition
 
-        exact_only = edition.is_enterprise() and not is_loopback(canon_host)
+        exact_only = edition.is_lts() and not is_loopback(canon_host)
         if not exact_only and any(_canonical_origin(a) == canon for a in allowed):
             return True
         if is_loopback(canon_host):
@@ -469,6 +585,19 @@ def check_origin(
     else:
         _log_origin_refusal(request, "malformed origin header", "")
     return False
+
+
+def check_ws_origin(request: web.Request) -> None:
+    """Reject cross-origin WebSocket upgrades.
+
+    Browsers always send an Origin header on WebSocket handshakes.
+    We allow only the dashboard's own origins and reject everything else,
+    including missing Origin (non-browser clients are not expected).
+    """
+    from aiohttp import web
+
+    if not check_origin(request, require=True):
+        raise web.HTTPForbidden(text="WebSocket origin not allowed")
 
 
 def check_host(request: web.Request) -> bool:
@@ -527,6 +656,87 @@ def check_host(request: web.Request) -> bool:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
     return host in allowed
+
+
+def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
+    """Withdraw from *app*'s live origin set each extra ``dashboard_origins`` now refuses.
+
+    An extra is asked only when it is added, so a live policy refresh runs this (a
+    post-install hook) and :func:`check_origin` and the ``Host`` barrier narrow without
+    a restart. It asks on the refresher thread, so an error reaches the hook runner's
+    incident and no SEL write lands on *loop*; only the removal runs on *loop*, where
+    requests read the set. Never asked, as at start: the floor and the tailnet origins
+    (MagicDNS and the direct listener), which answer to ``capabilities.tailnet_origin``.
+    The first ask is a pure read, since hooks run on every confirming poll. An error
+    withdraws (fail-closed); a widened policy adds nothing until a restart.
+    """
+    # Deferred: the tailnet module loads the daemon and sandbox stack, which nothing
+    # else in this module needs.
+    from kiro_crew.dashboard.tailnet import running_tailnet_https_port, running_tailnet_origin
+
+    def kept() -> set[str]:
+        tailnet_origin = running_tailnet_origin(app)[0]
+        https_port = running_tailnet_https_port(app)
+        floor = origin_floor(app["port"], tailnet_origin, https_port)
+        # Under --port auto app["port"] is the requested 0 and served_port the bound
+        # one; the start-time set floors both, so the refresh keeps both.
+        served = app.get("served_port")
+        if served and served != app["port"]:
+            floor |= origin_floor(served, tailnet_origin, https_port)
+        return floor | {dashboard_origin(url) for url in access.tailnet_direct().urls}
+
+    allowed: set[str] = app["allowed_origins"]
+    refused = {
+        o
+        for o in allowed - kept()
+        if not origin_permitted(o) and not origin_permitted(o, audit_tool="dashboard_origin")
+    }
+    if refused:
+        logger.warning(
+            "dashboard origins no longer permitted by governance (dashboard_origins), "
+            "withdrawn: %s",
+            ", ".join(sorted(refused)),
+        )
+        # ``kept`` again on the loop: tailnet recovery adds its origin there one step
+        # before it records the host, so the read above can trail the set.
+        loop.call_soon_threadsafe(lambda: allowed.difference_update(refused - kept()))
+    _withdraw_ssm_origins(app, loop)
+
+
+def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
+    """Stop trusting the SSM listener's origins once the live policy refuses them.
+
+    They are never in ``allowed_origins`` (see :func:`_ssm_origins_for`), so the set
+    withdrawal above cannot reach them. Asked as it is: the first ask is a pure read,
+    and only a refusal is audited. The gate itself stays, so a request on the SSM port
+    is still judged by it; what ends is the origin trust and the management routes.
+    One way: a widened policy adds nothing until a restart.
+
+    Every way the SSM origins are trusted, so none is missed: ``check_origin`` (its only
+    reader of them, called by the CSRF middleware, the dashboard, STT and terminal
+    WebSockets, auth refresh and logout, and mobile auth and connect) reads ``withdrawn``
+    through :func:`_ssm_origins_for`; the three owner routes read it through
+    ``routes_ssm.governed``; and the bind-time check in ``ssm_gate.resolve`` only decides
+    whether the listener starts.
+    """
+    holder = app.get("ssm_gate_ref")
+    gate = getattr(holder, "gate", None)
+    if gate is None or holder.withdrawn:
+        return
+    from kiro_crew.dashboard import ssm_gate
+
+    refused = sorted(
+        o
+        for o in ssm_gate.origins(gate.port)
+        if not origin_permitted(o) and not origin_permitted(o, audit_tool="ssm_listener")
+    )
+    if refused:
+        logger.warning(
+            "ssm listener origins no longer permitted by governance (dashboard_origins), "
+            "withdrawn: %s",
+            ", ".join(refused),
+        )
+        loop.call_soon_threadsafe(setattr, holder, "withdrawn", True)
 
 
 # ---------------------------------------------------------------------------

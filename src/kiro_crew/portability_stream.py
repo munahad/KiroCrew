@@ -3,46 +3,57 @@
 The planning pass (:class:`ExportPlan`, :func:`plan_export`) and the two archive
 builders -- :func:`create_export_zip` (in-memory, over a ``BytesIO``) and
 :func:`stream_export_zip` (over a byte sink, for the streaming HTTP download) --
-live here, split out of ``portability.py`` to keep that file under the file-line
-cap. The planning helpers they rely on (:func:`_build_export_zip`,
-:func:`_measure_nonsession_footprint`) move with them.
+plus the helpers they rely on (:func:`_build_export_zip`,
+:func:`_measure_nonsession_footprint`).
 
-Everything here is re-exported from :mod:`kiro_crew.portability`, so the import
-path callers use is unchanged: import ``plan_export``, ``stream_export_zip`` and
-``create_export_zip`` from ``kiro_crew.portability`` exactly as before. The lower
--level primitives these functions share with the import side (``_mc_dir``,
-``_backup_sqlite``, ``_walk_contained``, the session writer/planner, the manifest
-version constants, …) stay in ``portability.py`` and are imported here. ``portability``
-imports this module only at its very bottom, after those names are defined, and
-nothing imports this module before ``portability`` -- so the dependency runs one
-way and the import cycle never closes.
+Callers import these names from :mod:`kiro_crew.portability`, which re-exports them.
+The primitives shared with the import side (``_mc_dir``, ``_backup_sqlite``,
+``_walk_contained``, the session writer/planner, …) are read through that facade when
+a builder runs (:func:`_facade`), never at import. The facade imports this module to
+re-export it, and this module imports nothing that imports the facade, so either one
+can be the first a process imports.
 """
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import socket
+import sys
 import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePath
+from types import ModuleType
 from typing import Any, cast
 
 from kiro_crew import pinned_fs
-from kiro_crew import portability as _pf
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
-from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, is_product_tree_database
+from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, _caller_name, is_product_tree_database
 
-# The helpers and constants these functions share with the import side live in
-# ``portability.py`` and are reached through ``_pf`` -- the parent MODULE object,
-# not names copied out of it. Reading them as ``_pf.<name>`` at CALL time (never at
-# import) does two things at once: it keeps the import one-way, so the cycle
-# (``portability`` imports this module at its bottom to re-export it) never closes;
-# and it keeps a ``monkeypatch.setattr(portability, "<name>", ...)`` visible to this
-# code, exactly as it was when these functions lived in ``portability.py``.
+_FACADE = "kiro_crew.portability"
+
+
+def _facade() -> ModuleType:
+    """``kiro_crew.portability``, resolved when a builder runs: the builders' patch target.
+
+    Each builder binds it as ``_pf`` and reads the shared helpers as ``_pf.<name>``, so a
+    ``monkeypatch.setattr(portability, "<name>", ...)`` reaches this code as it reaches
+    the facade's own. Resolved per call, never at import: imported while this module
+    loads, the facade would, in a process that imports this module first, re-export this
+    module's names before they are defined; and a stored reference would go stale when a
+    test purges and re-imports the facade. :data:`sys.modules` answers first, because
+    ``importlib.import_module`` is an attribute a test can patch; the import answers only
+    in a process that imported this module and not yet the facade.
+    """
+    try:
+        return sys.modules[_FACADE]
+    except KeyError:
+        return importlib.import_module(_FACADE)
+
 
 #: The stem-order type the planner hands the writer; the same alias as
 #: ``portability._SessionOrder``, repeated here for the annotations below.
@@ -78,13 +89,14 @@ def create_export_zip(
 
     *include_agent_templates* adds the agent templates the crews name, and the ones
     those name in turn (:func:`bundled_agent_templates`), under ``agents/`` with every
-    MCP server ``env`` and ``headers`` value replaced by a placeholder. The manifest
-    then lists them in ``agent_templates``. Off by default; with it off the archive is
-    unchanged. A memory-only export carries none.
+    MCP server ``env``, ``headers`` and ``oauth.clientSecret`` value replaced by a
+    placeholder. The manifest then lists them in ``agent_templates``. Off by default;
+    with it off the archive is unchanged. A memory-only export carries none.
     """
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
@@ -108,10 +120,11 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
     """Back up the database *src* straight into *zf* as *arcname*; return its size.
 
     The backup streams into the open member (`_backup_sqlite`), so a large memory
-    store is never held whole in RAM. The member carries what ``writestr`` gave it
-    before: the time it was written and mode ``0600``. ``force_zip64`` because the
-    size is not known when the local header goes out, like `_add_from_fd`.
+    store is never held whole in RAM. The member carries its write time and mode
+    ``0600``. ``force_zip64`` because the size is not known when the local header goes
+    out, like `_add_from_fd`.
     """
+    _pf = _facade()
     info = zipfile.ZipInfo(arcname, date_time=time.localtime(time.time())[:6])
     info.compress_type = zf.compression
     info.external_attr = 0o600 << 16
@@ -140,6 +153,7 @@ def _build_export_zip(
     (:func:`_plan_sessions`); the writer still judges each chat authoritatively.
     ``None`` lets :func:`_write_sessions` discover and sort the stems itself.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     contents_summary: dict = {}
     # Core JSON/text files (none of them is memory)
@@ -152,6 +166,7 @@ def _build_export_zip(
             "hooks.json",
             "crons.json",
             "notifications.jsonl",
+            "folders.json",
             "project_dir",
             "workspace_dir",
         )
@@ -184,6 +199,9 @@ def _build_export_zip(
     # configured spelling would return an empty archive on such a host.
     mc_real = os.path.realpath(mc)
     dir_counts: dict[str, int] = {}
+    # ``skill_count`` counts skill directories, not files, the same way the CLI
+    # backup manifest does: a skill with scripts and references is still one skill.
+    skill_dirs: set[str] = set()
     # A memory-only export walks only the memory half of the workspace; its
     # files still count as ``workspace_files`` so the import preview reads them.
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
@@ -191,21 +209,20 @@ def _build_export_zip(
         count = 0
         for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
             try:
-                # ``as_posix()`` for the same reason the filter rebuilds from
-                # parts: a zip member name is POSIX-separated by spec.
-                # ``ZipInfo`` happens to rewrite ``os.sep`` today, so this is
-                # not a fix for a live bug -- it stops the archive name
-                # depending on that, next to a filter that must not.
+                # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
+                # it from depending on ``ZipInfo`` rewriting ``os.sep``.
                 _pf._add_from_fd(zf, fd, f"{prefix}/{rel.as_posix()}")
             finally:
                 os.close(fd)
             count += 1
+            if dirname == "skills" and len(rel.parts) > 2:
+                skill_dirs.add(rel.parts[1])
         top = dirname.split("/", 1)[0]
         dir_counts[top] = dir_counts.get(top, 0) + count
     contents_summary["workspace_files"] = dir_counts.get("workspace", 0)
     if not memory_only:
         contents_summary["plan_memory_files"] = dir_counts.get("plan_memory", 0)
-        contents_summary["skill_count"] = dir_counts.get("skills", 0)
+        contents_summary["skill_count"] = len(skill_dirs)
 
     # Named memory stores: the same pinned walk, with the tree's own filter and the
     # fence lifted (see `_open_verified`). A store's databases go through the backup
@@ -250,13 +267,23 @@ def _build_export_zip(
         "format": "zip",
         "created_at": _pf.datetime.now(_pf.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "hostname": socket.gethostname(),
-        "user": os.environ.get("USER", "unknown"),
+        "user": _caller_name(),
+        # The importer moves the paths under this home to its own (`home_path_rewrite`).
+        "home": str(Path.home()),
+        "home_real": os.path.realpath(Path.home()),
         "contents": contents_summary,
     }
     if memory_only:
         manifest["components"] = ["memory"]
     if include_agent_templates:
         manifest["agent_templates"] = bundled_templates
+    # The apps the export notice names, so the import can name the ones the other
+    # machine has not set up (`portability_export.apps_not_set_up`).
+    apps, apps_past_cap = ([], 0) if memory_only else _pf.recorded_apps()
+    if apps:
+        manifest["unbundled_apps"] = apps
+    if apps_past_cap:
+        manifest["unbundled_apps_past_cap"] = apps_past_cap
     if include_sessions:
         session_mtimes: dict[str, float] = {}
         # The writer judges each chat authoritatively under its lock (privacy +
@@ -282,20 +309,16 @@ def _measure_nonsession_footprint(
 ) -> tuple[int, int]:
     """Stat-only ``(member_count, uncompressed_bytes)`` for every NON-session member.
 
-    Mirrors exactly what :func:`_build_export_zip` writes before the chats -- same
-    files, same filters, same order of inclusion -- so the streaming export can
-    budget the chat selection against the real baseline without first compressing
-    anything. It is deliberately a SAFE OVER-ESTIMATE: a SQLite member is sized by
-    its live file (``st_size`` after the WAL checkpoint), and the backup the writer
-    actually produces is vacuum-packed to that size or smaller, so the real archive
-    is never larger than this pass assumed. Over-estimating can only make the chat
-    selection more conservative, never admit a chat that would breach the import
-    cap -- which is the fail-safe direction.
+    Mirrors what :func:`_build_export_zip` writes before the chats -- same files,
+    same filters -- so the streaming export can budget the chat selection against the
+    real baseline without compressing anything. A SQLite member is sized by its
+    logical page total (`_sqlite_logical_size`), the bytes its backup writes.
 
     This walks the trees and stores exactly as the writer does (the pinned,
     reparse-safe `_walk_contained`), so a workspace junction is skipped here too and
     is never resolved.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     members = 0
     nbytes = 0
@@ -309,6 +332,7 @@ def _measure_nonsession_footprint(
             "hooks.json",
             "crons.json",
             "notifications.jsonl",
+            "folders.json",
             "project_dir",
             "workspace_dir",
         )
@@ -428,14 +452,12 @@ def plan_export(
     The returned plan lets the handler send the ``Content-Disposition`` filename and
     BOTH advisory headers on ``prepare()`` -- before the first body byte -- and hand
     the stem order to :func:`stream_export_zip`. The writer judges each chat again
-    under its lock, so ``sessions_skipped`` is only an estimate of what the archive
-    leaves out: the writer can skip MORE (a chat turned private, or grown past the
-    cap after this pass) or FEWER (a chat deleted or shrunk between this pass and the
-    write), so the header is advisory, not an exact count either way.
+    under its lock, so ``sessions_skipped`` is an advisory estimate, not an exact count.
     """
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
@@ -471,11 +493,18 @@ def plan_export(
             "format": "zip",
             "created_at": created_at,
             "hostname": socket.gethostname(),
-            "user": os.environ.get("USER", "unknown"),
+            "user": _caller_name(),
+            "home": str(Path.home()),
+            "home_real": os.path.realpath(Path.home()),
             "contents": contents_summary,
         }
         if include_agent_templates:
             manifest_skeleton["agent_templates"] = bundled_templates
+        apps, apps_past_cap = _pf.recorded_apps()
+        if apps:
+            manifest_skeleton["unbundled_apps"] = apps
+        if apps_past_cap:
+            manifest_skeleton["unbundled_apps_past_cap"] = apps_past_cap
         session_order, sessions_skipped = _pf._plan_sessions(
             mc_real,
             prefix,

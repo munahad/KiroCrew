@@ -10,6 +10,7 @@
  */
 import type { QueryClient } from '@tanstack/react-query'
 import { apiTransport } from './apiTransport'
+import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
 
 export type CardStatus = 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone'
 export type CardRisk = 'normal' | 'tighten' | 'widen' | 'code_exec'
@@ -27,15 +28,21 @@ export const CARD_KINDS = [
   'crewmate.key_results',
   'crewmate.check_ins',
   'crewmate.dashboard_page',
+  'crewmate.memory',
   'template.update',
+  'template.mcp_server',
   'mcp.install',
   'mcp.add_custom',
   'mcp.toggle',
+  'mcp.server',
+  'mcp.project_server',
   'connection.connect',
   'secret.save',
   'trust.app',
   'denied_command',
   'folder.steering',
+  'workflow.save',
+  'workflow.update',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -56,6 +63,15 @@ export interface CardChange {
   addition?: CardAddition
   /** A raw row a card with plain lines keeps behind its Details. */
   detail?: boolean
+  /** A goal card's Heartbeat checkbox row (`heartbeat_offer`): the minutes it runs every. */
+  interval?: number
+  /** The same row: the most runs a day at that interval. */
+  per_day?: number
+  /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
+  index?: number
+  memory_kind?: 'fact' | 'episode' | 'directive'
+  action?: 'delete' | 'edit'
+  included?: boolean
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */
@@ -107,12 +123,15 @@ export interface Card {
   widen?: boolean
   title: string
   changes: CardChange[]
-  scope?: { members: string[]; count: number }
+  /** `only_this_member`: the gateway's mark that the one member IS the card's own subject. */
+  scope?: { members: string[]; count: number; only_this_member?: boolean }
   reason?: string
   editable: string[]
   params: Record<string, unknown>
   plan: { apply: CardPlanStep[]; undo: CardPlanStep[] | null }
   undo_unavailable_reason?: string | null
+  /** Set on an applied card whose write the gateway serves only after a restart (a Bot's new gateway-routed MCP server). */
+  gateway_restart_required?: boolean
   undo_label?: CardUndoLabel
   progress?: { op: CardOp; done: number; total: number; waiting?: boolean } | null
   /** Present while `applying`: where an interrupted apply continues, and what earlier steps returned. */
@@ -265,7 +284,23 @@ export function mergeCard(list: readonly Card[] | undefined, c: Card): Card[] {
 }
 
 /** Fold one owner `card_update` frame into that slot's cards cache. */
+/** The Workflows tab's library query, which a workflow card's save changes. */
+export const WORKFLOW_DEFINITIONS_QUERY_KEY = ['workflow-definitions'] as const
+
+/** Whether *card* is a workflow-library card that has written to the library. */
+export function wroteWorkflowLibrary(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return card.kind.startsWith('workflow.') && (card.status === 'applied' || card.status === 'partial')
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
   queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
+  // The library list is cached without expiry; a save another tab pressed must
+  // show there without a reload.
+  if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+  if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
+    void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
+    void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
 }

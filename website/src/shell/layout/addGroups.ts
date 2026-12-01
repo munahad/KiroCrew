@@ -7,6 +7,7 @@
  * Industry pattern for a picker with a long tail (VS Code's and Slack's quick
  * pickers): a short Recent group, and search for the rest.
  */
+import { compareText } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
 export type AddGroup = 'tools' | 'pages' | 'apps' | 'bots' | 'sessions'
@@ -42,7 +43,7 @@ export function groupForAdd<T extends Groupable>(items: readonly T[], query: str
       list = [...list].sort((a, b) => (b.recency ?? 0) - (a.recency ?? 0))
       if (!q) list = list.slice(0, RECENT_SESSIONS)
     } else {
-      list = [...list].sort((a, b) => a.label.localeCompare(b.label))
+      list = [...list].sort((a, b) => compareText(a.label, b.label))
     }
     if (list.length === 0) continue
     out.push({ group, title: i18nT(group === 'sessions' && !q ? 'nav.layout_recent_sessions' : TITLE[group]), items: list })

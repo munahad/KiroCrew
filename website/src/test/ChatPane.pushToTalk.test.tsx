@@ -58,13 +58,16 @@ vi.mock('../hooks/useVoiceInput', () => ({
     recording: false, transcribing: false, sessionOwner: null, streamEnabled: true,
     toggle: vi.fn(), start: vi.fn(), stop: vi.fn(), cancel: vi.fn(), prewarm: vi.fn(),
     error: null, level: 0, deviceLabel: '', clearError: vi.fn(), partial: '',
-    sampleRef: { current: { level: 0, centroid: 0.5, onset: 0 } },
+    sampleRef: { current: { level: 0, onset: 0 } },
   }),
   voiceInputSupported: true,
 }))
 const ptt = vi.hoisted(() => ({ disabled: [] as (boolean | undefined)[] }))
 vi.mock('../hooks/usePushToTalk', () => ({
-  usePushToTalk: (_voice: unknown, opts?: { disabled?: boolean }) => { ptt.disabled.push(opts?.disabled) },
+  usePushToTalk: (_voice: unknown, opts?: { disabled?: boolean }) => {
+    ptt.disabled.push(opts?.disabled)
+    return { config: { enabled: false, mode: 'hybrid', binding: { code: 'AltRight' }, holdMs: 500 }, phase: 'idle', holding: false }
+  },
 }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [{ name: 'default' }], defaultAgent: 'default' }) }))

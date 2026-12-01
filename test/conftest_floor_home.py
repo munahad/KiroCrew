@@ -21,6 +21,7 @@ import sys
 import tempfile
 
 import pytest
+from conftest_floor_guards import floor_guard
 
 # ── how this run names the directories it leaves in the platform temp root ────
 #
@@ -89,17 +90,179 @@ def _tmp_root_prefix_for_run() -> str:
 # directory becomes the data home the whole session falls back to, so every secret,
 # token and ``memory.db`` the suite fabricates would land where that account chose.
 # ``mkdtemp`` creates with O_EXCL at mode 0700 and fails rather than adopting.
-# These literals are also the session guard's source of truth below. They must
-# exist before choosing the import-time floor so even an inherited temp root
-# inside live memory cannot influence that choice.
-_REAL_DATA_HOMES = (
-    pathlib.Path.home() / ".kiro" / "crew",
-    pathlib.Path.home() / ".kirocrew",
-)
+# The live homes below are also the session guard's source of truth. They are
+# fixed before the floor's base is chosen, so an inherited ``TMPDIR`` that names
+# live data is rejected as a base rather than trusted.
+
+
+def _account_home() -> pathlib.Path:
+    """The account's home from the password database, ignoring ``HOME``.
+
+    A harness that fakes ``HOME`` moves ``Path.home()`` with it, but the live data
+    home stays where the account's real home is. Falls back to ``Path.home()`` where
+    there is no password database (Windows) or no entry for this uid.
+    """
+    if os.name != "nt":
+        try:
+            import pwd
+
+            return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+        except (ImportError, KeyError, OSError):
+            pass
+    return pathlib.Path.home()
+
+
+def _home_is_faked() -> bool:
+    """Whether ``HOME`` names a directory other than the account's real home."""
+    try:
+        return pathlib.Path.home().resolve() != _account_home().resolve()
+    except (OSError, RuntimeError):  # pragma: no cover - no resolvable home at all
+        return False
+
+
+def _real_data_homes() -> "tuple[pathlib.Path, ...]":
+    """The live data homes under ``Path.home()`` and, when ``HOME`` is faked, the real home.
+
+    A faked ``HOME`` alone would otherwise aim every check in this file at the fake
+    home's ``.kiro/crew`` while an inherited ``KIROCREW_HOME`` still names the real one.
+    """
+    bases = [pathlib.Path.home()]
+    if _home_is_faked():
+        bases.append(_account_home())
+    return tuple(
+        base / leaf
+        for base in bases
+        for leaf in (pathlib.Path(".kiro", "crew"), pathlib.Path(".kirocrew"))
+    )
+
+
+_REAL_DATA_HOMES = _real_data_homes()
+
+
+#: Names the floor the controller created, so an xdist worker, which inherits it as
+#: ``KIROCREW_HOME`` with ``TMPDIR`` already rewritten, can tell it is this run's own.
+_HOME_FLOOR_ENV = "KIROCREW_TEST_HOME_FLOOR"
+
+
+def _resolved_or_none(value: "str | None") -> "pathlib.Path | None":
+    if not value:
+        return None
+    try:
+        return pathlib.Path(value).expanduser().resolve()
+    except OSError:
+        return None
+
+
+def _own_scratch_dirs() -> "tuple[pathlib.Path, ...]":
+    """This process's own scratch: ``$KIROCREW_SCRATCH``, its ``TMPDIR`` and this run's floor.
+
+    Read once at import, before ``pytest_configure`` repoints ``TMPDIR``. The floor
+    entry is honoured only when its name is a ``kc-pytest-<this user>-<pid>-home-*``
+    directory, so the variable cannot widen the exemption to another session's tree.
+    """
+    dirs = [_resolved_or_none(os.environ.get(n)) for n in ("KIROCREW_SCRATCH", "TMPDIR")]
+    floor = _resolved_or_none(os.environ.get(_HOME_FLOOR_ENV))
+    user_prefix = _tmp_root_prefix_for_run().rsplit("-", 2)[0] + "-"
+    if floor is not None and floor.name.startswith(user_prefix) and "-home-" in floor.name:
+        dirs.append(floor)
+    return tuple(d for d in dirs if d is not None)
+
+
+_OWN_SCRATCH_DIRS = _own_scratch_dirs()
+
+
+def _overlaps_a_real_data_home(path: pathlib.Path) -> "pathlib.Path | None":
+    """The live data home *path* equals, contains or sits inside, else ``None``.
+
+    Containment in both directions, not equality. A PARENT is the dangerous miss:
+    ``~/.kiro`` is kiro-cli's own home and resolves the whole live tree underneath it,
+    and ``~`` resolves everything. A CHILD counts too, since the suite deletes
+    directories it believes it created. The one child that does not count is THIS
+    process's own scratch (:func:`_own_scratch_dirs`) when it sits strictly inside a
+    managed scratch root (``<home>/scratch/<tree>/...``): the gateway reclaims it, and
+    the per-test homes of an agent-driven run live there. Another session's scratch
+    tree, and the scratch root itself, stay refused.
+    """
+    try:
+        here = path.expanduser().resolve()
+    except OSError:  # an unreadable component cannot be the live home
+        return None
+    for real in _REAL_DATA_HOMES:
+        try:
+            live = real.resolve()
+        except OSError:
+            live = real.absolute()
+        if here == live or live in here.parents or here in live.parents:
+            own = any(here == d or d in here.parents for d in _OWN_SCRATCH_DIRS)
+            if own and (live / "scratch") in here.parents:
+                continue
+            return real
+    return None
+
+
+def _managed_root_over(path: pathlib.Path) -> "pathlib.Path | None":
+    """The live data home *path* equals or sits inside, with NO own-scratch exemption.
+
+    :func:`_overlaps_a_real_data_home` exempts this run's own scratch under
+    ``<home>/scratch`` because the isolation floor treats a path it created there as
+    test-owned. ``member_essential_context``'s managed-source guard grants no such
+    exemption -- it refuses a project workspace anywhere under ``~/.kiro/crew`` or
+    ``~/.kirocrew``, scratch included -- so the temp-base relocation
+    (:func:`conftest_floor_tmp._short_tmp_base_target`) keys off this stricter,
+    carve-out-free containment to move an agent's scratch ``TMPDIR`` out from under it.
+
+    Containment one way only: the guard refuses a base AT or BELOW a managed root. A base
+    ABOVE one (``Path.home()`` itself) holds nothing the guard refuses, so it is left.
+    """
+    try:
+        here = path.expanduser().resolve()
+    except OSError:  # an unreadable component cannot be a managed root
+        return None
+    for real in _REAL_DATA_HOMES:
+        try:
+            live = real.resolve()
+        except OSError:
+            live = real.absolute()
+        if here == live or live in here.parents:
+            return real
+    return None
+
+
+def _an_agent_inherited_the_live_home(value: str) -> bool:
+    """Whether a Kiro Crew agent's shell handed this run the live ``KIROCREW_HOME``.
+
+    Every agent the gateway spawns inherits ``KIROCREW_HOME`` pointing at the live
+    home and gets ``KIROCREW_SCRATCH`` naming its own scratch tree. An agent did not
+    choose that home, so the run is given its own floor instead of the refusal below,
+    which stays for a person who exported the live home by hand.
+    """
+    if not os.environ.get("KIROCREW_SCRATCH"):
+        return False
+    return _overlaps_a_real_data_home(pathlib.Path(value)) is not None
+
+
+def _host_home_floor_bases() -> "tuple[pathlib.Path, ...]":
+    """Where the floor may go, best first: ``$TMPDIR``, then the system temp dirs.
+
+    ``$TMPDIR`` comes first because in an agent it is the process's scratch tree,
+    which the gateway reclaims when the agent's processes are gone, so a floor a
+    SIGKILL left behind does not pile up in a shared ``/tmp``. Each candidate is
+    still checked against the live homes by :func:`_create_host_home_floor`, so an
+    inherited ``TMPDIR`` that is the live home, or a parent of it, is skipped.
+    """
+    if os.name == "nt":
+        return (
+            pathlib.Path.home() / "AppData" / "Local" / "Temp",
+            pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp",
+            pathlib.Path(os.environ.get("ProgramData", r"C:\ProgramData")),
+        )
+    system = (pathlib.Path("/tmp"), pathlib.Path("/var/tmp"), pathlib.Path("/usr/tmp"))
+    tmpdir = os.environ.get("TMPDIR")
+    return ((pathlib.Path(tmpdir),) if tmpdir else ()) + system
 
 
 def _create_host_home_floor() -> pathlib.Path:
-    """Create the import-time floor without consulting temp environment vars.
+    """Create the import-time floor in the first safe base :func:`_host_home_floor_bases` names.
 
     Named with :func:`_tmp_root_prefix_for_run` plus ``home-``, so the directory reads
     ``kc-pytest-<user>-<pid>-home-<random>`` and sorts beside the temp root the same run
@@ -111,29 +274,12 @@ def _create_host_home_floor() -> pathlib.Path:
     ``kirocrew-test-floor-`` name identified neither the account nor the run, so a stray
     one could not be told from another user's or from a run still in progress.
     """
-    if os.name == "nt":
-        candidates = (
-            pathlib.Path.home() / "AppData" / "Local" / "Temp",
-            pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp",
-            pathlib.Path(os.environ.get("ProgramData", r"C:\ProgramData")),
-        )
-    else:
-        candidates = (pathlib.Path("/tmp"), pathlib.Path("/var/tmp"), pathlib.Path("/usr/tmp"))
-    for candidate in candidates:
+    for candidate in _host_home_floor_bases():
         try:
             base = candidate.resolve(strict=True)
         except OSError:
             continue
-        unsafe = False
-        for real in _REAL_DATA_HOMES:
-            try:
-                live = real.resolve()
-            except OSError:
-                live = real.absolute()
-            if base == live or live in base.parents or base in live.parents:
-                unsafe = True
-                break
-        if unsafe or not base.is_dir():
+        if _overlaps_a_real_data_home(base) is not None or not base.is_dir():
             continue
         try:
             prefix = f"{_tmp_root_prefix_for_run()}home-"
@@ -144,9 +290,11 @@ def _create_host_home_floor() -> pathlib.Path:
 
 
 _HOST_HOME_FLOOR: "pathlib.Path | None" = None
-if not os.environ.get("KIROCREW_HOME"):
+_INHERITED_HOME = os.environ.get("KIROCREW_HOME")
+if not _INHERITED_HOME or _an_agent_inherited_the_live_home(_INHERITED_HOME):
     _HOST_HOME_FLOOR = _create_host_home_floor()
     os.environ["KIROCREW_HOME"] = str(_HOST_HOME_FLOOR)
+    os.environ[_HOME_FLOOR_ENV] = str(_HOST_HOME_FLOOR)  # flake-ok: run-wide, set once at import
 
     @atexit.register
     def _remove_host_home_floor() -> None:
@@ -190,22 +338,15 @@ def _refuse_a_real_data_home() -> None:
     a module defines one, and a duplicate silently replaces the earlier definition
     instead of running alongside it.
     """
-    resolved = pathlib.Path(os.environ["KIROCREW_HOME"]).expanduser()
-    for real in _REAL_DATA_HOMES:
-        try:
-            here, live = resolved.resolve(), real.resolve()
-        except OSError:  # an unreadable component cannot be the live home
-            continue
-        # CONTAINMENT in both directions, not equality. A PARENT is the dangerous
-        # miss: ``~/.kiro`` is kiro-cli's own home and resolves the whole live tree
-        # underneath it, and ``~`` resolves everything. A CHILD is refused too, since
-        # the suite deletes directories it believes it created.
-        if here == live or live in here.parents or here in live.parents:
-            raise pytest.UsageError(
-                f"KIROCREW_HOME points at the live data home {real}. The suite writes, "
-                f"truncates and deletes under it, so running here destroys real memory, "
-                f"sessions and config. Unset KIROCREW_HOME or point it at a scratch dir."
-            )
+    real = _overlaps_a_real_data_home(pathlib.Path(os.environ["KIROCREW_HOME"]))
+    if real is not None:
+        raise pytest.UsageError(
+            f"KIROCREW_HOME points at the live data home {real}. The suite writes, "
+            f"truncates and deletes under it, so running here destroys real memory, "
+            f"sessions and config. Run `env -u KIROCREW_HOME pytest ...`: the suite then "
+            f"makes its own home under $TMPDIR and removes it at exit. Leave HOME alone; "
+            f"a fake HOME rebuilds the uv, npm and bytecode caches on every run."
+        )
 
 
 # ── the operator's data home is host state too ────────────────────────
@@ -275,7 +416,7 @@ _isolation_dirs.seq = 0  # type: ignore[attr-defined]
 _HOME_PIN_ARMED = pytest.StashKey[bool]()
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     """Pin ``KIROCREW_HOME`` and ``KIROCREW_WORKSPACE`` to per-test tmp dirs, for EVERY testpath.
 
@@ -312,7 +453,11 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     ``_config_dir_memo``, which is keyed on that global by identity.
 
     ``KIROCREW_PROJECT_DIR`` is cleared for a different reason -- to match CI on a dev
-    box. It is auto-set to the repo root when running from a checkout, so
+    box -- and ``update_capability._source_checkout_root`` is pinned to ``None`` with
+    it, since ``default_install_root()`` falls back to the checkout the suite runs
+    from and every update surface would judge this repository a git install (a test
+    of a source install patches its own root). The variable is auto-set to the repo
+    root when running from a checkout, so
     ``skills._project_skills_dir()`` resolves the repo's real ``skills/`` and a test
     driving ``_ensure_builtin_skills`` against a tmp dir sees live skills as a
     "source", flipping relocation behaviour: green in CI, red locally.
@@ -320,6 +465,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     ``KIROCREW_BOUND_PORT`` is cleared because ``_export_bound_port`` writes it into
     the real process environment when a test boots a server, so a port exported by one
     test would leak into every later test's port resolution on that worker.
+    ``KIROCREW_PORT`` and ``KIROCREW_SANDBOX_ACTIVE`` / ``KIROCREW_SANDBOX_LEVEL`` are
+    cleared because a Kiro Crew agent session exports them to every child, the suite
+    included: the port names the agent's own gateway, and the sandbox marks make
+    every test run as a sandboxed child. CI exports none of them.
     ``KIROCREW_DEV_MODE`` / ``KIROCREW_STRICT_ON_LOOP_PERSIST`` are cleared so a
     developer who exports them does not flip the off-loop-IO guards strict for the
     whole suite.
@@ -379,7 +528,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     # absence first makes teardown delete whatever landed.
     for _name in (
         "KIROCREW_PROJECT_DIR",
+        "KIROCREW_PORT",
         "KIROCREW_BOUND_PORT",
+        "KIROCREW_SANDBOX_ACTIVE",
+        "KIROCREW_SANDBOX_LEVEL",
         "KIROCREW_DEV_MODE",
         "KIROCREW_STRICT_ON_LOOP_PERSIST",
         "KIROCREW_SCRATCH_ROOT",
@@ -389,6 +541,9 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         else:
             monkeypatch.setenv(_name, "")  # the undo for this entry is "was absent"
             monkeypatch.delenv(_name)
+    from kiro_crew.platform import update_capability
+
+    monkeypatch.setattr(update_capability, "_source_checkout_root", lambda: None)
     _reset_path_resolver_degradation(monkeypatch)
     paths = sys.modules.get("kiro_crew.config.paths")
     if paths is not None:
@@ -652,6 +807,7 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.agent", "_CC_MCP_JSON", ".claude.json"),
     ("kiro_crew.agent", "_DEFAULT_KIRO_HOOKS_DIR", ".kiro/hooks"),
     ("kiro_crew.learn", "_DEFAULT_DIR", ".kiro/crew"),
+    ("kiro_crew.instances.run_marker", "_DEFAULT_RUN_DIR", ".kiro/crew/run"),
     ("kiro_crew.apps.bridges_mcp", "_LEGACY_SHARED_MCP_PATH", ".kiro/settings/mcp.json"),
     (
         "kiro_crew.dashboard.handlers.mcp_config_files",
@@ -681,7 +837,7 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     """Redirect the import-time ``~/.kiro`` bindings to a per-test tmp tree.
 
@@ -717,6 +873,92 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
         )
 
 
+#: Every module-level binding of ``kiro_cli.known_kiro_cli_dirs``: the defining module
+#: (which ``resolve_kiro_cli``, ``pin_kiro_cli`` and a function-local import read) and
+#: each ``from kiro_crew.kiro_cli import known_kiro_cli_dirs`` that holds its own name.
+#: ``test_floor_operators_kiro_cli.py`` fails when ``src/`` grows a binding not listed.
+_KIRO_CLI_DIR_BINDINGS: tuple[str, ...] = (
+    "kiro_crew.kiro_cli",
+    "kiro_crew.acp.client",
+    "kiro_crew.acp.client_spawn_env",
+    "kiro_crew.kiro_prerequisite_candidate",
+)
+
+
+#: The temp root this process started with (``$TMPDIR`` when set). A test's own
+#: directories live under it even when it sits inside the home, as an agent's scratch
+#: does, so a kiro-cli a test planted there is the test's, never the operator's.
+_TEMP_ROOT_AT_START = pathlib.Path(tempfile.gettempdir()).resolve()
+
+
+def _operators_dirs_dropped(home: pathlib.Path, dirs: list[str]) -> list[str]:
+    """*dirs* without those inside *home*, spelled or resolved, outside every temp root.
+
+    Both spellings count: ``~/.toolbox/bin`` can be a link out of the home and is still
+    the operator's install.
+    """
+    home_resolved = home.resolve()
+    temp_roots = {_TEMP_ROOT_AT_START, pathlib.Path(tempfile.gettempdir()).resolve()}
+    kept = []
+    for directory in dirs:
+        try:
+            spelled = pathlib.Path(os.path.abspath(directory))
+            resolved = spelled.resolve()
+            in_home = spelled.is_relative_to(home) or resolved.is_relative_to(home_resolved)
+            in_temp = any(resolved.is_relative_to(root) for root in temp_roots)
+        except (OSError, RuntimeError, ValueError):
+            in_home = in_temp = False
+        if not in_home or in_temp:
+            kept.append(directory)
+    return kept
+
+
+@floor_guard
+def _hide_the_operators_kiro_cli(_floor_monkeypatch):
+    """Keep the operator's own kiro-cli out of the fixed install directories.
+
+    ``known_kiro_cli_dirs`` lists directories under the home (``~/.local/bin``,
+    ``~/.cargo/bin``, the mise shims), and the pinned resolvers search them without
+    ``PATH``, so a test that never chose a kiro-cli ran the developer's: the version
+    probe, the doctor's login probe, a session launch. CI has none, so the same test
+    there sees "not installed". MEASURED on a developer host: that kiro-cli wrote
+    ``mcs-telemetry-l1-*.log`` / ``kiro-log`` into ``$TMPDIR`` from a different test
+    in every worker (a temp-residue red in each of the eight shards), and its
+    sandboxed ``--version`` sealed ``<data home>/profiles`` in the middle of a
+    capability save.
+
+    Only a call that passes the REAL account home is filtered, and only the entries
+    inside it (spelled or resolved) that are not under a temp root. A test that passes its own home, patches ``Path.home``,
+    or plants a kiro-cli through ``KIROCREW_KIRO_BIN`` or the bundled-directory
+    variable still finds it, and a test of ``known_kiro_cli_dirs`` itself that
+    imported the name before this ran calls the real function.
+
+    shortcut: a kiro-cli the operator installed OUTSIDE the home (``/usr/local/bin``,
+    Homebrew) is still found; widen the filter if a host with one turns up red.
+    """
+    targets = [sys.modules[name] for name in _KIRO_CLI_DIR_BINDINGS if name in sys.modules]
+    if not targets:
+        return
+    real = getattr(sys.modules["kiro_crew.kiro_cli"], "known_kiro_cli_dirs", None)
+    if real is None or getattr(real, "_floor_hides_the_operators", False):
+        return
+
+    def known_kiro_cli_dirs(platform_name, home, environ, **kwargs):
+        dirs = real(platform_name, home, environ, **kwargs)
+        # Read at call time, so a test of this filter can stand in a home of its own.
+        operator_home = _REAL_USER_HOME
+        try:
+            is_real_home = pathlib.Path(home).resolve() == operator_home.resolve()
+        except (OSError, RuntimeError, TypeError):
+            is_real_home = False
+        return _operators_dirs_dropped(operator_home, dirs) if is_real_home else dirs
+
+    known_kiro_cli_dirs._floor_hides_the_operators = True  # type: ignore[attr-defined]
+    for module in targets:
+        if hasattr(module, "known_kiro_cli_dirs"):
+            _floor_monkeypatch.setattr(module, "known_kiro_cli_dirs", known_kiro_cli_dirs)
+
+
 # ── other real host paths a test must not reach ───────────────────────
 #
 # Same test as the data home above: each of these protects something on the
@@ -726,7 +968,7 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
 # and one that reached the embeddings boot path could start a 610MB download.
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_subagents_dir(_isolation_dirs, _floor_monkeypatch):
     """Pin the subagent registry dir to a tmp dir for the whole suite.
 

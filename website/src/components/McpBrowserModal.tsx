@@ -19,13 +19,14 @@ import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecN
 import { errMessage } from '../utils/thunkError'
 import { Btn } from './ui'
 import MarkdownRenderer from './MarkdownRenderer'
-import { DiscoverySearchBar, DiscoveryStates } from './DiscoverySearchBar'
+import { DiscoverySearchBar, DiscoveryStates, providerFailureLines } from './DiscoverySearchBar'
 import { safeHttpUrl } from '../lib/safeUrl'
 import type { DiscoveredMcpServer, McpDiscoverDetail, McpInstallPlan } from '../types'
 
 import { i18nT } from '../i18n/t'
-import { fmtNumber } from '../i18n/format'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { MORE_BELOW_MASK } from './ModelEffortDropdown'
 interface Props {
   open: boolean
   onClose: () => void
@@ -54,22 +55,18 @@ function installReadyFor(
 }
 
 function ProviderFailureNotice({
-  failed,
-  total,
+  lines,
   allFailed,
   busy,
   onRetry,
 }: {
-  failed: number
-  total: number
+  /** One line per provider that could not search (`providerFailureLines`). */
+  lines: string[]
   allFailed: boolean
   busy: boolean
   onRetry: () => void
 }) {
-  const message = i18nT('components.mcpBrowserModal.provider_results_incomplete', {
-    failed: fmtNumber(failed),
-    total: fmtNumber(total),
-  })
+  const message = lines.join(' ')
   return (
     <div className={allFailed
       ? 'py-6 px-4 flex flex-col items-start gap-3'
@@ -105,7 +102,15 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
   // yank the list away on small screens.
   const [mobileDetail, setMobileDetail] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  // The results column is capped by the modal, and with the scrollbar hidden
+  // until scroll a mouse user saw a list that just ended. The bottom fade says
+  // more servers sit below (see MORE_BELOW_MASK).
+  const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
+  const setListNode = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node
+    attachList(node)
+  }, [attachList])
 
   const handleQueryChange = useCallback((value: string) => {
     setQuery(value)
@@ -140,10 +145,13 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
     inputRef.current?.focus()
   }, [])
 
+  const searching = debouncedQuery.length >= 2
   const { data, isLoading, isFetching, error: discoverError, refetch } = useQuery({
-    queryKey: ['mcp-discover', debouncedQuery],
-    queryFn: () => api.mcpDiscover(debouncedQuery),
-    enabled: open && debouncedQuery.length >= 2,
+    // Below 2 characters the modal shows the bundled featured list instead of
+    // an empty "type to search" screen; typing still searches.
+    queryKey: ['mcp-discover', searching ? debouncedQuery : ''],
+    queryFn: () => (searching ? api.mcpDiscover(debouncedQuery) : api.mcpDiscover('', { featured: true })),
+    enabled: open,
     retry: false,
     staleTime: 30_000,
   })
@@ -151,8 +159,14 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
   const results = useMemo(() => data?.results ?? [], [data])
   const providers = data?.providers ?? []
   const providerOutcomes = data?.provider_outcomes ?? []
-  const failedProviderCount = providerOutcomes.filter(outcome => outcome.status !== 'ok').length
-  const allProvidersFailed = providerOutcomes.length > 0 && failedProviderCount === providerOutcomes.length
+  // Each provider that could not search is named, with its reason when it gave
+  // one (a package manager that is not installed says what to install).
+  const failureLines = providerFailureLines(providerOutcomes)
+  const allProvidersFailed = providerOutcomes.length > 0 && failureLines.length === providerOutcomes.length
+
+  // New results or an install note change the rows, not the column's own box,
+  // so no observer on the column sees it.
+  useEffect(() => { remeasureList() }, [results, installPhases, remeasureList])
 
   const serverKey = (s: DiscoveredMcpServer) => `${s.provider}:${s.id}`
   const selectedServer = results.find(s => serverKey(s) === selectedKey) ?? null
@@ -193,6 +207,11 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
       setInstalledOverride(prev => new Set(prev).add(key))
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
       queryClient.invalidateQueries({ queryKey: ['mcp-discover'] })
+      // MCP Management (#24920) shares the MCP Servers panel and reads
+      // ['mcpGatewayServers'] under staleTime: Infinity, so a registry install
+      // otherwise leaves the new server without a Management row / stub control
+      // until a reload. Same refresh the custom-add, edit and apply paths do.
+      queryClient.invalidateQueries({ queryKey: ['mcpGatewayServers'] })
     },
     onError: (err, server) => {
       const key = serverKey(server)
@@ -283,24 +302,22 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
           </div>
         ) : allProvidersFailed ? (
           <ProviderFailureNotice
-            failed={failedProviderCount}
-            total={providerOutcomes.length}
+            lines={failureLines}
             allFailed
             busy={isFetching}
             onRetry={() => { void refetch() }}
           />
         ) : (
           <>
-            {failedProviderCount > 0 && (
+            {failureLines.length > 0 && (
               <ProviderFailureNotice
-                failed={failedProviderCount}
-                total={providerOutcomes.length}
+                lines={failureLines}
                 allFailed={false}
                 busy={isFetching}
                 onRetry={() => { void refetch() }}
               />
             )}
-            <DiscoveryStates debouncedQuery={debouncedQuery} isLoading={isLoading} resultCount={results.length} noun="servers" />
+            <DiscoveryStates debouncedQuery={debouncedQuery} isLoading={isLoading} resultCount={results.length} noun="servers" featuredLabel={i18nT('components.mcpBrowserModal.popular_mcp_servers')} />
           </>
         )}
 
@@ -310,11 +327,11 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
         {results.length > 0 && (
           <div className="flex gap-3 flex-1 min-h-0">
             <div
-              ref={listRef}
+              ref={setListNode}
               id="mcp-results-list"
               role="listbox"
               aria-label={i18nT('components.mcpBrowserModal.mcp_server_search_results')}
-              className={`${selectedServer && mobileDetail ? 'hidden md:block' : 'block'} w-full md:w-[40%] md:shrink-0 overflow-y-auto space-y-1.5 pr-1`}
+              className={`${selectedServer && mobileDetail ? 'hidden md:block' : 'block'} w-full md:w-[40%] md:shrink-0 overflow-y-auto space-y-1.5 pr-1 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`}
             >
               {results.map(server => {
                 const key = serverKey(server)
@@ -587,7 +604,7 @@ function ServerDetailPanel({
       {phase?.step === 'conflict' && (
         <ErrorNotice
           className="mb-3 text-xs"
-          message={i18nT('components.mcpBrowserModal.a_server_named_already_exists', { name: server.name })}
+          message={i18nT('components.mcpBrowserModal.a_server_named_already_exists', { name: server.name }).replace(/\s+/g, ' ')}
           askAgent
           testId="mcp-browser-detail-conflict"
         />

@@ -60,7 +60,7 @@ export function useBarItemActions(shell: AppShell) {
   const location = useLocation()
   const meta = useBarItemMeta(shell.allAppGroup)
   const act = (id: string) => {
-    if (id === TERMINAL_ITEM) { if (shell.terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(shell.activeSlotProject); return }
+    if (id === TERMINAL_ITEM) { if (shell.terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(shell.getActiveSlotProject()); return }
     if (id === PHONE_ITEM) { shell.setMobileConnectOpen(true); return }
     if (id === FEEDBACK_ITEM) { void shell.requestFeature(); return }
     if (id === FOCUS_ITEM) { shell.toggleFocusMode(); return }

@@ -9,7 +9,11 @@ import { slotEnvironmentQueryKey } from '../components/sessionEnvironmentHooks'
 import { __resetPanelTabs, usePanelTabs } from '../hooks/usePanelTabs'
 import { createTestStore } from './helpers'
 
-vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
+vi.mock('../pages/chat/ActivityViewer', () => ({
+  default: (props: { view?: string; remoteEnvironmentName?: string }) => (
+    <div data-testid={'activity-' + (props.view ?? '')} data-remote-environment={props.remoteEnvironmentName ?? ''} />
+  ),
+}))
 vi.mock('../pages/chat/FilesHomePanel', () => ({ default: () => <div data-testid="gateway-files" /> }))
 vi.mock('../pages/chat/RemoteFilesPanel', () => ({ default: () => <div data-testid="remote-files" /> }))
 vi.mock('../components/DiffPanel', () => ({ default: () => null }))
@@ -19,10 +23,12 @@ vi.mock('../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/FolderPanel', () => ({ default: () => null }))
 vi.mock('../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: (props: { chatSlot?: string; remoteSlot?: string }) => (
     <div data-testid="terminal-body" data-chat-slot={props.chatSlot ?? ''} data-remote-slot={props.remoteSlot ?? ''} />
   ),
+}))
+vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -160,10 +166,12 @@ describe('placement gates gateway file and terminal access', () => {
   // A caller who is not the owner cannot bind chats; the read refuses it on every
   // try, so its refusal means "runs here", never a permanent placement error.
   it('treats an owner_only refusal as local, keeping Files and the terminal', async () => {
-    envRead().mockRejectedValue(new ApiError(403, 'owner_only', '{"code":"owner_only"}'))
+    const get = envRead().mockRejectedValue(new ApiError(403, 'owner_only', '{"code":"owner_only"}'))
     mount()
     await filesReady('gateway-files')
     expect(screen.queryByRole('alert')).toBeNull()
+    // The refusal is final: it is read once, not retried.
+    expect(get).toHaveBeenCalledTimes(1)
     openMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Terminal' }))
     expect(openTerminal).toHaveBeenCalledExactlyOnceWith({ cwd: '/gateway/project' })
@@ -224,9 +232,9 @@ describe('placement gates gateway file and terminal access', () => {
     expect(screen.queryByTestId('terminal-body')).toBeNull()
   })
 
-  // Four gateway terminals fill the chat's cap; once it is bound to a profile,
-  // Terminal has no workspace shell to reuse and opens nothing, so it says why.
-  it('explains a workspace terminal refused at the tab cap', async () => {
+  // Four gateway terminals no longer fill a per-chat cap: once the chat is
+  // bound to a profile, Terminal still opens a workspace shell.
+  it('opens a workspace terminal after four gateway terminals', async () => {
     const get = envRead().mockResolvedValue(local)
     const qc = mount(undefined, true)
     await filesReady('gateway-files')
@@ -238,12 +246,9 @@ describe('placement gates gateway file and terminal access', () => {
     get.mockResolvedValue(remote)
     act(() => { void qc.invalidateQueries() })
     await screen.findByTestId('remote-gateway-terminal-withheld')
-    expect(screen.queryByTestId('side-panel-workspace-terminal-capped')).toBeNull()
     openMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Terminal' }))
-    const notice = await screen.findByTestId('side-panel-workspace-terminal-capped')
-    expect(notice).toHaveTextContent('this chat already has 4 terminal tabs')
-    expect(liveController!.tabs.filter(t => t.kind === 'terminal' && t.remoteSlot)).toHaveLength(0)
+    await waitFor(() => expect(liveController!.tabs.filter(t => t.kind === 'terminal' && t.remoteSlot)).toHaveLength(1))
   })
 
   // A file tab reads and saves the GATEWAY's copy; a remote chat must not edit
@@ -257,5 +262,20 @@ describe('placement gates gateway file and terminal access', () => {
     // Leads with what to do, then why.
     expect(notice.textContent).toMatch(/^Open this chat's files from the Files tab\./)
     expect(notice).toHaveTextContent('this chat runs on Verified workspace.')
+  })
+
+  // The Git tab is the one gateway-named view a remote chat keeps: it gets the
+  // guest's Git view, named for its workspace, never the withheld notice.
+  it.each([
+    ['remote', remote, 'Verified workspace'],
+    ['local', local, ''],
+  ])('opens the Git tab of a %s chat on its own working tree', async (_kind, env, name) => {
+    envRead().mockResolvedValue(env)
+    mount()
+    await filesReady(env === local ? 'gateway-files' : 'remote-files')
+    act(() => { liveController!.openView('git') })
+    const git = await screen.findByTestId('activity-git')
+    expect(git).toHaveAttribute('data-remote-environment', name)
+    expect(screen.queryByTestId('remote-gateway-tab-withheld')).toBeNull()
   })
 })

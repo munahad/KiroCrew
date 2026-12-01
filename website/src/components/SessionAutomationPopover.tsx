@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
   deriveAutomationStatus,
+  isBuiltInPullRequestMonitorKind,
   MONITOR_STATUS_KEYS,
   normalizePullRequestMonitorTarget,
   normalizeAutomationRecord,
@@ -21,6 +22,7 @@ import { PopoverContent } from './ui/popover'
 import AutoNudgePopover, { type AutoNudgeLoop } from './AutoNudgePopover'
 import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
+import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
 
@@ -424,18 +426,35 @@ export default function SessionAutomationPopover({
       'components.sessionAutomationPopover.limit_range',
       { min: fmtNumber(limits.minimum), max: fmtNumber(limits.maximum) },
     )
+    // Editing a contributed-kind monitor: only the built-in kinds have a
+    // client-side parser, so a contributed kind's target is sent trimmed for the
+    // backend's kind-specific validation (`api_monitor_update`) and surfaced
+    // through the mutation's error path on refusal. Built-in editing and all
+    // creation (which infers a built-in kind from the URL) run the client parser
+    // unchanged.
+    const editingContributedKind = !!editedMonitor
+      && !isBuiltInPullRequestMonitorKind(editedMonitor.monitorKind)
     if (validates('target') && !draft.target.trim()) {
       nextErrors.target = i18nT('components.sessionAutomationPopover.enter_pull_request_url')
     }
-    const normalizedTarget = normalizePullRequestMonitorTarget(draft.target.trim())
-    if (validates('target') && draft.target.trim() && !normalizedTarget) {
-      nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
-    } else if (validates('target') && editedMonitor && normalizedTarget
-      && normalizedTarget.kind !== editedMonitor.monitorKind) {
-      nextErrors.target = i18nT(
-        'components.sessionAutomationPopover.provider_change_requires_new_monitor',
-      )
+    const normalizedTarget = editingContributedKind
+      ? null
+      : normalizePullRequestMonitorTarget(draft.target.trim())
+    if (!editingContributedKind) {
+      if (validates('target') && draft.target.trim() && !normalizedTarget) {
+        nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+      } else if (validates('target') && editedMonitor && normalizedTarget
+        && normalizedTarget.kind !== editedMonitor.monitorKind) {
+        nextErrors.target = i18nT(
+          'components.sessionAutomationPopover.provider_change_requires_new_monitor',
+        )
+      }
     }
+    // The target value the update sends: the client-canonicalized form for a
+    // built-in kind, the trimmed input for a contributed one.
+    const targetToSend = editingContributedKind
+      ? draft.target.trim()
+      : normalizedTarget?.target
     if (validates('cadence') && cadence === null) {
       nextErrors.cadence = rangeError(STRUCTURED_MONITOR_LIMITS.cadenceSecs)
     }
@@ -495,7 +514,7 @@ export default function SessionAutomationPopover({
       return
     }
     const payload: MonitorWrite = {}
-    if (editor.dirty.target) payload.target = normalizedTarget!.target
+    if (editor.dirty.target) payload.target = targetToSend!
     if (editor.dirty.cadence) payload.cadence_secs = cadence!
     if (editor.dirty.runtime) payload.max_runtime_secs = runtime!
     if (editor.dirty.turns) payload.max_agent_turns = turns!
@@ -611,6 +630,9 @@ export default function SessionAutomationPopover({
               </Badge>
               <span className="min-w-0 truncate text-muted" translate="no">{monitor.target}</span>
             </div>
+            {monitor.alsoWakeOn ? (
+              <MonitorAlsoWakeList extras={monitor.alsoWakeOn} stopped={!!terminal} />
+            ) : null}
             <dl className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.objective')}</dt><dd>{i18nT('components.sessionAutomationPopover.review_ready')}</dd></div>
               <div><dt className="text-muted">{i18nT('components.sessionAutomationPopover.next_probe')}</dt><dd>{monitor.nextProbeAt ? fmtDateTimeNumeric(monitor.nextProbeAt) : i18nT('components.sessionAutomationPopover.not_scheduled')}</dd></div>
@@ -678,6 +700,11 @@ export default function SessionAutomationPopover({
                     ? i18nT('components.sessionAutomationPopover.clear_monitor_question')
                     : i18nT('components.sessionAutomationPopover.terminal_exits')}
                 </p>
+                {monitor.alsoWakeOn && !confirmClear ? (
+                  <p data-testid="monitor-restart-skips-also-wake" className="text-muted leading-relaxed">
+                    {i18nT('components.sessionAutomationPopover.restart_skips_also_wake')}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>

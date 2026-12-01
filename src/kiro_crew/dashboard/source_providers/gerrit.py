@@ -59,7 +59,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -74,6 +74,7 @@ from kiro_crew.dashboard.source_providers.contract import (
     SourceProviderNotConfigured,
     SourceRef,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -289,8 +290,11 @@ class _Client:
         # raw read asks for text, which is what makes Gerrit send the base64 body
         # its REST documentation describes.
         headers = {"Accept": "text/plain"} if raw else None
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         try:
-            async with self.session.get(url, allow_redirects=False, headers=headers) as resp:
+            async with self.session.get(
+                url, allow_redirects=False, headers=headers, proxy=proxy
+            ) as resp:
                 if resp.status in {401, 403}:
                     if not self.has_credential:
                         raise SourceProviderNotConfigured(_setup_guidance(host))
@@ -315,7 +319,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Gerrit at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -890,6 +894,7 @@ async def _fetch_change(ref: SourceRef) -> dict[str, Any]:
     async def work(client: _Client) -> dict[str, Any]:
         detail = await client.detail()
         partial: list[str] = []
+        failed: list[str] = []
         state = _lifecycle(detail)
         current_sha, current_revision = _current_revision(detail)
         pinned = client.revision != "current"
@@ -922,7 +927,7 @@ async def _fetch_change(ref: SourceRef) -> dict[str, Any]:
                 if isinstance(value, SourceProviderNotConfigured):
                     raise value
                 _log_degradation(section, ref, value)
-                projection._mark_partial(partial, section)
+                projection._mark_failed(partial, failed, section)
         if isinstance(mergeable, BaseException):
             if isinstance(mergeable, SourceProviderNotConfigured):
                 raise mergeable
@@ -989,6 +994,7 @@ async def _fetch_change(ref: SourceRef) -> dict[str, Any]:
             "comments": discussion,
             "files": rows,
             "partialSections": partial,
+            "failedSections": failed,
         }
 
     return await _with_client(ref, work)

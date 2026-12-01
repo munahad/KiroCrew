@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import type { ChatMessage, ChatSlot, SourceProviderId } from '../types'
 import { reportSeamCollision } from '../apps/seamCollision'
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { bitbucketServerHostSet, bitbucketServerLink, gerritHostSet, gerritLink } from './selfHostedForgeLinks'
 
 /** A provider brand glyph. Rendered by the chip / tab sites at THEIR size, so a
@@ -1086,9 +1086,9 @@ const MAX_WRITABLE_STAMP_MS = MAX_PLAUSIBLE_STAMP_MS - 1
  * allowlist arrives asynchronously from dashboard config.
  */
 function readStoredRevealed(): StoredRevealed[] {
-  if (typeof localStorage === 'undefined') return []
   const out: StoredRevealed[] = []
   try {
+    if (typeof localStorage === 'undefined') return out
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
       if (!key) continue
@@ -1158,7 +1158,6 @@ export function commitRevealedSource(
   url: string,
 ): boolean {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return false
-  if (typeof localStorage === 'undefined') return false
   if (url.length > MAX_PERSISTED_SOURCE_URL_LENGTH || !isCanonicalStoredUrl(url)) return false
   // Never stamp below what is already stored: a clock stepping BACKWARD (an NTP
   // correction, a resumed VM) would otherwise sort a brand-new reveal below the
@@ -1171,6 +1170,62 @@ export function commitRevealedSource(
   return safeSetItem(revealedStorageKey(slot, kind), JSON.stringify({ u: url, t: at }))
 }
 
+/** `mc-pr-source-dismissed:<slot>` holds the urls of the pull requests the user
+ *  closed in that session's Changes strip. One key per session, like the stores
+ *  above, so a write never touches another session's list. */
+const DISMISSED_SOURCE_PREFIX = 'mc-pr-source-dismissed:'
+
+/** How many closes a session keeps. Agent links and user links are each capped
+ *  at `MAX_PULL_REQUEST_SOURCES` (see `extractPullRequestLinks`), so up to twice
+ *  that many tabs can be closed; a smaller bound would drop the oldest close. */
+const MAX_DISMISSED_SOURCES = 2 * MAX_PULL_REQUEST_SOURCES
+
+/** Closes and reopens whose write storage refused, per session, replayed over
+ *  every later read so the next change does not undo them. A write that lands
+ *  drops them. Kept in memory only, so they last as long as the page. */
+const unsavedDismissals = new Map<string, Map<string, string | null>>()
+
+/** A session's closed pull requests, `sourceLinkKey` -> url, so a later revision
+ *  of a closed review stays closed. Each stored url is re-parsed like every
+ *  persisted url; anything else reads as not closed. */
+export function loadDismissedSources(slot: string): Map<string, string> {
+  const dismissed = new Map<string, string>()
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(DISMISSED_SOURCE_PREFIX + slot) || '[]')
+    for (const url of Array.isArray(stored) ? stored.slice(-MAX_DISMISSED_SOURCES) : []) {
+      const link = typeof url === 'string' ? parseStoredCanonicalLink(url) : null
+      if (link && link.url === url) dismissed.set(sourceLinkKey(link), url)
+    }
+  } catch {
+    // Unreadable storage closes nothing.
+  }
+  for (const [key, kept] of unsavedDismissals.get(slot) ?? []) {
+    if (kept === null) dismissed.delete(key)
+    else dismissed.set(key, kept)
+  }
+  return dismissed
+}
+
+/** Close (`dismissed`) or reopen one pull request in a session and return what
+ *  is now closed. Applied to a fresh read, so a second window's closes and
+ *  reopens on the same session are kept. */
+export function commitDismissedSource(slot: string, url: string, dismissed: boolean): Map<string, string> {
+  const current = loadDismissedSources(slot)
+  const unsaved = unsavedDismissals.get(slot)
+  const link = parseStoredCanonicalLink(url)
+  if (!link || link.url !== url) return current
+  const key = sourceLinkKey(link)
+  if (current.has(key) === dismissed) return current
+  if (dismissed) current.set(key, url)
+  else current.delete(key)
+  if (safeSetItem(DISMISSED_SOURCE_PREFIX + slot, JSON.stringify([...current.values()].slice(-MAX_DISMISSED_SOURCES)))) {
+    unsavedDismissals.delete(slot)
+  } else {
+    unsavedDismissals.set(slot, new Map(unsaved).set(key, dismissed ? url : null))
+  }
+  return current
+}
+
 /**
  * Restore the bounded seen-source index used to distinguish live discovery
  * from historical transcript hydration after ChatPage remounts or reloads.
@@ -1178,10 +1233,9 @@ export function commitRevealedSource(
  * are ignored instead of entering source-selection state.
  */
 export function loadSeenPullRequestLinks(): Map<string, Set<string>> {
-  if (typeof localStorage === 'undefined') return new Map()
   let parsed: unknown
   try {
-    parsed = JSON.parse(localStorage.getItem(SEEN_SOURCES_STORAGE_KEY) || '[]')
+    parsed = JSON.parse(safeGetItem(SEEN_SOURCES_STORAGE_KEY) || '[]')
   } catch {
     return new Map()
   }
@@ -1322,9 +1376,9 @@ interface StoredSelection {
  *  transcript before it selects anything, so this validation is bounding rather
  *  than authorization. */
 function readStoredSelections(): StoredSelection[] {
-  if (typeof localStorage === 'undefined') return []
   const out: StoredSelection[] = []
   try {
+    if (typeof localStorage === 'undefined') return out
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
       if (!key) continue
@@ -1420,7 +1474,6 @@ export function commitSourceSelection(
   url: string,
 ): CommitOutcome {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return 'unchanged'
-  if (typeof localStorage === 'undefined') return 'unchanged'
   const key = selectionStorageKey(slot, kind)
   const stored = readStoredSelections()
   const current = stored.find(entry => entry.slot === slot && entry.kind === kind)?.url ?? ''

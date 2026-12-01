@@ -24,7 +24,7 @@ export function SidebarTools({ shell, collapsed, only }: { shell: AppShell; coll
   })
   if (ids.length === 0) return null
   const act = (id: string) => {
-    if (id === TERMINAL_ITEM) { if (shell.terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(shell.activeSlotProject); return }
+    if (id === TERMINAL_ITEM) { if (shell.terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(shell.getActiveSlotProject()); return }
     if (id === PHONE_ITEM) { shell.setMobileConnectOpen(true); return }
     if (id === FOCUS_ITEM) { shell.toggleFocusMode(); return }
     if (id === NEW_SESSION_ITEM) { requestNewChat(); return }

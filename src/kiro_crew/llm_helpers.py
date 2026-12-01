@@ -64,6 +64,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.llm_helpers_parts.backend_errors import (  # noqa: F401
         _CONNECTION_MARKERS,
+        _EXPIRED_TOKEN_CODES,
         _FRAME_DATA_TAIL_RE,
         _JITTER_RNG,
         _PROMPT_BUSY_DELAY,
@@ -85,11 +86,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PromptBusyExhaustedError,
         _is_transient_acp_error,
         acp_error_after_tool_activity,
+        acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
+        acp_error_is_pipe_death,
+        acp_error_is_server_error,
         acp_error_is_session_not_found,
         acp_error_is_throttle,
         acp_error_is_transient,
         acp_error_needs_fresh_credentials,
+        acp_error_needs_sign_in,
         connection_recovery_open,
         connection_retry_delay,
         credential_give_up_text,
@@ -100,13 +105,29 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         transient_retry_delay,
     )
     from kiro_crew.llm_helpers_parts.background_turns import (  # noqa: F401
+        BackgroundAdmissionRefused,
         _background_crew_log_owner,
+        _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _delete_retired_conversation_record,
+        _fresh_member_conversation,
+        _lite_resets_failed,
+        _lite_rewrite_tasks,
+        _lite_rewrites,
+        _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _member_pass,
+        _MemberPassRuntime,
         _raise_if_unfinished,
         _record_background_crew_log,
+        _refuse_while_memory_critical,
+        _retire_member_call,
+        _rewrite_lite_spec,
         _start_fresh_conversation,
         background_turn,
+        begin_member_consolidation_pass,
+        end_member_consolidation_pass,
+        repair_lite_spec,
         run_bg_oneliner,
     )
     from kiro_crew.llm_helpers_parts.model_fallback import (  # noqa: F401
@@ -115,15 +136,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         FALLBACK_STORY_ATTR,
         ROUTE_BASELINE_ATTR,
         TURN_FALLBACK_ATTR,
+        ActiveModelLine,
         FallbackState,
+        _annotate_engine_fallback,
         _bound_to_other_loop,
+        _consume_engine_promotion,
         _fallback_wire_spelling,
         _latch_identity,
         _slot_switch_session_locks,
+        advance_fallback_after_activity,
         advance_fallback_candidate,
         annotate_model_fallback,
         append_fallback_story,
+        attach_fallback_story,
         configured_fallback_chain,
+        engine_attributed_model,
         fallback_rewound_transient_budget,
         fallback_story_of,
         first_advertised_fallback,
@@ -138,19 +165,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         provider_model_pin_partial,
         provider_model_pin_refused,
         provider_raw_model,
+        reactive_model_candidate,
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
+        _approval_expired,
+        _body_field_link_origin,
         _orphan_reject_done,
         _orphan_rejects,
         _resolve_permission,
         _steer_host_deny,
+        approval_expiry_watch,
+        note_approval_expired,
     )
     from kiro_crew.llm_helpers_parts.tool_input_denials import (  # noqa: F401
+        _DIFF_TRUNCATION_MARK,
         _MAX_SCANNABLE_TOOL_INPUT_CHARS,
+        _diff_candidates,
         _edit_target_denial,
         _extract_tool_input_strings,
         _first_tool_input_denial,
@@ -168,7 +202,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
+        _call_fingerprint,
+        _join_continued,
+        _without_retried_stalls,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
@@ -196,6 +234,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_sdk import (  # noqa: F401
         CONTEXT_EVENT_COMPACTION,
     )
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH  # noqa: F401
     from kiro_crew.agent_sdk.drivers.acp import (  # noqa: F401
         provider_error_client,
         resolve_pin_spelling_on,
@@ -207,6 +246,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         EVENT_TEXT_CHUNK,
         EVENT_TOOL_CALL,
         EVENT_TOOL_RESULT,
+        AcpAuthRequired,
         AcpError,
         AcpPromptBusy,
         LLMEvent,
@@ -218,21 +258,31 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
+        STOP_RECOVERY_MAX_RETRIES,
         AcpTimeoutError,
+        RefusalHopText,
+        engine_served_model,
+        same_model,
+        timed_out_continuation,
+        tracker_of,
+        walk_outcome,
     )
     from kiro_crew.config.loader import (  # noqa: F401
         KiroCrewConfig,
     )
     from kiro_crew.constants import (  # noqa: F401
+        DENY_CAUSE_APPROVAL_TIMEOUT,
         DENY_CAUSE_INVALID_NAME,
         DENY_CAUSE_POLICY,
         DENY_CAUSE_SURFACE_POLICY,
+        DENY_CAUSE_UNREADABLE_IDENTITY,
     )
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )
     from kiro_crew.deny_notice import (  # noqa: F401
         steer_refusal_notice,
+        unreadable_identity_clause,
     )
     from kiro_crew.executors import (  # noqa: F401
         run_in_tool_gate_pool,
@@ -243,19 +293,33 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         fire_tool_hooks,
         get_global_hook_store,
         hook_gate_kwargs,
+        is_fetch_url_text,
+        proven_fetch_url,
         title_is_trusted_mcp_identity,
+        unattended_turn,
         untruncated_shell_title,
     )
     from kiro_crew.image_refs import (  # noqa: F401
         strip_image_refs,
     )
+    from kiro_crew.messaging.alternation_echo import (  # noqa: F401
+        could_be_echo,
+        echo_prefix_len,
+        is_echo,
+    )
     from kiro_crew.messaging.link import (  # noqa: F401
         canonical_key,
+    )
+    from kiro_crew.metrics.usage_attrs import (  # noqa: F401
+        TRIGGER_SYSTEM,
     )
     from kiro_crew.permission_floor import (  # noqa: F401
         OUTCOME_REJECTED_TRANSPORT_FLOOR,
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
+    from kiro_crew.platform.tool_paths import (  # noqa: F401
+        FETCH_PATH_FREE_FIELDS,
+    )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
         command_shaped_strings,
@@ -266,6 +330,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security import (  # noqa: F401
         MAX_SCANNABLE_COMMAND_CHARS,
+        MAX_SCANNABLE_SOURCE_BODY_CHARS,
         is_denied,
         is_denied_synthesized_target,
         is_sensitive_bash_command,
@@ -275,9 +340,18 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         sensitive_path_refusal,
         sensitive_write_path_refusal,
     )
+    from kiro_crew.security.mcp_body_fields import (  # noqa: F401
+        body_field_keys,
+        body_field_match_refusal,
+        is_kirocrew_server,
+        named_size_refusal,
+    )
+    from kiro_crew.security.paths_resolver import bounded_judgment  # noqa: F401
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         command_invokes_git,
         is_read_only_bash,
+        looks_read_only_off_windows,
+        may_write_through_git_flag,
     )
     from kiro_crew.sel import sel as _sel  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
@@ -286,3 +360,4 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.tool_gate_busy import (  # noqa: F401
         hook_gate_busy,
     )
+    from kiro_crew.tracing import surfaces as trace_surfaces  # noqa: F401

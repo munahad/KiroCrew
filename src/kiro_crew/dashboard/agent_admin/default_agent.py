@@ -239,7 +239,7 @@ async def api_default_agent(request: web.Request) -> web.Response:
     overridden = await asyncio.to_thread(_overlay_kiro_agent) is not None
     # Two defaults, two fields. `default_template` is what an agent-less session,
     # cron or slot RUNS, so the surfaces that label one (the Schedule page's
-    # agent column, the Worlds agent rail) read it here rather than the alias.
+    # agent column) read it here rather than the alias.
     response: dict[str, object] = {
         "default_agent": cfg.default_agent,
         "default_template": default_template(cfg),
@@ -264,9 +264,11 @@ def _spec_lock_or_unlocked_read(agents_dir: Path) -> contextlib.ExitStack:
     read beside it. A plain function (not a generator-based context manager) so
     :func:`kiro_crew._facade_compose.compose` rebinds it onto the handlers' globals.
     """
+    from kiro_crew.platform_compat import open_create_or_existing
+
     held = contextlib.ExitStack()
     try:
-        probe = os.open(agents_dir / ".kirocrew-agents.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        probe = open_create_or_existing(agents_dir / ".kirocrew-agents.lock", os.O_RDWR, 0o600)
     except OSError:
         return held
     os.close(probe)

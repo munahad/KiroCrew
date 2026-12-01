@@ -2,8 +2,8 @@
 
 Backs the ``/api/instances/*`` routes. Every route:
 
-* is **gated behind ``instances.enabled``** (default off) — returns 403 when
-  the feature is disabled, so toggling requires an explicit opt-in;
+* is **gated behind ``instances.enabled``** (default on) — returns 403 when
+  the feature is set off;
 * is **owner-only and never reachable via the Slack path** — a request whose
   ``X-Session-Key`` indicates a Slack origin is rejected, so chat-sharing a hub
   can never pivot into SSH control;
@@ -48,6 +48,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _ADDRESSING_FIELDS,
     _CHAIN_MUTATION_LOCK,
     _PEER_FIELD_MAX_CHARS,
+    _TRANSPORT_FIELDS,
     _apply_update,
     _audit,
     _chain_refusal,
@@ -55,9 +56,11 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _instance_view,
     _is_correlated_cloud_instance,
     _manager_unavailable_response,
+    _moves_the_tunnel,
     _registry,
     _status_for,
 )
+from kiro_crew.dashboard.handlers_instances_remint import remint_failure
 from kiro_crew.dashboard.peer_redaction import redact_peer_text  # noqa: F401
 from kiro_crew.dashboard.session_transfer import (
     SnapshotUnstable,
@@ -68,8 +71,10 @@ from kiro_crew.dashboard.session_transfer import (
     release_bundle_files,
     write_bundle_file,
 )
+from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS  # noqa: F401
 from kiro_crew.history import SEARCH_MIN_CHARS
+from kiro_crew.history_search import search_coverage
 from kiro_crew.instances.constants import (  # noqa: F401
     PEER_SLOTS_REPLY_MAX_BYTES,
     PROXY_PATH_MAX_DECODE_PASSES,
@@ -85,12 +90,15 @@ from kiro_crew.instances.registry import (  # noqa: F401
     InstanceNotFoundError,
     InstancesError,
     InstancesRegistry,
+    InstanceStoppedError,
     InvalidInstanceError,
+    RegistryUnreadableError,
     ancestor_ids,
     descendant_ids,
     is_headless_provisioner,
     validate_ttl,
 )
+from kiro_crew.instances.remote_update import RESTART_REFUSAL_CODES, read_force_flag
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelState  # noqa: F401
 from kiro_crew.instances.validation import UnsupportedConnectionMethodError
 from kiro_crew.instances.warm_set import resolve_warm_set_cap
@@ -103,6 +111,20 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers_instances")
+
+
+def _registry_unreadable_response(exc: RegistryUnreadableError) -> web.Response:
+    """503 for a mutation the registry refused because ``instances.json`` is unreadable.
+
+    The file is unchanged, so the message tells the user what to repair rather
+    than reporting a gateway fault; the path and cause go to the log.
+    """
+    logger.warning("instances registry refused a write: %s", exc)
+    message = (
+        "Your instances file (instances.json) could not be read, so nothing was "
+        "saved. Fix or restore that file, then try again."
+    )
+    return web.json_response({"error": message, "code": "instances_file_unreadable"}, status=503)
 
 
 # ── read endpoints ───────────────────────────────────────────────────────
@@ -119,18 +141,8 @@ async def api_instances_list(request: web.Request) -> web.Response:
     # instances.json under a threading lock a to_thread worker may hold across
     # its fsync — so every registry touch in these handlers goes off the loop.
     items = [_instance_view(state, i) for i in await asyncio.to_thread(reg.list)]
-    # Resolved here rather than served raw: the automatic mode (0) means "as many
-    # as could be warm at once", and this is the only place that holds both the
-    # stored value and the registry. The browser therefore always receives a
+    # Resolved here rather than served raw, so the browser always receives a
     # concrete integer and needs no notion of automatic.
-    #
-    # Counted from the REGISTRY, not from live status. A connected-count made the
-    # cap race tunnel startup: a crew that finished connecting just after this
-    # poll was not counted, the cap came back one short, and the viewport evicted
-    # a pane to honour it -- so one crew looked broken, and which one depended on
-    # connection order. Registered crews cannot race, and the count rises by
-    # itself when a crew is added.
-    eligible = len(items)
     instances_cfg = KiroCrewConfig.load().instances
     _audit("list", "success")
     return web.json_response(
@@ -142,7 +154,7 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # active, the UI shows a "restart the gateway to activate" hint.
             "active": getattr(state, "instances_manager", None) is not None,
             "instances": items,
-            "warm_set_cap": resolve_warm_set_cap(instances_cfg.warm_set_cap, eligible),
+            "warm_set_cap": resolve_warm_set_cap(instances_cfg.warm_set_cap),
             # Served as stored: the menu resolves it against ``instances`` above,
             # so an id naming no registered crew simply marks nothing.
             "default_destination": instances_cfg.default_destination,
@@ -244,6 +256,9 @@ async def api_instances_add(request: web.Request) -> web.Response:
                 via_remote_id=via_remote_id,
                 instance_id=body.get("id"),
             )
+        except RegistryUnreadableError as e:
+            _audit("add", "denied", error=str(e))
+            return _registry_unreadable_response(e)
         except DuplicateInstanceError as e:
             # Split from InvalidInstanceError because the two are different user
             # actions: a name collision is resolved by renaming, a rejected field by
@@ -312,9 +327,11 @@ async def api_instances_update(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be an object"}, status=400)
+        return web.json_response(
+            {"error": "body must be an object", "code": "body_not_object"}, status=400
+        )
     # Only allow editing user-facing config fields (not internal hints). Derived
     # from the type map rather than listed twice, so a field can never be editable
     # without a declared type to check it against.
@@ -332,24 +349,6 @@ async def api_instances_update(request: web.Request) -> web.Response:
     if bad is not None:
         _audit("update", "denied", request_id=instance_id, error=bad)
         return web.json_response({"error": bad, "code": "instance_invalid"}, status=400)
-    # A tunnel is opened from these fields, so editing one of them makes a live
-    # tunnel wrong rather than merely out of date: it keeps forwarding the old
-    # port to the old host under the new label. Tear it down as part of the save
-    # so the next connect builds from what the user just entered.
-    transport_keys = {
-        "ssh_host",
-        "remote_port",
-        "connection_method",
-        "ssm_target",
-        "ssm_run_as",
-        "aws_profile",
-        "aws_region",
-        "remote_bin",
-        # The far end of a chained forward. A live tunnel holding the parent's
-        # OLD port forwards to a port nothing listens on any more, which is the
-        # same wrongness as an edited host.
-        "via_remote_port",
-    }
     current = await asyncio.to_thread(reg.get, instance_id)
     if current is None:
         _audit("update", "denied", request_id=instance_id, error="not found")
@@ -421,11 +420,11 @@ async def api_instances_update(request: web.Request) -> web.Response:
     # Disabling is a teardown too, and it takes the same locked path: the
     # tunnel closes and the flag lands in one critical section, so a connect
     # racing it is either torn down here or reads the flag and is refused.
-    # Every disable takes it, even one `current` reads as off: that read precedes
-    # the lock, so an enable and a connect can land after it.
-    transport_changed = changes.get("disabled") is True or any(
-        k in transport_keys and v != getattr(current, k) for k, v in changes.items()
-    )
+    # Every disable takes it, and every edit naming a transport field: `current`
+    # precedes the lock, so an edit and a connect can land after it. Whether a
+    # transport edit tears down is decided under the lock (`_moves_the_tunnel`).
+    disabling = changes.get("disabled") is True
+    locked_edit = disabling or not _TRANSPORT_FIELDS.isdisjoint(changes)
     # Validate the PROPOSED record before touching the tunnel. The registry
     # validates too, but that happens after the teardown — so a rejected edit
     # would answer 400 having already disconnected a healthy crew, punishing the
@@ -446,7 +445,7 @@ async def api_instances_update(request: web.Request) -> web.Response:
     mgr = getattr(state, "instances_manager", None)
 
     try:
-        if transport_changed and mgr is not None:
+        if locked_edit and mgr is not None:
             # The teardown and the coordinate rewrite must not be observable
             # apart. With the lock released between them a `connect` can read the
             # OLD record, and whether its tunnel is already CONNECTED or still
@@ -456,10 +455,16 @@ async def api_instances_update(request: web.Request) -> web.Response:
             # connect either finishes before (and is torn down inside) or starts
             # after (and reads the new coordinates).
             inst = await mgr.reconfigure(
-                instance_id, functools.partial(_apply_update, reg, instance_id, changes)
+                instance_id,
+                functools.partial(_apply_update, reg, instance_id, changes),
+                needs_teardown=(
+                    None
+                    if disabling
+                    else functools.partial(_moves_the_tunnel, reg, instance_id, changes)
+                ),
             )
         else:
-            if transport_changed:
+            if locked_edit:
                 # No manager: nothing to tear down, but say so — a silent skip
                 # would look identical to a teardown that ran.
                 logger.warning(
@@ -473,6 +478,9 @@ async def api_instances_update(request: web.Request) -> web.Response:
     except InstanceNotFoundError as e:
         _audit("update", "denied", request_id=instance_id, error=str(e))
         return web.json_response({"error": str(e), "code": "instance_not_found"}, status=404)
+    except RegistryUnreadableError as e:
+        _audit("update", "denied", request_id=instance_id, error=str(e))
+        return _registry_unreadable_response(e)
     except (InvalidInstanceError, InstancesError) as e:
         _audit("update", "denied", request_id=instance_id, error=str(e))
         return web.json_response({"error": str(e)}, status=400)
@@ -605,7 +613,12 @@ async def api_instances_remove(request: web.Request) -> web.Response:
         # above has already brought every captured crew down, deepest first; this only
         # deletes rows. The helper answers deepest-first too, so each id is audited in the
         # order it was torn down.
-        for removed_id in await asyncio.to_thread(reg.remove_cascade, instance_id):
+        try:
+            removed_ids = await asyncio.to_thread(reg.remove_cascade, instance_id)
+        except RegistryUnreadableError as e:
+            _audit("remove", "denied", request_id=instance_id, error=str(e))
+            return _registry_unreadable_response(e)
+        for removed_id in removed_ids:
             if removed_id != instance_id:
                 _audit("remove", "success", request_id=removed_id)
     if mgr is not None:
@@ -734,6 +747,17 @@ async def api_instances_connect(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    except InstanceStoppedError as e:
+        _audit("connect", "denied", request_id=instance_id, error="stopped")
+        return web.json_response(
+            {
+                "instance_id": instance_id,
+                "state": "disconnected",
+                "error": f"{e}; start it from Settings > Remote Crew to connect",
+                "code": "instance_stopped",
+            },
+            status=409,
+        )
     except InstanceDisabledError as e:
         _audit("connect", "denied", request_id=instance_id, error="disabled")
         return web.json_response(
@@ -787,8 +811,16 @@ async def api_instances_connect(request: web.Request) -> web.Response:
                     request_id=instance_id,
                     error="token unconfirmed and re-mint failed",
                 )
-                body["error"] = "token expired and re-mint failed"
-                body["code"] = _connect_failure_code(body, "instance_token_unconfirmed")
+                # The token may still have hours left; what failed is the far
+                # end answering for it, usually a stopped remote gateway, unless
+                # the mint itself said otherwise.
+                body["error"], code = remint_failure(
+                    mgr,
+                    instance_id,
+                    "the crew's token could not be confirmed or re-minted; "
+                    "check that its remote gateway is running",
+                )
+                body["code"] = code or _connect_failure_code(body, "instance_token_unconfirmed")
                 return web.json_response(body, status=502)
         # The token and the port it is paired with are one answer. `body` froze the
         # port before the probe and the re-mint, both of which await for seconds,
@@ -853,8 +885,11 @@ async def api_instances_refresh_token(request: web.Request) -> web.Response:
             request_id=instance_id,
             error="mint failed or instance not connected",
         )
+        error, code = remint_failure(
+            mgr, instance_id, "could not refresh token (instance not connected?)"
+        )
         return web.json_response(
-            {"error": "could not refresh token (instance not connected?)"}, status=502
+            {"error": error, "code": code or "instance_token_refresh_failed"}, status=502
         )
     _audit("refresh_token", "success", request_id=instance_id)
     st = mgr.status(instance_id)
@@ -878,7 +913,10 @@ async def api_instances_embed_token(request: web.Request) -> web.Response:
 
     Refuses a crew we ourselves reach through a further hop. That is the depth cap
     seen from this end and it is the only place it can be seen: the caller counts
-    hops in its own registry and cannot know that ours adds another one.
+    hops in its own registry and cannot know that ours adds another one. The one
+    exception is ``own_page``: the caller is a page of OURS served through a port
+    forward on another number (the desktop app's managed tunnel), whose pane rides
+    no hop past ours, so such a crew is minted by our parent for that port.
     """
     denied = _guard(request, "embed_token")
     if denied is not None:
@@ -909,7 +947,13 @@ async def api_instances_embed_token(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    ok, payload = await mgr.mint_embed_token(instance_id, port)
+    own_page = body.get("own_page", False)
+    if not isinstance(own_page, bool):
+        _audit("embed_token", "denied", request_id=instance_id, error="bad own_page")
+        return web.json_response(
+            {"error": "own_page must be true or false", "code": "invalid_field"}, status=400
+        )
+    ok, payload = await mgr.mint_embed_token(instance_id, port, own_page=own_page)
     if not ok:
         status = int(payload.pop("status", 502))
         _audit("embed_token", "failure", request_id=instance_id, error=str(payload.get("code")))
@@ -942,13 +986,28 @@ async def api_instances_disconnect(request: web.Request) -> web.Response:
     return web.json_response({"disconnected": instance_id, "was_connected": existed})
 
 
+async def _force_flag(request: web.Request) -> bool | None:
+    """The optional ``{"force": bool}`` body of restart and update, or ``None`` if malformed."""
+    if not request.can_read_body:
+        return False
+    try:
+        return read_force_flag(await request.json())
+    except ValueError:
+        return None
+
+
 async def api_instances_restart(request: web.Request) -> web.Response:
-    """POST /api/instances/{id}/restart — restart the remote gateway over SSH."""
+    """POST /api/instances/{id}/restart — restart the remote gateway over SSH, once idle.
+
+    A busy or too-old crew is refused 409 (``busy``, ``peer_cannot_wait``); ``force`` skips it."""
     denied = _guard(request, "restart")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
     instance_id = request.match_info["id"]
+    force = await _force_flag(request)
+    if force is None:
+        return web.json_response({"error": "invalid body", "code": "invalid_body"}, status=400)
     if await asyncio.to_thread(_registry(state).get, instance_id) is None:
         _audit("restart", "denied", request_id=instance_id, error="not found")
         return web.json_response({"error": "not found"}, status=404)
@@ -956,11 +1015,25 @@ async def api_instances_restart(request: web.Request) -> web.Response:
     if mgr is None:
         _audit("restart", "denied", request_id=instance_id, error="manager unavailable")
         return _manager_unavailable_response()
-    result = await mgr.restart_remote(instance_id)
+    result = await mgr.restart_remote(instance_id, force=force)
     if result.get("ok"):
         _audit("restart", "success", request_id=instance_id)
         return web.json_response(result)
     _audit("restart", "failure", request_id=instance_id, error=result.get("message", ""))
+    code = result.get("code")
+    if code in RESTART_REFUSAL_CODES:
+        message = result.get("message", "")
+        return web.json_response(
+            {
+                "ok": False,
+                "code": code,
+                "error": message,
+                "message": message,
+                "turns": result.get("turns", 0),
+                "background": result.get("background", 0),
+            },
+            status=409,
+        )
     return web.json_response(result, status=502)
 
 
@@ -995,9 +1068,11 @@ async def api_instances_update_remote(request: web.Request) -> web.Response:
     Starts a background job that runs the fixed literal ``kirocrew update`` on
     the remote, over the same transport runner and refusals as
     ``/restart`` (a chained or headless crew is refused before anything runs),
-    then ``kirocrew restart`` when the update succeeds. The remote's own update
-    policy, install layout and updater decide what the update does. The request
-    carries no body and nothing in it reaches the remote command. Answers
+    then a restart once the remote reports no in-flight work, when the update
+    succeeds. The remote's own update policy, install layout and updater decide
+    what the update does. The optional body ``{"force": true}`` ("Restart now")
+    skips the update and restarts without waiting. It only picks between fixed
+    literals. Answers
     ``202 {ok, job}`` at once; poll ``GET`` on the same path for progress.
     One click starts one job: a second POST while one runs is refused 409.
     """
@@ -1009,6 +1084,9 @@ async def api_instances_update_remote(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     instance_id = request.match_info["id"]
+    force = await _force_flag(request)
+    if force is None:
+        return web.json_response({"error": "invalid body", "code": "invalid_body"}, status=400)
     if await asyncio.to_thread(_registry(state).get, instance_id) is None:
         _audit("update_remote", "denied", request_id=instance_id, error="not found")
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
@@ -1016,7 +1094,7 @@ async def api_instances_update_remote(request: web.Request) -> web.Response:
     if mgr is None:
         _audit("update_remote", "denied", request_id=instance_id, error="manager unavailable")
         return _manager_unavailable_response()
-    result = await mgr.start_remote_update(instance_id)
+    result = await mgr.start_remote_update(instance_id, force=force)
     if result.get("ok"):
         _audit("update_remote", "success", request_id=instance_id)
         return web.json_response(result, status=202)
@@ -1167,6 +1245,10 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 if field in SESSION_SEARCH_TEXT_FIELDS:
                     value = redact(value)
                 out[field] = value
+        # RFC session semantic search 8.2: a peer's match kind is kept when it is
+        # one of the two kinds; a row without one reads as a text match.
+        if row.get("match") in ("text", "meaning"):
+            out["match"] = row["match"]
         for field in ("modified", "messages"):
             value = row.get(field)
             # bool is an int subclass and 1e309 is a float — but True/Infinity
@@ -1199,6 +1281,11 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 if isinstance(value, str) and value:
                     row[field] = redact(value)
             redacted_local.append(row)
+        # Local rows only: a peer row is rebuilt by ``_clean`` from an allowlist
+        # without ``open``, so another gateway's tabs never rank as open here.
+        from kiro_crew.dashboard.handlers.sessions import _mark_open_sessions
+
+        _mark_open_sessions(redacted_local, state)
         sources.append(redacted_local)
     for iid, result in zip(connected, results[1:]):
         if isinstance(result, BaseException):
@@ -1233,7 +1320,14 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         if len(merged) >= limit:
             break
     _audit("search_sessions", "success", request_id=f"{len(connected)} peers")
-    return web.json_response({"sessions": merged, "unreachable": unreachable})
+    body: dict[str, object] = {"sessions": merged, "unreachable": unreachable}
+    # THIS machine's scan window, as /api/sessions/search reports it, marked
+    # ``local`` so the page says the count is this machine's; a peer's own window
+    # is its own and is not carried here.
+    coverage = search_coverage(local_rows)
+    if coverage is not None:
+        body["scan"] = {"searched": coverage[0], "total": coverage[1], "scope": "local"}
+    return web.json_response(body)
 
 
 async def api_instances_send_session(request: web.Request) -> web.Response:
@@ -1295,13 +1389,19 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
     # indistinguishable from one that does not exist, or the error code itself
     # enumerates slots across the isolation boundary (CWE-204). The real reason is
     # recorded server-side in the audit event.
+    #
+    # Owning the slot is not owning the conversation it carries: a slot linked to
+    # a channel thread, or an unbound channel-origin slot, runs on or writes a
+    # transcript the app has no claim on. ``app_owns_slot_session`` is the same
+    # three-part test the per-slot checkpoint applies to every
+    # ``/api/chat/slots/{slot}`` route, and the refusal keeps the one 404 body.
     request_app = request.get("app", "")
-    if request_app and (not getattr(slot, "_app", "") or slot._app != request_app):
+    if request_app and not app_owns_slot_session(request_app, slot):
         _audit(
             "send_session",
             "denied",
             request_id=instance_id,
-            error=f"app {request_app!r} does not own this slot",
+            error=f"app {request_app!r} does not own this slot or its conversation",
         )
         return web.json_response(
             {"error": "session not found", "code": "transfer_slot_not_found"}, status=404
@@ -1465,11 +1565,13 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
 #
 #   ``handlers_instances_gate`` -- the owner gate, audit, registry access, chain policy
 #   ``handlers_instances_peer`` -- the routes that read a peer, and the proxy to it
+#   ``handlers_instances_crew_reads`` -- the MCP-only crew-scoped session reads
 # --------------------------------------------------------------------------- #
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.handlers_instances_gate",
     "kiro_crew.dashboard.handlers_instances_peer",
+    "kiro_crew.dashboard.handlers_instances_crew_reads",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -1480,6 +1582,32 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers_instances_crew_reads import (  # noqa: F401
+        _CREW_PROXY_TIMEOUT,
+        _FIELD_MAX_RAW_CHARS,
+        _FIELD_TOO_LONG,
+        _OFF_LOOP_BYTES,
+        _PEER_MESSAGE_MAX_CHARS,
+        _T,
+        CREW_AMBIGUOUS_CODE,
+        CREW_READS_DISABLED_CODE,
+        _audit_crew,
+        _authorize_crew_read,
+        _cap_field,
+        _crew_proxy_json,
+        _crew_refusal,
+        _decode_and_shape,
+        _peer_row_is_restricted,
+        _peer_status_error,
+        _resolve_crew_id,
+        _shape_list_rows,
+        _shape_read_messages,
+        _shape_search_rows,
+        _slot_refusal,
+        api_crew_sessions_list,
+        api_crew_sessions_read,
+        api_crew_sessions_search,
+    )
     from kiro_crew.dashboard.handlers_instances_gate import (  # noqa: F401
         MANAGER_UNAVAILABLE_CODE,
         MANAGER_UNAVAILABLE_MESSAGE,
@@ -1508,6 +1636,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cap_str,
         _clean_peer_parent,
         _clean_peer_slot,
+        _peer_version,
         _proxy_canonical_path,
         _redact_peer_payload,
         _redact_peer_value,
@@ -1515,9 +1644,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _redact_sse_event_async,
         _remote_is_behind,
         api_instances_approval_state,
+        api_instances_bots,
         api_instances_capabilities,
         api_instances_chat_slots,
         api_instances_proxy,
         api_instances_versions,
+        read_peer_capabilities,
         read_peer_slots,
     )

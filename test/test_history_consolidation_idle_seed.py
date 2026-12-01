@@ -1,10 +1,7 @@
 """The idle sweep must find sessions left unconsolidated before a restart.
 
-``HistoryConsolidator._last_activity`` is in memory only and was written only by
-``maybe_consolidate``. After a gateway restart, a session with an unconsolidated
-tail that nobody touched again was never in that dict, so ``check_idle_sessions``
-never looked at it and its tail was never consolidated. The first sweep now seeds
-the dict once, off the event loop, from the transcripts on disk.
+``HistoryConsolidator._last_activity`` lives in memory only, so the first sweep seeds
+it once, off the event loop, from the transcripts on disk.
 """
 
 from __future__ import annotations
@@ -33,13 +30,8 @@ LIVE = "dashboard:chat-left-behind"
 def _off_loop(write: Callable[[], None]) -> None:
     """Run a transcript seed in a worker thread and wait for it.
 
-    ``mark_consolidated`` and ``update_metadata`` end in
-    ``atomic_write.replace_with_retry``, which retries a Windows sharing violation
-    only when no event loop runs in the calling thread. These helpers are called
-    from ``async def`` tests, so on the loop thread the first ``[WinError 5]`` from
-    a scanner briefly holding the transcript is raised at once. A worker thread has
-    no loop of its own, so the bounded retry applies, and the on-loop-persist guard
-    is a no-op there.
+    ``atomic_write.replace_with_retry`` retries a Windows sharing violation
+    (``[WinError 5]``) only off the event loop, and these are ``async def`` tests.
     """
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(write).result()
@@ -84,7 +76,7 @@ def _restarted(
 async def _sweep_after_seed(consolidator: HistoryConsolidator) -> list[str]:
     started: list[str] = []
 
-    async def fake_consolidate(key: str, include_history: bool = True) -> None:
+    async def fake_consolidate(key: str, include_history: bool = True, **_kw: object) -> None:
         started.append(key)
         consolidator._running.discard(key)
 
@@ -162,7 +154,7 @@ async def test_a_seeded_backlog_drains_a_few_per_sweep_without_starving(tmp_path
     def counts(key: str) -> tuple[int, int]:
         return (3, 3)
 
-    async def fake_consolidate(key: str, include_history: bool = True) -> None:
+    async def fake_consolidate(key: str, include_history: bool = True, **_kw: object) -> None:
         started.append(key)
         consolidator._running.discard(key)
 
@@ -224,6 +216,8 @@ async def test_session_end_does_not_start_a_second_run_under_the_live_key(tmp_pa
         consolidator.consolidate_session("dashboard:chat-left-behind")
         consolidator.maybe_consolidate("dashboard:chat-left-behind")
 
+    assert consolidator._running == {STEM}
+    assert not consolidator._tasks
     run.assert_not_called()
 
 
@@ -249,7 +243,7 @@ async def test_a_refused_seed_waits_an_idle_window_and_is_kept(tmp_path):
     consolidator._last_activity[LIVE] = 0.0
     consolidator._seeded_keys.add(LIVE)
 
-    async def refuse(key: str, include_history: bool = True) -> object:
+    async def refuse(key: str, include_history: bool = True, **_kw: object) -> object:
         consolidator._running.discard(key)  # as the real ``finally`` does
         return _CONSOLIDATION_REFUSED
 
@@ -389,9 +383,9 @@ async def _sweep(
     reads: list[str] = []
     counts = consolidator._count_rows
 
-    def counting(key: str, floor: int | None) -> object:
+    def counting(key: str, floor: int | None, floor_generation: int | None = None) -> object:
         reads.append(key)
-        found = counts(key, floor)
+        found = counts(key, floor, floor_generation)
         if after_read is not None:
             after_read(key)
         return found
@@ -447,7 +441,7 @@ async def test_a_row_written_after_a_clean_read_is_swept(tmp_path, writer):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -462,7 +456,7 @@ async def test_a_row_that_lands_during_the_read_is_swept_next(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -482,7 +476,7 @@ async def test_a_marker_reset_that_keeps_size_and_mtime_is_swept(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == [key]
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 @pytest.mark.asyncio
@@ -506,7 +500,7 @@ async def test_an_idle_session_with_rows_left_stays_tracked(tmp_path):
 
     first, fake = await _sweep(consolidator, log)  # the stub leaves its rows unconsolidated
     second, _ = await _sweep(consolidator, log)  # inside the pass's idle window: not counted
-    fake.assert_awaited_once_with(key, include_history=True)
+    fake.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
     assert first == [key] and second == []
     assert key in consolidator._last_activity and key not in consolidator._idle_clean
 
@@ -515,7 +509,7 @@ async def test_an_idle_session_with_rows_left_stays_tracked(tmp_path):
     third, again = await _sweep(consolidator, log)
 
     assert third == [key]  # rows left: never stamped clean, so counted again
-    again.assert_awaited_once_with(key, include_history=True)
+    again.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
 
 _IDLE_RECORDS = ("_last_activity", "_seeded_keys", "_history_consolidated", "_idle_clean")
@@ -581,8 +575,8 @@ async def test_a_deleted_session_is_forgotten_once_its_count_has_ended(tmp_path)
     entered, release = threading.Event(), threading.Event()
     counts = consolidator._count_rows
 
-    def held(k: str, floor: int | None) -> object:
-        found = counts(k, floor)  # the thread has read the transcript ...
+    def held(k: str, floor: int | None, floor_generation: int | None = None) -> object:
+        found = counts(k, floor, floor_generation)  # the thread has read the transcript ...
         entered.set()
         assert release.wait(timeout=30)  # ... and returns only after the delete
         return found
@@ -662,7 +656,7 @@ async def test_a_seed_with_nothing_left_still_goes_to_consolidate(tmp_path):
     reads, fake = await _sweep(consolidator, log)
 
     assert reads == []  # a seed is never read on the loop
-    fake.assert_awaited_once_with(LIVE, include_history=True)
+    fake.assert_awaited_once_with(LIVE, include_history=True, defer_unattended=True)
     assert LIVE in consolidator._last_activity  # only ``_consolidate`` drops a finished seed
 
 
@@ -671,12 +665,8 @@ async def test_a_seed_with_nothing_left_still_goes_to_consolidate(tmp_path):
 async def test_the_seed_helpers_ride_out_a_windows_sharing_violation(tmp_path, monkeypatch, helper):
     """Pin ``_restarted`` and ``_live`` to the retrying path.
 
-    Seeded on the loop thread, the marker rewrite re-raises the first simulated
-    violation, which is the ``[WinError 5]`` the Windows shard hit.
-
-    The append that creates the transcript renames through ``atomic_write``,
-    so the two simulated violations land on that create and are retried; the
-    marker rewrite then renames once more on the same retrying path.
+    On the loop thread the marker rewrite would re-raise ``[WinError 5]``. The two
+    simulated violations land on the creating append and are retried.
     """
     from windows_sim import replace_sharing_violation
 

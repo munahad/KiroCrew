@@ -34,6 +34,67 @@ logger = logging.getLogger("kiro_crew.config.loader")
 #: not this host.
 KAS_BUNDLE_DEFAULT_URL = "https://kas.crew.kiro.dev"
 
+#: ``agent.kas_refuse_plain_http_mcp_headers`` help text, kept here so the
+#: ``agent`` section DTO stays under its line budget.
+KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP = (
+    "When true, the 'kas' backend no longer relays an MCP server's headers to a "
+    "plain http:// url on another host, so they are never sent unencrypted; the "
+    "server does not run and the session notice names it. When false (the "
+    "default), Kiro Crew's local bridge sends the headers to that url as before. "
+    "Only a JSON true turns it on. Read when a session starts."
+)
+
+#: ``agent.kas_fail_closed_web_fetch_blocked`` help text, kept here for the same
+#: line budget.
+KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
+    "When true, on the 'kas' backend a toolsSettings.web_fetch.blocked entry KAS "
+    "cannot apply (one naming a scheme or path, other regex syntax, or one too long) "
+    "makes that agent refuse every web fetch until the entry is fixed, and the "
+    "session notice says so. When false (the default), such an entry is named in the "
+    "notice and refuses nothing. Only a JSON true turns it on. Read when a session "
+    "starts."
+)
+
+
+#: ``agent.kas_auth``: who gives the bundled engine its credential. ``acp-callback``
+#: asks Crew over ACP, which answers from its own sign-in. ``machine`` has the
+#: engine read a token file the host issues (``kiro_crew.agent_sdk.kas_machine``), and is
+#: honoured only while the ``crew_client`` feature preview is on
+#: (``edition_locks.preview_on``).
+KAS_AUTH_CALLBACK = "acp-callback"
+KAS_AUTH_MACHINE = "machine"
+KAS_AUTH_MODES = (KAS_AUTH_CALLBACK, KAS_AUTH_MACHINE)
+#: ``agent.kas_token_path``'s default: unset. The host that issues machine tokens
+#: names the file; only the engine opens it.
+KAS_MACHINE_TOKEN_PATH_DEFAULT = ""
+
+#: Help for the machine-mode keys, kept here so the ``agent`` section DTO stays
+#: under its line budget.
+KAS_MACHINE_HELP = {
+    "kas_auth": (
+        "How Kiro Crew's own engine bundle gets its credential. 'acp-callback' (the "
+        "default) asks Kiro Crew, which answers from its Kiro sign-in. 'machine' starts "
+        "the engine with --auth=machine: it reads the token file in agent.kas_token_path "
+        "itself, and Kiro Crew never opens that file. Machine mode needs the crew_client "
+        "feature preview, agent.kas_bundle true and the cell keys (endpoint, control "
+        "plane endpoint, region); it has no default service."
+    ),
+    "kas_token_path": (
+        "Machine mode: absolute path of the token file the engine reads. Kiro Crew only "
+        "checks that it exists, is readable and is not empty. No default."
+    ),
+    "kas_endpoint": "Machine mode: the engine's runtime endpoint, an https:// url. Required.",
+    "kas_control_plane_endpoint": (
+        "Machine mode: the engine's control plane endpoint, an https:// url. Required."
+    ),
+    "kas_region": "Machine mode: the region the endpoints serve. Required.",
+    "kas_machine_env_drop": (
+        "Machine mode: a JSON array of environment variable names removed from the "
+        "engine's environment, such as the one that carries the token on this host, so "
+        "the engine reads the token file only. Kiro Crew's own API key is always removed."
+    ),
+}
+
 
 def coerce_kas_bundle_url(value: object) -> str:
     """``agent.kas_bundle_url`` as a usable https base, else the default.
@@ -78,7 +139,10 @@ def normalize_agent_model(model: object) -> str:
 # entitlement-safe on every subscription tier (the provider picks a served
 # model). An operator who deliberately wants a cheaper model for background /
 # sub-agent work pins it here without changing the interactive chat default.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent")
+# ``subagent_light`` is the tier a spawn marked ``light`` takes while
+# ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
+# on; unset, it follows the background role.
+ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place
@@ -720,8 +784,8 @@ _YOLO_DURATION_SECS: dict[str, int] = {
     "24h": 86400,
 }
 
-# Not a timed value: an ad-hoc grant that stays on with no expiry until the
-# gateway process stops. In-memory only, so it cannot survive a restart.
+# Not a timed value: an ad-hoc grant that stays on with no expiry until the user
+# stops Kiro Crew. A restart, crash or reboot keeps it (``kept_yolo``).
 YOLO_UNTIL_SHUTDOWN = "until_shutdown"
 
 
@@ -767,3 +831,65 @@ def _normalize_acp_backend(value: object) -> str:
     module) that the old local import of ``acp.types`` existed to dodge.
     """
     return resolve_selected_backend(value)
+
+
+def _unselectable_failover_names(chain: tuple[str, ...]) -> list[str]:
+    """The chain names, in config spelling, that are not selectable right now."""
+    # Imported here, not at module top: a module-level import would make the
+    # ``config.sections`` facade serve this name too.
+    from kiro_crew.acp_backends import backend_from_stored, selectable_backend_values
+
+    selectable = set(selectable_backend_values())
+    return [name for name in chain if backend_from_stored(name) not in selectable]
+
+
+def normalize_acp_failover(value: object) -> dict:
+    """``agent.acp_failover`` as the loaded config holds it. Never raises.
+
+    Whether a chain name is selectable depends on the live registry, which an
+    enterprise ceiling or this host can narrow after the block was written, so a
+    load must not fail on it: a member that is not selectable is dropped from the
+    loaded value with a warning, the way ``_read_backend_choice`` treats a backend
+    pick. A block with an invalid shape is logged and loaded as off (``{}``).
+    ``config.json`` keeps what the operator wrote either way: the key is one of
+    ``loader_builders._HARNESS_CHOICE_KEYS``, which a full-document save writes
+    back from disk. The hard refusal is on the write path,
+    :func:`validate_acp_failover`.
+    """
+    from kiro_crew.acp_failover import AcpFailoverConfig
+
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        logger.warning("agent.acp_failover ignored: expected an object")
+        return {}
+    try:
+        parsed = AcpFailoverConfig.from_raw(value)
+    except ValueError as exc:
+        logger.warning("agent.acp_failover ignored: %s", exc)
+        return {}
+    dropped = _unselectable_failover_names(parsed.chain)
+    if not dropped:
+        return dict(value)
+    logger.warning("agent.acp_failover.chain: ignoring %s, which cannot be selected here", dropped)
+    return {**value, "chain": [name for name in parsed.chain if name not in dropped]}
+
+
+def validate_acp_failover(value: object) -> dict:
+    """An ``agent.acp_failover`` value a write may store, else ``ValueError`` naming why.
+
+    The write path's refusal (``kirocrew config set``): stricter than the load
+    path, because the write is the last point where the mistake is still
+    attributable to the command that made it. Refuses a bad shape, a repeated
+    name, a trigger no caller consumes, and a chain name that is not
+    selectable now.
+    """
+    from kiro_crew.acp_failover import AcpFailoverConfig
+
+    if not isinstance(value, dict):
+        raise ValueError("must be an object with 'enabled', 'chain' and optional 'triggers'")
+    parsed = AcpFailoverConfig.from_raw(value)
+    unusable = _unselectable_failover_names(parsed.chain)
+    if unusable:
+        raise ValueError(f"chain names {unusable}, which cannot be selected here")
+    return dict(value)

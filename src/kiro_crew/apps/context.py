@@ -7,20 +7,42 @@ interact with gateway services only through this interface.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.apps.agent_refresh_sdk import AgentRefresh
+from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
+from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
+from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
 from kiro_crew.apps.audit_sdk import AuditSDK
+from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
+from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
+from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.crewmate_sdk import CrewmateSDK
 from kiro_crew.apps.cron_sdk import CronSDK
+from kiro_crew.apps.embed_sdk import EmbedSDK
+from kiro_crew.apps.entry_point_admission_sdk import EntryPointAdmission
 from kiro_crew.apps.event_bus import EventBus
+from kiro_crew.apps.gateway_origin import loopback_gateway_origin
 from kiro_crew.apps.job_sdk import JobSDK
+from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
+from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
+from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
+from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
+from kiro_crew.apps.worker_auto_approve import WorkerAutoApprove
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.backend_sdk.children import SandboxedChild
+    from kiro_crew.apps.github_cli_sdk import GithubCliSDK
 
 
 @dataclass
@@ -52,6 +74,12 @@ class AppHealthStatus:
         return d
 
 
+# The audit row's operation is ``<app>.<operation>``. The app names the second
+# half, so it is held to a short identifier: a free-form value would let an app
+# write arbitrary text into the audit log on every denied request.
+_OWNER_OPERATION_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}")
+
+
 @dataclass
 class AppContext:
     """Scoped context passed to app hooks and route handlers.
@@ -70,6 +98,10 @@ class AppContext:
     spawn: SpawnSDK | None = None
     job: JobSDK | None = None
     crewmate: CrewmateSDK | None = None
+    # Bounded auto-approve grants on the app's own worker slots. Present only when
+    # the manifest declares ``permissions.workerAutoApprove``; every grant re-reads
+    # the live declaration, the owner's approval and ``enabled`` (worker_auto_approve).
+    auto_approve: WorkerAutoApprove | None = None
     health: AppHealthStatus = field(default_factory=AppHealthStatus)
     # NOT `| None`, unlike every SDK above: those grant a capability and stay None
     # until the manifest asks for it, while this one only removes sensitive data
@@ -87,6 +119,12 @@ class AppContext:
     # `build_app_context` always populates it, so a context built by the factory
     # never sees None.
     audit: AuditSDK | None = None
+    # `| None` for the same reason as `audit`: it answers for one app, and a
+    # default instance would have to invent which. `build_app_context` always
+    # populates it. See lifecycle_sdk.AppLifecycleSDK: the app's own switch, and
+    # admission under its own lifecycle lock, bounded so the app cannot keep its
+    # own disable waiting.
+    lifecycle: AppLifecycleSDK | None = None
     # The gateway's own aiohttp Application, for an app whose background work has
     # to be anchored on it -- a poller that reads the dashboard state its request
     # handlers already read, and stashes the running service where those handlers
@@ -98,6 +136,335 @@ class AppContext:
     # object. An app with only lifecycle hooks gets ``None`` and must say so
     # rather than guess -- hence ``| None`` and no default instance.
     http_app: Any | None = None
+    # Unconditional, like `scrub` and for the same reason: it adds no reach (the
+    # app's in-gateway Python could import the embedder anyway) and it keeps ONE
+    # shared model in memory instead of a second copy per app. See
+    # embed_sdk.EmbedSDK; it carries no app identity, so the default is complete.
+    embed: EmbedSDK = field(default_factory=EmbedSDK)
+    # The App Kit seam level this host provides. An app built against a newer
+    # seam reads it to degrade (or report itself degraded) instead of failing on
+    # a missing attribute.
+    sdk_level: int = APP_SDK_LEVEL
+    # Agent turns on sessions under this app's key prefix (``agent_turn_sdk``).
+    # A capability like ``spawn``: None unless the manifest declares
+    # ``permissions.agentTurns`` and the gateway's Application was wired in.
+    turns: AgentTurnSDK | None = None
+    # This app's own dashboard chat slots: open, restore, turns and queue, stop,
+    # archive, transcript and AutoNudge loops, under its key prefix
+    # (``chat_slot_sdk``). None unless the manifest declares
+    # ``permissions.chatSlots``.
+    chat_slots: ChatSlotSDK | None = None
+    # The ``webhooks`` governance answer for the app's own inbound route, under the
+    # app's name (``webhook_source_sdk``). None unless the manifest declares
+    # ``permissions.webhookSource``; an app without it refuses its webhook.
+    webhook_source: WebhookSourceSDK | None = None
+    # This app's ``ctx.browser`` (``browser_sdk``), built when the manifest declares
+    # ``permissions.browser``; ``browser`` below hands it out only while the
+    # ``app_browser_sdk`` feature preview is on.
+    browser_sdk: BrowserSDK | None = None
+    # The operator's MCP server and tool names, and a probe of a server the operator
+    # turned on (seam level 25, ``mcp_inventory_sdk``). None unless the manifest declares
+    # ``permissions.mcpInventory``; every call re-reads that declaration and the owner's
+    # enable.
+    mcp_inventory: McpInventorySDK | None = None
+    # The ``gh`` commands the gateway runs for this app with the person's ``gh`` login
+    # (seam level 32, ``github_cli_sdk``). None unless the manifest declares a
+    # ``permissions.githubCli`` command; every call re-reads that declaration, the
+    # approved set and the owner's enable.
+    github_cli: GithubCliSDK | None = None
+    # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
+    # like `scrub`, and built from `name` so its audit rows name this app.
+    untrusted: UntrustedTextSDK = field(init=False)
+    # The gateway's appearance-pack library over this app's own `data_dir` (seam
+    # level 21, ``appearance_packs_sdk``). Unconditional, like `untrusted`: it reads
+    # and writes only under the data directory the app can already write, and it
+    # builds its store on first use, so a context that never touches it costs nothing.
+    appearance_packs: AppearancePacks = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.untrusted = UntrustedTextSDK(self.name)
+        self.appearance_packs = AppearancePacks(self.data_dir)
+
+    @property
+    def browser(self) -> BrowserSDK | None:
+        """The browser tabs of this app's own slots, or ``None``.
+
+        ``None`` unless the manifest declares ``permissions.browser`` and the
+        ``app_browser_sdk`` preview is on. The preview is read at each access, so
+        turning it on or off applies to a context that is already built; each call on
+        the SDK re-reads the verbs the owner approved.
+        """
+        if self.browser_sdk is None or not browser_preview_on():
+            return None
+        return self.browser_sdk
+
+    async def app_token(self) -> str:
+        """An app token for this app's own calls to the gateway REST API, or ``""``.
+
+        The token is the one ``POST /api/apps/<name>/token`` issues, so the token
+        middleware confines it to the manifest's ``permissions.api``. Code that runs
+        in the gateway process gets no app secret: the gateway keeps the secret where
+        no sandbox reads it, and a hook has nothing to hand on to a child. ``""``
+        when the owner has not enabled the app. Pass this method as the Python
+        client's ``on_auth_expired`` to renew the token after a 401 or 403.
+
+        Not gated by a permission: an app token reaches only what the app's
+        declared API already allows. The import is lazy so this module keeps its
+        aiohttp-free import.
+        """
+        from kiro_crew.dashboard.token_auth import issue_in_process_app_token
+
+        return await asyncio.to_thread(issue_in_process_app_token, self.name)
+
+    def gateway_origin(self) -> str:
+        """The gateway's origin for this app's own calls to it, or ``""``.
+
+        The origin a spawned backend gets in ``KIROCREW_GATEWAY_ORIGIN``, read when
+        called: ``http://127.0.0.1:<port>`` (``[::1]`` for an IPv6-loopback bind)
+        from the port the gateway holds. ``""`` when the gateway has no such
+        evidence or is bound to one specific interface, which a call on this host
+        cannot reach with an Origin-less request; a hook then has no base URL and
+        must not guess one.
+        """
+        return loopback_gateway_origin()
+
+    def verified_download(
+        self, url: str, dest: str | os.PathLike[str], *, sha256: str, size: int
+    ) -> Path:
+        """Download one pinned https file into this app's ``data_dir`` (seam level 20).
+
+        *dest* is a path relative to ``data_dir`` whose folders already exist;
+        *sha256* and *size* are the file's digest and exact length, and nothing is
+        visible at *dest* until both match. One fetch runs in a folder at a time: a
+        second one is refused, never run beside it, and a refusal removes only the
+        files the fetch itself created. https only, the certificate verified, and a
+        redirect followed only on the same host. Returns the installed path.
+
+        Blocking for the whole transfer, so it raises ``RuntimeError`` on the event
+        loop: call it through ``asyncio.to_thread``. Raises ``ValueError`` or
+        ``TypeError`` for a refused argument before anything is opened, and
+        ``backend_sdk.VerifiedDownloadError`` when nothing was installed.
+
+        Not gated by a permission: it writes only into this app's own data directory,
+        which the app's code can already write. The import is lazy so this module keeps
+        its light import.
+        """
+        from kiro_crew.apps.download_sdk import download_into
+
+        return download_into(
+            self.data_dir, url, dest, sha256=sha256, size=size, label=f"{self.name} download"
+        )
+
+    async def start_sandboxed_child(self, argv: list[str], **options: Any) -> SandboxedChild:
+        """Start *argv* as a long-lived sandboxed child of this app (seam level 29).
+
+        ``backend_sdk.children.start_child`` for this context's own ``name``, with the
+        same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
+        ``standard`` (or ``strict``) sandbox under the host's fixed resource ceiling;
+        the handle reads its redacted output a bounded line at a time, and its
+        ``stop()`` ends only the child's own process tree. It has no pid, no signal and
+        no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read
+        with the owner's enable on every start; a refusal raises
+        ``SandboxedChildRefused`` after one denial row. The app's teardown and the
+        gateway's exit stop every child it started. The import is lazy so this module
+        keeps its light import.
+        """
+        from kiro_crew.apps.backend_sdk.children import start_child
+
+        if "source" in options:
+            raise TypeError("start_sandboxed_child takes no source")
+        return await start_child(self.name, argv, source="app_context", **options)
+
+    async def kiro_call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Call one of this app's approved Kiro operations as the signed-in person.
+
+        Runs the same core path as ``POST /api/apps/<name>/kiro/<operation>``
+        (``apps/kiro_calls.py``), keyed on this context's own app name: the name
+        must be declared in ``permissions.kiroOperations`` and approved by the owner.
+        Returns the operation's output map as JSON (byte strings as base64, times as
+        ISO-8601). Raises ``KiroCallError`` with the route's ``code``, ``message`` and
+        ``status``. The Kiro token never reaches the app.
+
+        Not gated by a permission here: the grant is checked on every call. The
+        import is lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.kiro_calls import call_kiro_operation
+
+        return await call_kiro_operation(self.name, operation, payload, caller="hook")
+
+    async def require_owner(self, request: Any, operation: str) -> Any | None:
+        """``None`` when *request* comes from the dashboard owner; else the refusal.
+
+        The refusal is the host's own response, the one its core owner-only
+        routes return: a 403 ``owner_only``, or a 401 for a stale pre-owner
+        session. A route handler returns it unchanged. The denial is audited as
+        operation ``<app>.<operation>``: the app name comes from this context,
+        so an app cannot attribute a row to another app, and an *operation* that
+        is not a short identifier (letters, digits, ``_ . : -``, at most 64) is
+        recorded as ``<app>.unnamed`` rather than refused, because the gate must
+        still deny.
+
+        Not gated by a permission: it only ever removes access. The import is
+        lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.dashboard.handlers._shared import (
+            require_owner_dashboard_request,
+        )
+
+        label = (
+            operation
+            if isinstance(operation, str) and _OWNER_OPERATION_RE.fullmatch(operation)
+            else "unnamed"
+        )
+        return await require_owner_dashboard_request(request, f"{self.name}.{label}")
+
+    @property
+    def skills_dir(self) -> Path:
+        """Where this app's skills are registered, as an absolute path (seam level 22).
+
+        ``kiro_crew.apps.bridges.app_skills_dir`` for this context's own ``name``, read
+        at each access: the app's namespaced folder in the data home's skills
+        directory, which no other app's skills reach. For an app that renders its own
+        agent's prompt at runtime and tells the agent where its skills landed, since an
+        agent file shipped inside the app cannot name a data-home path. Asking creates
+        nothing and grants nothing: the folder is the one registration writes. The
+        import is lazy so this module keeps its light import.
+        """
+        from kiro_crew.apps import bridges
+
+        return Path(bridges.app_skills_dir(self.name))
+
+    async def refresh_agents(self) -> AgentRefresh:
+        """Rewrite this app's own declared agents now, while the owner's enable stands.
+
+        ``apps.agent_refresh_sdk.refresh_own_agents`` for this context's ``name``
+        (seam level 22): ``bridges.refresh_app_agents`` under the app's lifecycle lock,
+        held until the rewrite's worker returns, only while the sandbox-sealed enable
+        marker is present, checked before and after the rewrite. Returns an ``AgentRefresh``: the agent configs rewritten,
+        the number the manifest declares, and ``refused`` (``"not_enabled"`` or
+        ``"timed_out"``) when nothing was left rewritten. For an app whose agents
+        derive from something it changes at runtime, such as its MCP reach policy.
+
+        Not gated by a permission: it rewrites only the agents this app's manifest
+        already declares, which the gateway rewrites itself on every enable and boot.
+        """
+        from kiro_crew.apps.agent_refresh_sdk import refresh_own_agents
+
+        return await refresh_own_agents(self.name)
+
+    @property
+    def data_home(self) -> Path:
+        """The gateway's data home, as an absolute path (seam level 26).
+
+        ``kiro_crew.config.paths.config_dir()``, read at each access: ``~/.kiro/crew``
+        or the ``KIROCREW_HOME`` the gateway runs under, the folder ``data_dir`` sits
+        in. A spawned backend gets the same path in ``KIROCREW_HOME``; this is the
+        in-process spelling of it, for an app that names a path of the gateway's own
+        layout in what it renders or compares. Asking creates nothing and grants
+        nothing: what the app may read or write there is unchanged. The import is lazy
+        so this module keeps its light import.
+        """
+        from kiro_crew.config.paths import config_dir
+
+        return Path(config_dir())
+
+    async def model_list(self, request: Any) -> Any:
+        """The dashboard's ``GET /api/models`` answer to *request* (seam level 26).
+
+        The model list the dashboard's own pickers show, for the configured harness
+        and narrowed to what the signed-in account is served, by the gateway's own
+        handler given *request* (the aiohttp request this app's route is answering)
+        unchanged. Returns that handler's ``web.Response`` as is, a coded 503 for a
+        signed-out or cold harness included, so a route returns it straight back.
+        Anything but an aiohttp request is ``TypeError``.
+
+        Not gated by a permission: the route already holds the request, and the list
+        is the one every dashboard picker shows. The import is lazy so this module
+        keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.host_lists_sdk import host_list_response
+
+        return await host_list_response("models", request)
+
+    async def agent_roster(self, request: Any) -> Any:
+        """The dashboard's ``GET /api/agents/catalog`` answer to *request* (seam level 26).
+
+        The Bots and agent templates the dashboard's agent pickers offer, in their
+        separate namespaces, by the gateway's own handler given *request* unchanged;
+        the handler's own rules hold, so an app token that names a slot through the
+        request's session key is answered only for its own slot. Returns that
+        handler's ``web.Response`` as is. Anything but an aiohttp request is
+        ``TypeError``.
+
+        Not gated by a permission, for the reason :meth:`model_list` gives. The import
+        is lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.host_lists_sdk import host_list_response
+
+        return await host_list_response("agents", request)
+
+    def entry_point_admission(self, ep: Any) -> EntryPointAdmission:
+        """Whether the fleet admits the package behind *ep* (seam level 26).
+
+        ``apps.entry_point_admission_sdk.entry_point_admission`` for this context's
+        ``name``: *ep* is an ``importlib.metadata.EntryPoint`` in an entry-point group
+        of the app's own, and the answer is the gateway's plugin admission policy for
+        it (kill switch, allowlist, signature and capability ceiling), evaluated before
+        any of the package's code runs. Read-only: it never seeds the policy, which is
+        the gateway's first-run job, and never loads the entry point. Fail-closed: a
+        missing or unreadable policy, an evaluation that raises and an allowed answer
+        that cannot be recorded are not admitted, and so is an entry point in the
+        gateway's own platform group. Every answer is audited as
+        ``<app>.entry_point_admission``. Blocking: call it through
+        ``asyncio.to_thread`` from the event loop.
+
+        Not gated by a permission: it only answers, and only ever refuses.
+        """
+        from kiro_crew.apps.entry_point_admission_sdk import entry_point_admission
+
+        return entry_point_admission(self.name, ep)
+
+    async def is_restricted_session(self, request: Any) -> bool:
+        """Whether *request*'s session must not leave a durable trace (seam level 22).
+
+        ``apps.session_check_sdk.session_is_restricted`` for this context's ``name``:
+        the two halves of the host's own memory write gate, in its order. Session
+        recognition first, so a missing ``X-Session-Key``, a key no live slot,
+        session, channel conversation or saved transcript owns, and a saved private
+        mode answer ``True``; then the restricted-mode predicate (an incognito or guest
+        session, an inherited mode other than persistent, a restricted slot, a channel
+        conversation marked private). A request with no dashboard state, and a check
+        that raises, answer ``True``. Every decision is audited as operation
+        ``<app>.session_check``, the app half taken from this context, and every
+        ``True`` leaves a denial as the check's last row.
+
+        Not gated by a permission: it only ever removes access. The import is lazy so
+        this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.session_check_sdk import session_is_restricted
+
+        return await session_is_restricted(self.name, request, self.logger)
+
+    def is_local_internal_caller(self, request: Any) -> bool:
+        """Whether the gateway verified *request* as a local Kiro Crew process (seam level 31).
+
+        ``apps.local_caller_sdk.is_local_internal_caller`` for this context's ``name``,
+        read from what the token middleware recorded on the request and never from a
+        header. The middleware's own verification decides it (``internal_auth``,
+        written after it checked the internal secret or an agent-socket capability on
+        an internal path); a request the SSM listener admitted is refused, and the
+        transport must also be the dashboard's unix socket or a loopback peer, which
+        narrows it and never stands in for the credential. Only an in-process route's
+        handler has such a request. Every ``False`` writes a denial row as operation
+        ``<app>.local_internal_caller``, and a request that cannot be read is
+        ``False``.
+
+        Not gated by a permission: it only ever refuses. The import is lazy so this
+        module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.local_caller_sdk import is_local_internal_caller
+
+        return is_local_internal_caller(self.name, request)
 
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:
@@ -142,6 +509,7 @@ def build_app_context(
     app_config: dict[str, Any] | None = None,
     http_app: Any = None,
     crewmate_host: Any = None,
+    turn_host: Any = None,
 ) -> AppContext:
     """Factory that builds an AppContext based on app permissions.
 
@@ -158,6 +526,8 @@ def build_app_context(
             route (see ``AppContext.http_app``) and only the wiring knows that.
         crewmate_host: The gateway's Application for ``ctx.crewmate``, built
             only when the manifest declares ``proposeCrewmate``.
+        turn_host: The gateway's Application for ``ctx.turns``, built only
+            when the manifest declares ``agentTurns``.
 
     Returns:
         AppContext with services populated based on permissions.
@@ -180,10 +550,14 @@ def build_app_context(
     # no host implementation -> None, and the app's own guard reports it.
     spawn_sdk = None
     if perms.get("spawn") is True and spawn_impl is not None:
-        # The completion probe rides on the impl callable (see build_spawn_impl)
-        # so the spawn wiring stays a single parameter end to end.
+        # The completion probe and the continuation ride on the impl callable
+        # (see build_spawn_impl) so the spawn wiring stays a single parameter
+        # end to end.
         spawn_sdk = SpawnSDK(
-            app_name, spawn_impl, done_probe=getattr(spawn_impl, "done_probe", None)
+            app_name,
+            spawn_impl,
+            done_probe=getattr(spawn_impl, "done_probe", None),
+            continue_impl=getattr(spawn_impl, "continue_impl", None),
         )
 
     # Build AppStorage if permitted
@@ -212,6 +586,32 @@ def build_app_context(
     ):
         crewmate_sdk = CrewmateSDK(app_name, crewmate_host)
 
+    turns = None
+    if perms.get("agentTurns") is True and turn_host is not None:
+        turns = AgentTurnSDK.for_http_app(app_name, turn_host)
+
+    chat_slots = (
+        ChatSlotSDK(app_name, http_app=http_app) if perms.get("chatSlots") is True else None
+    )
+
+    auto_approve = None
+    if perms.get("workerAutoApprove") is True:
+        try:
+            auto_approve = WorkerAutoApprove(app_name)
+        except ValueError:
+            ctx_logger.warning("app %r: its name cannot carry an auto-approve grant", app_name)
+
+    webhook_source = WebhookSourceSDK(app_name) if perms.get("webhookSource") is True else None
+    mcp_inventory = McpInventorySDK(app_name) if perms.get("mcpInventory") is True else None
+    github_cli = None
+    if perms.get("githubCli"):
+        # Deferred, like the sandboxed child's: this module keeps its light import.
+        from kiro_crew.apps.github_cli_commands import declared_commands
+        from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+
+        if declared_commands(perms.get("githubCli")):
+            github_cli = GithubCliSDK(app_name)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -223,8 +623,16 @@ def build_app_context(
         spawn=spawn_sdk,
         job=job_sdk,
         crewmate=crewmate_sdk,
+        auto_approve=auto_approve,
         # Both unconditional: see the fields' comments on AppContext.
         scrub=ScrubSDK(),
-        audit=AuditSDK(app_name),
+        audit=AuditSDK(app_name, named_by_gateway=True),
+        lifecycle=AppLifecycleSDK(app_name),
         http_app=http_app,
+        turns=turns,
+        chat_slots=chat_slots,
+        webhook_source=webhook_source,
+        browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
+        mcp_inventory=mcp_inventory,
+        github_cli=github_cli,
     )

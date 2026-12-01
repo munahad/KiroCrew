@@ -20,10 +20,13 @@ import subprocess
 import threading
 from pathlib import Path
 
+from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.security import redact
 
-from ..profiles.github_repo.pr_recipe import _prefer_authenticated_remote
+# Host-dispatching: rewrites the transport with whichever provider CLI (gh/glab)
+# owns the URL's host, so this path needs no provider knowledge of its own.
+from ..profiles import prefer_authenticated_remote as _prefer_authenticated_remote
 from ..spine.git_safety import GIT_SAFE_CONFIG, hook_off_args, require_pinned
 from ..spine.push_policy import (
     authorize_direct_push,
@@ -130,7 +133,13 @@ def materialize_queued_diff(
 
     base_ref_local = _BASE_REF
     if remote_url:
-        fetch = _git(clone, "fetch", "--quiet", remote_url, f"+refs/heads/{branch}:{_BASE_REF}")
+        # A fetch killed by `_git`'s timeout leaves its in-progress
+        # ``tmp_pack_*`` behind in this clone. Reap it in a ``finally`` so both
+        # the failure return and the raised ``TimeoutExpired`` are covered.
+        try:
+            fetch = _git(clone, "fetch", "--quiet", remote_url, f"+refs/heads/{branch}:{_BASE_REF}")
+        finally:
+            reap_stale_tmp_packs(clone)
         if fetch.returncode != 0:
             return {
                 "ok": False,

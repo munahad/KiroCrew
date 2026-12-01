@@ -30,7 +30,7 @@
  * false so the scroll-to-bottom affordance renders. Nothing else about the page
  * is faked: grouping, the render dispatch and the handlers run for real.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import { render, screen, act, waitFor, fireEvent, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -47,6 +47,9 @@ import { createSlot, sseAutomation } from '../store/chatSlice'
 import type { ChatMessage } from '../types'
 import { structuredMonitorLoop } from './monitorFixtures'
 import { normalizeAutomationRecord, type AutomationRecord } from '../monitoring/automation'
+import { captureUrlToken } from '../lib/urlToken'
+import { panelStripOf } from '../hooks/usePanelTabs'
+import { CHAT_HISTORY_SEARCH_TAB_ID } from '../pages/chat/useChatHistorySearchTab'
 
 // --- Prop recorders for the two panels whose callbacks are under test --------
 
@@ -74,6 +77,8 @@ interface UserMessageProps {
   onTogglePin?: () => void
 }
 let userMsgProps: UserMessageProps | null = null
+/** Each mounted row's latest props by content, for a test that needs a row other than the last one rendered. */
+const userMsgByContent = new Map<string, UserMessageProps>()
 
 interface ChatInputProps {
   value?: string
@@ -124,6 +129,7 @@ vi.mock('../pages/chat', async () => {
     PinnedPrompt: () => null,
     UserMessage: (props: UserMessageProps) => {
       userMsgProps = props
+      userMsgByContent.set(props.content, props)
       return React.createElement('div', { 'data-testid': 'user-msg' }, props.content)
     },
     // The two props the memoized renderMessage derives from the paging cursor, so a
@@ -324,6 +330,8 @@ function RouteProbe() {
 function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
   const { chat = {}, detailPages, url } = opts
   if (url) window.history.replaceState({}, '', url)
+  // What main.tsx's boot does before the first render.
+  captureUrlToken()
   apiMocks.chatSlots = vi.fn().mockResolvedValue([SLOT])
   if (detailPages) {
     const detail = vi.fn()
@@ -383,18 +391,19 @@ const rows = () => document.body.querySelectorAll('[data-display-index]')
 
 /** Records sessionStorage writes so a hand-off that is consumed (and deleted)
  *  in the same tick is still observable. */
-const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+let setItemSpy: MockInstance<Storage['setItem']>
 
 beforeEach(() => {
   queueProps = null
   pinsProps = null
   userMsgProps = null
+  userMsgByContent.clear()
   chatInputProps = null
   agentDropdownProps = null
   defaultAgentRowProps = null
   modelDropdownProps = null
   sessionStorage.clear()
-  setItemSpy.mockClear()
+  setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
   window.history.replaceState({}, '', '/chat')
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
   pinsListMock.mockReset().mockResolvedValue({ pins: [] })
@@ -751,8 +760,13 @@ describe('ChatPage renderMessage — role dispatch', () => {
       msg('notice', 'anchor row', { ts: 'n1' }),
     ])
     await waitFor(() => expect(shown()).toContain('anchor row'))
-    expect(shown()).not.toContain('later please')
-    expect(shown()).not.toContain('may I run ls?')
+    // The page reads loaded while still empty, so the approval that comes with
+    // these rows is new and the live region speaks it. The region is not a row.
+    const spoken = 'Kiro Crew is waiting for your approval: may I run ls?'
+    expect(Array.from(document.querySelectorAll('[aria-live]'), r => r.textContent)).toContain(spoken)
+    const page = shown().replace(spoken, '')
+    expect(page).not.toContain('later please')
+    expect(page).not.toContain('may I run ls?')
   })
 
   it('renders a nudge row as its own auto-nudge card, not an assistant bubble', async () => {
@@ -833,7 +847,9 @@ describe('ChatPage renderMessage — role dispatch', () => {
       'Result: 4 issues triaged.',
       'Use workflow_result(wf_abc123) for the full stream.',
     ].join('\n')
-    renderChatPage([msg('assistant', content, { ts: 'w1' })])
+    // In the page the chat opens with, so the live region takes it as history.
+    const page = [msg('assistant', content, { ts: 'w1' })]
+    renderChatPage(page, { chat: { messages: page } })
     await waitFor(() => expect(shown()).toContain('issue triage'))
     expect(shown()).not.toContain('Use workflow_result(')
     expect(screen.queryByTestId('assistant-msg')).not.toBeInTheDocument()
@@ -940,7 +956,7 @@ describe('ChatPage queued-message controls', () => {
     expect(editSpy).not.toHaveBeenCalled()
 
     act(() => queueProps!.onEdit('q1', '  deploy instead  '))
-    await waitFor(() => expect(editSpy).toHaveBeenCalledWith('chat-1', 'q1', 'deploy instead'))
+    await waitFor(() => expect(editSpy).toHaveBeenCalledWith('chat-1', 'q1', 'deploy instead', expect.any(String)))
     await waitFor(() => expect(queueProps!.messages[0].content).toBe('deploy instead'))
   })
 
@@ -986,11 +1002,13 @@ describe('ChatPage pinned-messages panel', () => {
   const UNAVAILABLE = 'This pinned message is no longer available in the loaded history.'
 
   it('jumping to a loaded pin highlights that message and clears the highlight later', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await openPins([
       msg('user', 'the pinned one', { ts: 'u1', meta: { mid: 'm-1' } }),
       msg('assistant', 'reply', { ts: 'a1' }),
     ])
+    // Fake timers from here on: the highlight's clear timer starts with the jump below,
+    // and the page's mount-time work has settled on real timers by now.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
 
     act(() => pinsProps!.onJumpToPin('u1', 'm-1'))
     await waitFor(() => expect(highlighted()).not.toBeNull())
@@ -1015,9 +1033,11 @@ describe('ChatPage pinned-messages panel', () => {
   })
 
   it('surfaces an unpin failure that stays until dismissed', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     pinsRemoveMock.mockRejectedValue(new Error('nope'))
     await openPins([msg('user', 'pinned', { ts: 'u1', meta: { mid: 'm-1' } })])
+    // Fake timers from here on: the status-clear timer starts with the unpin below,
+    // and the page's mount-time work has settled on real timers by now.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
 
     act(() => pinsProps!.onUnpin('pin-1'))
     expect(await screen.findByText('Could not unpin the message. Try again.')).toBeInTheDocument()
@@ -1099,25 +1119,29 @@ describe('ChatPage per-message pin toggle', () => {
       msg('user', 'already pinned', { ts: 'u1', meta: { mid: 'm-1' } }),
       msg('user', 'pin me too', { ts: 'u2', meta: { mid: 'm-2' } }),
     ])
-    await waitFor(() => expect(userMsgProps?.onTogglePin).toBeInstanceOf(Function))
+    // The already-pinned row is what makes this pin a LATER one, so wait until the
+    // pins list has reached it before pinning the other.
+    await waitFor(() => expect(userMsgByContent.get('already pinned')?.pinned).toBe(true))
 
-    await act(async () => { userMsgProps!.onTogglePin!() })
+    await act(async () => { userMsgByContent.get('pin me too')!.onTogglePin!() })
     await waitFor(() => expect(pinsCreateMock).toHaveBeenCalled())
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
-  it('a first pin made from an open search does not open the panel over it', async () => {
+  it('a first pin made from an open search adds the Pins tab behind the Search tab', async () => {
     // Pinning is not a navigation request. Someone who searched the transcript to
-    // FIND the message they are pinning would otherwise lose the find pane and
+    // FIND the message they are pinning would otherwise lose the search and
     // its results on the very click that acts on a result.
-    const { store } = renderChatPage([msg('user', 'pin me', { ts: 'u1', meta: { mid: 'm-1' } })])
+    renderChatPage([msg('user', 'pin me', { ts: 'u1', meta: { mid: 'm-1' } })])
     await waitFor(() => expect(userMsgProps?.onTogglePin).toBeInstanceOf(Function))
     // Cmd+F is the real entry point (document-level handler in useMessageSearch).
     act(() => { fireEvent.keyDown(document, { key: 'f', metaKey: true }) })
+    await waitFor(() => expect(panelStripOf('chat-1').activeId).toBe(CHAT_HISTORY_SEARCH_TAB_ID))
 
     await act(async () => { userMsgProps!.onTogglePin!() })
     await waitFor(() => expect(pinsCreateMock).toHaveBeenCalled())
-    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(panelStripOf('chat-1').ids).toContain('pins')
+    expect(panelStripOf('chat-1').activeId).toBe(CHAT_HISTORY_SEARCH_TAB_ID)
   })
 
 })
@@ -1149,6 +1173,18 @@ describe('ChatPage URL prompt hand-off', () => {
     renderChatPage([], { url: `/chat?token=${token}` })
 
     await waitFor(() => expect(apiMocks.slackLink).toHaveBeenCalledWith('chat-9', 'C123', '1700.5'))
+    expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
+  it('says why when the channel is served by another agent and leaves the prompt unsent', async () => {
+    const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+      409, 'refused', JSON.stringify({ error: 'refused', code: 'channel_agent_mismatch', agent: 'restricted-agent' })))
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('restricted-agent'))
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
   })
 
@@ -1218,43 +1254,6 @@ describe('ChatPage URL prompt hand-off', () => {
 
     await waitFor(() => expect(window.location.search).not.toContain('token'))
     expect(window.location.search).toContain('sid=chat-1')
-  })
-})
-
-describe('ChatPage search scope disclosure', () => {
-  /** Open the find pane the real way -- the Cmd+F handler in useMessageSearch --
-   *  and type a term, so the count span renders. */
-  const openSearchAndType = (term: string) => {
-    act(() => { fireEvent.keyDown(document, { key: 'f', metaKey: true }) })
-    fireEvent.change(screen.getByPlaceholderText('Find in chat…'), { target: { value: term } })
-  }
-
-  it('qualifies the scope while the paging cursor does not describe the active slot', async () => {
-    // switchSlot.pending nulls the cursor key while leaving slotHasMore describing
-    // the outgoing slot, so false here is not this slot's answer
-    // (slotSwitch.ts in store/chat).
-    const { store } = renderChatPage([msg('assistant', 'hello there', { ts: 'a1' })], {
-      chat: { slotMessages: {} },
-    })
-    await waitFor(() => expect(shown()).toContain('hello there'))
-    expect(store.getState().chat.slotHasMore).toBe(false)
-    act(() => { store.dispatch({ type: 'chat/switchSlot/pending', meta: { arg: 'chat-1', requestId: 'r-scope' } }) })
-    expect(store.getState().chat.slotCursorKey).toBeNull()
-
-    openSearchAndType('zzz-no-match')
-    await waitFor(() => expect(shown()).toMatch(/in loaded history/i))
-  })
-
-  it('reads as complete once the cursor DOES describe the active slot', async () => {
-    // Opposite direction: the qualifier must not become unconditional, or every
-    // fully-loaded chat claims its search was partial.
-    const { store } = renderChatPage([msg('assistant', 'hello there', { ts: 'a1' })])
-    await waitFor(() => expect(shown()).toContain('hello there'))
-    expect(store.getState().chat.slotCursorKey).toBe('chat-1')
-
-    openSearchAndType('zzz-no-match')
-    await waitFor(() => expect(shown()).toContain('No results'))
-    expect(shown()).not.toMatch(/in loaded history/i)
   })
 })
 

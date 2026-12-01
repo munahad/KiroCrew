@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNavigate, Routes, Route } from 'react-router-dom'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import MemoryRecordsEditor from '../pages/overview/MemoryRecordsEditor'
 import SidePanelLayout from '../components/SidePanelLayout'
 import type { MemoryRecord } from '../types/memoryEditing'
+import { ApiError } from '../api/apiError'
+import { i18nT } from '../i18n/t'
 
 const { api, viewport } = vi.hoisted(() => ({ viewport: { mobile: false }, api: { vectorSemanticWrite: vi.fn(), memoryRecordHistory: vi.fn(), memoryRecords: vi.fn(), memoryRecordsRefresh: vi.fn(), memoryQuerySelectionRefresh: vi.fn(), memoryEditPreview: vi.fn(), memoryEditPreviewPage: vi.fn(), memoryEditApply: vi.fn(), memoryRecall: vi.fn(), memoryStores: vi.fn(), themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn() } }))
 vi.mock('../api/client', () => ({ api }))
@@ -80,8 +82,15 @@ describe('memory record editing in both lineages', () => {
       expect(screen.queryByText(records[0].key!)).toBeNull()
       expect(screen.queryByTitle(records[0].key!)).toBeNull()
     } else {
-      expect(screen.getByText(records[0].key!)).toBeVisible()
-      expect(screen.getByTitle(records[0].key!)).toBeVisible()
+      // The key is cut to one line; its whole text shows in the tip on
+      // keyboard focus, never in a native title.
+      const key = screen.getByText(records[0].key!)
+      expect(key).toBeVisible()
+      expect(key).toHaveAttribute('title', '')
+      expect(key).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(key)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(records[0].key!)
+      fireEvent.blur(key)
     }
     fireEvent.click(checkbox(0))
     expect(checkbox(0)).toBeChecked()
@@ -159,12 +168,40 @@ describe('memory record editing in both lineages', () => {
     expect(api.vectorSemanticWrite).toHaveBeenCalledTimes(2)
   })
 
+  it('names a coded global fact refusal from the catalog, not its English prose', async () => {
+    api.vectorSemanticWrite.mockRejectedValueOnce(new ApiError(403, 'owner authorization required', JSON.stringify({ error: 'owner authorization required', code: 'owner_only' })))
+    mount(); await screen.findByText('Contact 0: old@example.com')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Key (e.g. pref.backend.framework)' }), { target: { value: 'project.language' } })
+    const value = screen.getByRole('textbox', { name: 'Value' })
+    fireEvent.change(value, { target: { value: 'Use TypeScript' } })
+    fireEvent.submit(value.closest('form')!)
+    await screen.findByText(i18nT('pages.overview.vectorMemoryCard.semantic_err_owner_only'))
+    expect(screen.queryByText('owner authorization required')).toBeNull()
+  })
+
   it.each([{ store: 'member-review', privateMemory: true }, { store: 'member-review', privateMemory: false }, { store: 'default', privateMemory: true }])('never exposes the global writer in $store with privateMemory=$privateMemory', async props => {
     renderWithProviders(<MemoryRecordsEditor {...props} />)
     await screen.findByText('Contact 0: old@example.com')
     expect(screen.queryByRole('button', { name: 'Set', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Value' })).not.toBeInTheDocument()
     expect(api.vectorSemanticWrite).not.toHaveBeenCalled()
+  })
+
+  it('keeps keyboard focus on the records pager when Next or Previous goes disabled', async () => {
+    mount()
+    await screen.findByText('Contact 0: old@example.com')
+    // The pager is hidden while each page loads, so read the buttons fresh.
+    const next = () => screen.getByRole('button', { name: 'Next page' })
+    const prev = () => screen.getByRole('button', { name: 'Previous page' })
+    act(() => { next().focus() })
+    fireEvent.click(next())
+    await screen.findByText('Contact 50: old@example.com')
+    expect(next()).toBeDisabled()
+    await waitFor(() => expect(document.activeElement).toBe(prev()))
+    fireEvent.click(prev())
+    await screen.findByText('Contact 0: old@example.com')
+    expect(prev()).toBeDisabled()
+    await waitFor(() => expect(document.activeElement).toBe(next()))
   })
 
   it.each(['default', 'member-review'])('keeps explicit selection across server pages in %s and never writes before reviewed apply', async store => {
@@ -384,6 +421,22 @@ it.each([
   await waitFor(() => expect(within(detail).getByText(`Original reference: ${reference}`)).toBeVisible())
 })
 
+it('gives a selected card’s buttons a resting fill and a strong edge on its tint', async () => {
+  records = [record(0, { metadata: { pending_conflicts: 1 } }), record(1)]
+  mount()
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  const [view, otherView] = screen.getAllByRole('button', { name: 'View details' })
+  const [edit, otherEdit] = screen.getAllByRole('button', { name: 'Edit', exact: true })
+  for (const button of [screen.getByRole('button', { name: 'Review proposals (1)' }), view, edit]) {
+    expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(button).not.toHaveClass('bg-transparent')
+    expect(button).not.toHaveClass('border-border')
+  }
+  // An unselected card has no tint, so its buttons stay stock.
+  for (const button of [otherView, otherEdit]) expect(button).toHaveClass('bg-transparent', 'border-border')
+})
+
 
 it.each([
   { source: 'consolidation', metadata: JSON.stringify({ source_ref: 'conversation:proposed-contact' }), label: 'Conversation', reference: 'conversation:proposed-contact' },
@@ -432,8 +485,8 @@ it.each(['default', 'member-review'])('reviews a %s deletion proposal as a scope
   const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
   await waitFor(() => expect(within(proposal).getByText('This memory will be forgotten.')).toBeVisible())
   expect(within(proposal).getAllByText(current.text)).toHaveLength(1)
-  const accepted = within(detail).getByText('Recorded change').closest('details')!
-  fireEvent.click(within(accepted).getByText('Recorded change').closest('summary')!)
+  const accepted = within(detail).getByText('Edited').closest('details')!
+  fireEvent.click(within(accepted).getByText('Edited').closest('summary')!)
   expect(within(accepted).getByText('This memory will be forgotten.')).toBeVisible()
   expect(within(accepted).queryByRole('button', { name: 'Use proposed value' })).not.toBeInTheDocument()
   fireEvent.click(within(proposal).getByRole('button', { name: 'Use proposed value' }))
@@ -561,7 +614,10 @@ it('hides prior recall evidence immediately when the search query changes', asyn
   const search = screen.getByRole('textbox', { name: 'Search memory' })
   fireEvent.change(search, { target: { value: 'Contact 0:' } })
   const recall = await screen.findByRole('button', { name: 'Recall for this task' })
-  await waitFor(() => expect(recall).toBeEnabled())
+  // Btn uses aria-busy (not the DOM disabled attribute) while recall.isFetching
+  // or the search is still settling, and swallows clicks then. Wait for that
+  // real gate to clear, which toBeEnabled never reflects.
+  await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
   fireEvent.click(recall)
   expect(await screen.findByText('Recall evidence for the previous search')).toBeVisible()
   fireEvent.change(search, { target: { value: 'Contact 1:' } })
@@ -584,7 +640,10 @@ it.each(['custom_or_registered', 'unknown', 'reference_identity'])('shows select
   await screen.findByText('Contact 0: old@example.com')
   fireEvent.change(screen.getByRole('textbox', { name: 'Search memory' }), { target: { value: 'checklist' } })
   const recall = await screen.findByRole('button', { name: 'Recall for this task' })
-  await waitFor(() => expect(recall).toBeEnabled())
+  // Btn uses aria-busy (not the DOM disabled attribute) while recall.isFetching
+  // or the search is still settling, and swallows clicks then. Wait for that
+  // real gate to clear, which toBeEnabled never reflects.
+  await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
   const explanation = 'Context the member would receive for this task. Search results below are for browsing and editing.'
   expect(screen.queryByText(explanation)).not.toBeInTheDocument()
   expect(api.memoryRecall).not.toHaveBeenCalled()
@@ -615,7 +674,10 @@ it.each(['rules', 'empty'])('keeps the model notice visible in %s recall without
   await screen.findByText('Contact 0: old@example.com')
   fireEvent.change(screen.getByRole('textbox', { name: 'Search memory' }), { target: { value: 'keyboard' } })
   const recall = await screen.findByRole('button', { name: 'Recall for this task' })
-  await waitFor(() => expect(recall).toBeEnabled())
+  // Btn uses aria-busy (not the DOM disabled attribute) while recall.isFetching
+  // or the search is still settling, and swallows clicks then. Wait for that
+  // real gate to clear, which toBeEnabled never reflects.
+  await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
   fireEvent.click(recall)
   const evidence = within(await screen.findByTestId('memory-recall-evidence'))
   expect(evidence.getByText('Memory matching is not verified for this model. Check the memories selected for this task.')).toBeVisible()
@@ -738,11 +800,11 @@ it.each(['default', 'member-review'])('restores an earlier %s version through a 
   const detail = screen.getByRole('dialog', { name: 'Memory details' })
   const newest = (await within(detail).findByText('Restored version')).closest('details')!
   // The current version, and any older one holding the same value, has nothing to restore.
-  expect(within(newest).getByText('Current version')).toBeVisible()
+  expect(within(newest).getByText('Current')).toBeVisible()
   expect(within(newest).queryByRole('button', { name: /^Restore/ })).toBeNull()
   expect(within(detail).getAllByRole('button', { name: /^Restore “/, hidden: true }).map(button => button.textContent)).toEqual(['Restore “Boston”', 'Restore “Portland”'])
-  const older = within(detail).getAllByText('Recorded change')[1].closest('details')!
-  fireEvent.click(within(older).getByText('Recorded change').closest('summary')!)
+  const older = within(detail).getAllByText('Edited')[1].closest('details')!
+  fireEvent.click(within(older).getByText('Edited').closest('summary')!)
   fireEvent.click(within(older).getByRole('button', { name: 'Restore “Portland”' }))
   const dialog = screen.getByRole('dialog', { name: 'Restore an earlier version' })
   await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledWith(store, { items: [{ kind: 'fact', id: current.id, revision: current.revision }] }, { type: 'restore', revision_id: 2 }))

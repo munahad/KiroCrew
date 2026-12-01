@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronRight, Sparkles } from 'lucide-react'
 import { useRowDisclosure } from './rowDisclosure'
@@ -6,6 +6,8 @@ import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from '.
 import { useStreamIdle } from './ChatFooter'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
+import { useReasoningStartsExpanded } from '../../hooks/useToolCallsStartExpanded'
+import { followsAfterScroll, isAtTailEnd, tailPosition, type TailPosition } from './tailFollow'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -21,16 +23,6 @@ const LIVE_TAIL_CHARS = 240
  *  the line appear and vanish across the gap between two reasoning bursts. */
 const PREVIEW_IDLE_MS = 1200
 
-/** Slack, in px, for "is the expanded trace at its end". An exact test never
- *  re-arms following: sub-pixel offsets leave scrollTop a hair short, stranding
- *  a reader who scrolled back down. Same value as ActivityViewer's log pane. */
-const TAIL_SLACK_PX = 20
-
-/** Within a line's slack of the bottom -- the one test both the scroll listener
- *  and the pin effect latch on, so they cannot drift apart. */
-const isAtEnd = (el: HTMLElement) =>
-  el.scrollTop + el.clientHeight >= el.scrollHeight - TAIL_SLACK_PX
-
 /** The tail of the trace as a single line: whatever the model just wrote, with
  *  newlines collapsed so a multi-line thought still reads as one line. */
 function liveTail(content: string): string {
@@ -44,7 +36,8 @@ function liveTail(content: string): string {
  * updates; the backend broadcasts them as `chat_thinking` WS events, which the
  * chatSlice accumulates into a content-bearing `thinking`-role message. This
  * component renders that text as a collapsed-by-default disclosure so the
- * reasoning is available without cluttering the conversation.
+ * reasoning is available without cluttering the conversation. The "Reasoning
+ * starts expanded" setting, or a ChatPanel's `expandSteps`, opens it instead.
  *
  * While chunks are still arriving the collapsed row also shows the tail of the
  * trace on one line, right-aligned with a left fade, so the reasoning is
@@ -56,7 +49,8 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Held outside the row: the transcript is virtualised, so this block is
   // unmounted whenever its row leaves the mounted window.
-  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
+  const startExpanded = useReasoningStartsExpanded()
+  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, startExpanded)
   const [changeTick, setChangeTick] = useState(0)
   const [clipped, setClipped] = useState(false)
   const lastContent = useRef<string | null>(null)
@@ -64,6 +58,9 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   const bodyRef = useRef<HTMLDivElement | null>(null)
   // A ref, not state: it changes on every scroll event and must not repaint.
   const autoScroll = useRef(true)
+  // The body's position as of the last scroll event or pin, so a scroll event
+  // can tell an upward move from a downward one. null = nothing observed yet.
+  const lastPos = useRef<TailPosition | null>(null)
 
   // Liveness is derived from the content GROWING rather than from the slot's
   // running flag: one turn keeps a single reasoning block, so a burst that
@@ -122,21 +119,37 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   useEffect(() => {
     if (!expanded || !streaming) return
     const el = bodyRef.current
-    if (el && autoScroll.current) el.scrollTop = el.scrollHeight
+    if (el && autoScroll.current) {
+      el.scrollTop = el.scrollHeight
+      lastPos.current = tailPosition(el)
+    }
   }, [expanded, content, shown, streaming])
 
   // Latch on where the reader IS -- deliberately NOT on `content`: an append
   // commits a taller box before liveness flips, so re-deriving would stop follow.
+  // It only releases: a pause between bursts must not re-arm a reader who
+  // scrolled up inside the slack, or the next burst pins them back down.
   useEffect(() => {
-    if (!expanded) { autoScroll.current = true; return }
+    if (!expanded) { autoScroll.current = true; lastPos.current = null; return }
     const el = bodyRef.current
-    if (el && !streaming) autoScroll.current = isAtEnd(el)
+    if (el && !streaming) autoScroll.current = autoScroll.current && isAtTailEnd(el)
   }, [expanded, streaming])
 
   const onBodyScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
-    autoScroll.current = isAtEnd(el)
+    autoScroll.current = followsAfterScroll(el, lastPos.current, autoScroll.current)
+    lastPos.current = tailPosition(el)
+  }, [])
+
+  // An upward wheel is the reader leaving the end before its scroll event
+  // lands: a chunk committing in that gap would otherwise pin them back down
+  // and cancel the wheel's own scroll animation. A trace that fits its box has
+  // nowhere to scroll, so a wheel over it releases nothing. A ctrl wheel is a
+  // pinch-zoom, which scrolls nothing either.
+  const onBodyWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    if (e.deltaY < 0 && !e.ctrlKey && el.scrollHeight > el.clientHeight) autoScroll.current = false
   }, [])
 
   if (!content) return null
@@ -225,7 +238,7 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                 opacity modifier: the theme colours are raw var() references,
                 so Tailwind opacity variants silently generate nothing. */}
             <div className={`${ROW_RAIL_CLASS} border-l-[color-mix(in_srgb,var(--accent)_70%,transparent)]`}>
-              <div ref={bodyRef} onScroll={onBodyScroll} data-testid="thinking-body" className="max-h-[360px] overflow-auto">
+              <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] overflow-auto">
                 {/* The RAIL spans the row so its edge aligns with the tool
                     payload box, but the prose inside is capped at a readable
                     measure — reasoning is sentences, not code, and ~140-char

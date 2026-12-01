@@ -29,13 +29,12 @@ from handlers_memory_coverage_helpers import (  # noqa: F401 -- the autouse fixt
 )
 
 import kiro_crew.dashboard.handlers.memory as mem_mod
+from kiro_crew.testing.wait import await_until
 
 _MOD = "kiro_crew.dashboard.handlers.memory"
 
 
-# ---------------------------------------------------------------------------
 # stats / migrate / import / context-preview / observability / promote
-# ---------------------------------------------------------------------------
 
 
 class TestStatsMigrateImport:
@@ -131,14 +130,28 @@ class TestStatsMigrateImport:
         assert _body(await mem_mod.api_memory_import(req)) == {"semantic": 2, "episodic": 1}
 
 
+_SESSION_START = {"parts": [{"family": "memory", "text": "[Memory tools]\n"}]}
+
+
 class TestContextPreviewAndObservability:
+    @pytest.fixture(autouse=True)
+    def _session_start(self):
+        # The session-start text comes from the real build; its own test is in
+        # test_member_memory_api.py. These pin the store-level fields beside it.
+        with patch(f"{_MOD}._session_start_preview", AsyncMock(return_value=_SESSION_START)):
+            yield
+
     @pytest.mark.asyncio
     async def test_preview_without_query_skips_episodic(self) -> None:
         store = _store()
         store.get_semantic_context.return_value = "line one"
         state = _make_state(vector_store=store)
         body = _body(await mem_mod.api_memory_context_preview(_make_request(state)))
-        assert body == {"semantic_context": "line one", "episodic_context": ""}
+        assert body == {
+            "semantic_context": "line one",
+            "episodic_context": "",
+            "session_start": _SESSION_START,
+        }
         store.get_episodic_context.assert_not_called()
 
     @pytest.mark.asyncio
@@ -152,6 +165,35 @@ class TestContextPreviewAndObservability:
         assert "prefers dark mode" in body["semantic_context"]
         assert "likes tea" not in body["semantic_context"]
         assert body["episodic_context"] == "episode"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("algorithm", ["v1", "v2"])
+    async def test_preview_matches_first_message_suffix_beyond_legacy_limit(
+        self, algorithm
+    ) -> None:
+        store = _store(algorithm_version=algorithm)
+        store.get_semantic_context.return_value = ""
+        store.get_episodic_context.return_value = ""
+        store.get_context_preview.return_value = {"semantic_context": "", "episodic_context": ""}
+        state = _make_state(vector_store=store)
+        message = "background " * 50 + "repair zebracache"
+        lesson = "Use the zebracache recovery guide"
+        assert "zebracache" not in message[:500]
+
+        async def preview(_state, _store_name, query):
+            return {
+                "parts": [{"family": "lessons", "text": lesson}] if "zebracache" in query else []
+            }
+
+        with patch(f"{_MOD}._session_start_preview", side_effect=preview) as start:
+            response = await mem_mod.api_memory_context_preview(
+                _make_request(state, query={"q": message})
+            )
+        assert response.status == 200
+        assert _body(response)["session_start"]["parts"] == [{"family": "lessons", "text": lesson}]
+        start.assert_awaited_once_with(state, "", message)
+        legacy = store.get_context_preview if algorithm == "v2" else store.get_episodic_context
+        legacy.assert_called_once_with(query_text=message[:500])
 
     @pytest.mark.asyncio
     async def test_preview_blanks_semantic_when_only_headers_match(self) -> None:
@@ -215,6 +257,7 @@ class TestContextPreviewAndObservability:
         assert _body(response) == {
             "semantic_context": "[Semantic]\nTeam tea preference",
             "episodic_context": "Team tea discussion",
+            "session_start": _SESSION_START,
         }
         acquire.assert_awaited_once_with(state, "crew")
         global_store.get_semantic_context.assert_not_called()
@@ -357,7 +400,7 @@ class TestPromote:
     @pytest.mark.parametrize(
         ("raw", "expected"),
         [
-            ('{"min_count": -2}', (-2, 0.75)),
+            ('{"min_count": 2}', (2, 0.75)),
             ('{"min_count": 99999999999999999999999}', (99999999999999999999999, 0.75)),
         ],
     )
@@ -373,9 +416,7 @@ class TestPromote:
         store.promote_episodic_patterns.assert_called_once_with(*expected)
 
 
-# ---------------------------------------------------------------------------
 # consolidate
-# ---------------------------------------------------------------------------
 
 
 def _consolidator() -> Any:
@@ -396,11 +437,8 @@ def _write_incognito_transcript(log: Any, key: str) -> None:
 async def _seed_incognito_transcript(log: Any, key: str) -> None:
     """Write a closed incognito transcript for *key*, off the event loop.
 
-    The header rewrite ends in ``atomic_write.replace_with_retry``. That helper
-    retries a Windows sharing violation (a scanner or indexer briefly holding
-    the file just written) only when NO event loop runs in the calling thread.
-    On the test's own loop the first ``PermissionError`` is raised at once, so
-    the write runs in a worker thread, as the product's own callers do.
+    ``atomic_write.replace_with_retry`` retries a Windows sharing violation only when no
+    event loop runs in the calling thread, so the write runs in a worker thread.
     """
     await asyncio.to_thread(_write_incognito_transcript, log, key)
 
@@ -412,11 +450,8 @@ class TestConsolidate:
     ) -> None:
         """Pin the seeding helper above to the retrying path.
 
-        A seed run on the loop thread re-raises the first simulated violation.
-        The seed replaces the transcript twice: once when ``append`` creates it
-        through ``atomic_write`` and once when the header is rewritten. The one
-        simulated violation lands on the first replace and is retried, so the
-        count is that violation, its retry, and the header rewrite.
+        The seed replaces the file twice (``append`` then the header rewrite); the one
+        simulated violation hits the first and is retried, so three replaces are counted.
         """
         from windows_sim import replace_sharing_violation
 
@@ -535,8 +570,7 @@ class TestConsolidate:
         assert "s1" in cons._running
         # Drain the spawned task so nothing is left pending at loop teardown.
         for task in list(cons._tasks):
-            # flake-ok: pre-existing await of a task this test drives to completion moved verbatim; tracked for a de-flake pass
-            await task
+            await await_until(task, what="the spawned consolidation task never finished")
         cons._consolidate.assert_awaited_once_with("s1", False)
 
     # -- the target's memory mode, not only the caller's ---------------------------
@@ -628,13 +662,9 @@ class TestConsolidate:
     async def test_private_channel_thread_named_by_its_stem_is_refused(self) -> None:
         """A Slack thread flagged ``!incognito`` is refused when named by its stem.
 
-        ``list_sessions`` hands out the filename stem (``slack_<ts>``) while the
-        thread's durable flag lives under the live key (``slack:<ts>``) in the
-        session map and its transcript header carries no ``memory_mode`` at all,
-        so a handler that resolves the raw stem reads the thread as persistent.
-        The flag is seeded in a real ``SessionMap`` and the process-local privacy
-        trackers start empty, so the stem has to be unfolded by the map and the
-        flag hydrated from disk -- the path a gateway restart leaves behind.
+        The stem is ``slack_<ts>`` but the flag lives under ``slack:<ts>`` and the header
+        has no ``memory_mode``. A real ``SessionMap`` with empty in-process trackers forces
+        the post-restart path: unfold the stem and read the flag from disk.
         """
         from kiro_crew.history import ConversationLog
         from kiro_crew.messaging import privacy_mode
@@ -690,8 +720,7 @@ class TestConsolidate:
             "key": "dashboard:p1",
         }
         for task in list(cons._tasks):
-            # flake-ok: pre-existing await of a task this test drives to completion moved verbatim; tracked for a de-flake pass
-            await task
+            await await_until(task, what="the spawned consolidation task never finished")
         cons._consolidate.assert_awaited_once_with("dashboard:p1", False)
 
     @pytest.mark.asyncio
@@ -700,12 +729,9 @@ class TestConsolidate:
     ) -> None:
         """A channel stem with no session-map entry is refused from its header.
 
-        The live resolution answers ``persistent`` for every channel key the map
-        does not flag, without probing the transcript; a stem whose entry the map
-        does not hold would therefore dispatch and answer ``200 {"ok": true}``
-        for a pass ``_consolidate`` refuses on the header -- and the Memory tab
-        would count it as summarized. The header is the modifier's own record, so
-        the route probes it too.
+        The live resolution answers ``persistent`` for unflagged keys, so without a
+        header probe the route would answer ``200 {"ok": true}`` for a pass
+        ``_consolidate`` refuses.
         """
         from kiro_crew.config.paths import config_dir
         from kiro_crew.history import ConversationLog
@@ -742,9 +768,7 @@ class TestConsolidate:
         assert not cons._running
 
 
-# ---------------------------------------------------------------------------
 # graph error path
-# ---------------------------------------------------------------------------
 
 
 class TestMemoryGraphFailure:

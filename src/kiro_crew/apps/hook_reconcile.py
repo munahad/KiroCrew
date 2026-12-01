@@ -66,6 +66,8 @@ from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     pending_reload_cron_rollback,
 )
+from kiro_crew.apps.builtin_adoption_gate import refresh_gate_app_trust
+from kiro_crew.apps.frame_sources import refresh_frame_sources
 from kiro_crew.apps.hooks_integration import (
     clear_loaded_hook_signature,
     compute_hook_signature,
@@ -149,6 +151,18 @@ def _clear_inflight(app_name: str, task: asyncio.Task) -> None:
         _inflight_app_tasks.pop(app_name, None)
 
 
+def _prune_inflight_from_other_loops(loop: asyncio.AbstractEventLoop) -> None:
+    """Drop per-app tasks bound to a loop other than the running one.
+
+    The registry outlives its loop (a test loop per test). A task whose loop was
+    torn down never finishes and never runs :func:`_clear_inflight`, so its app
+    would be skipped on every tick as still in flight.
+    """
+    for app_name, task in list(_inflight_app_tasks.items()):
+        if task.get_loop() is not loop:
+            del _inflight_app_tasks[app_name]
+
+
 # The gateway services an enable/disable needs, captured at watcher start so the
 # reconciler can build the same AppContext the boot and dashboard paths do.
 _cron_service: Any = None
@@ -157,6 +171,25 @@ _spawn_impl: Any = None
 
 
 async def _disable_loaded(
+    name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
+) -> bool:
+    """:func:`_disable_loaded_in_fence` inside the app's stop fence.
+
+    The fence (``bot_chat_app_tools.app_stop_fence``) spans the whole teardown and the
+    module unload, as it does for the dashboard's disable: a sandboxed child start
+    that read the fence before it opened is refused when it registers, so none
+    registers after this teardown swept the app's children. The CALLER holds
+    ``app_lifecycle_lock(name)``, taken before the fence as the disable route does.
+    """
+    from kiro_crew.bot_chat_app_tools import app_stop_fence
+
+    async with app_stop_fence(name):
+        return await _disable_loaded_in_fence(
+            name, app_info, keep_manifest_crons=keep_manifest_crons
+        )
+
+
+async def _disable_loaded_in_fence(
     name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
 ) -> bool:
     """Drive the in-process teardown for an app whose hooks are currently loaded.
@@ -226,6 +259,12 @@ async def _disable_loaded(
     # accepting teardown and letting the worker survive disable/uninstall.
     if result.get("hooks_shutdown") == "failed":
         logger.info("hook reconcile: %s on_shutdown failed; retaining record for retry", name)
+        await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
+        return False
+    # A sandboxed child that did not confirm its stop is the app's code still running,
+    # so this teardown is UNSETTLED in the same way: retained, and retried next tick.
+    if str(result.get("sandboxed_children", "")).startswith("failed:"):
+        logger.info("hook reconcile: %s sandboxed children still running; will retry", name)
         await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
         return False
     # Settled teardown: unload the app's modules so a later reinstall
@@ -504,6 +543,7 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
     # task is SKIPPED this tick (it is retried once the straggler finishes and its
     # done-callback clears the entry). At most one reconcile per app is ever live.
     app_tasks: dict[asyncio.Task, str] = {}
+    _prune_inflight_from_other_loops(asyncio.get_running_loop())
     for name in candidates:
         existing = _inflight_app_tasks.get(name)
         if existing is not None and not existing.done():
@@ -546,7 +586,15 @@ async def _reconcile_loop() -> None:
     global _active_pass
     while True:
         try:
+            # Publish the apps' frame origins for the dashboard CSP: first at once,
+            # off the boot path (this loop is a task started after the boot pass,
+            # and the CSP admits no app origin until then), then every tick, so a
+            # CLI enable/disable or a trust grant edited in config.json lands too.
+            await asyncio.to_thread(refresh_frame_sources)
             await asyncio.sleep(POLL_INTERVAL_SECS)
+            # The gate's own-server sets, for a CLI install, uninstall or adoption
+            # this process never saw (in-process changes refresh them at once).
+            await asyncio.to_thread(refresh_gate_app_trust)
             # list_apps walks the apps dir + reads two files per app — off loop.
             installed = await asyncio.to_thread(list_apps)
             # Run the pass as a tracked task and await it SHIELDED: if the loop is
@@ -707,6 +755,7 @@ async def stop_hook_reconciler() -> None:
         # racing the sweep. Not cancelled (a teardown mid-on_shutdown must finish);
         # bounded so a genuine hang cannot exceed the shutdown budget -- process
         # exit reclaims it.
+        _prune_inflight_from_other_loops(asyncio.get_running_loop())
         inflight = [t for t in _inflight_app_tasks.values() if not t.done()]
         if inflight:
             try:

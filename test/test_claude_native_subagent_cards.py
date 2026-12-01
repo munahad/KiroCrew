@@ -7,7 +7,8 @@ the capability (section 1), the frames of one live capture turned into the roste
 and activity events the native cards read (section 2), the state table and the
 bounds (section 3), the cards those events draw (section 4), the approval gate a
 running child leaves as it is (section 5), and the held text a turn cut short puts on
-the card (section 6).
+the card (section 6), and the parent the children belong to: a resume naming one is
+refused and the set is reported as uncharged residency (section 7).
 
 The capture is ``test/fixtures/claude_native_subagents/agent-task-0.94.0.jsonl``,
 claude-agent-acp 0.94.0 with ``subagents`` declared and one Agent call.
@@ -17,9 +18,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from turn_harness import (
@@ -28,6 +31,7 @@ from turn_harness import (
     Do,
     Raise,
     ScriptedProvider,
+    SlotSpec,
     TurnScript,
     run_turn,
 )
@@ -40,7 +44,9 @@ from kiro_crew.acp.client_native_children import (
 )
 from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_LABEL_CAP,
+    NATIVE_CHILD_NOT_RESUMABLE,
     NATIVE_CHILD_ROSTER_CAP,
+    NATIVE_CHILDREN_UNCHARGED_KIND,
 )
 from kiro_crew.acp.types import (
     ACP_CLIENT_CAPABILITIES,
@@ -64,9 +70,11 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PI,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.dashboard import session_health
 from kiro_crew.dashboard.chat_runner import _native_subagent_sync
 from kiro_crew.hook_runtime.hook_types import HooksConfig
-from kiro_crew.hooks import HookManager
+from kiro_crew.hook_runtime.script_hooks import ScriptHookResult
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, HookManager
 
 CAPTURE = Path(__file__).parent / "fixtures" / "claude_native_subagents" / "agent-task-0.94.0.jsonl"
 PARENT = "parent-0001"
@@ -125,7 +133,11 @@ def _text(events: list[AcpEvent]) -> str:
 
 
 def test_claude_declares_subagents_on_top_of_the_shared_capabilities() -> None:
-    assert CLAUDE_CLIENT_CAPABILITIES == {**ACP_CLIENT_CAPABILITIES, "subagents": {}}
+    assert CLAUDE_CLIENT_CAPABILITIES == {
+        **ACP_CLIENT_CAPABILITIES,
+        "subagents": {},
+        "session": {"compaction": {}, "notices": {}},
+    }
     assert "_meta" not in CLAUDE_CLIENT_CAPABILITIES
     params = _client()._initialize_params()
     assert params["clientCapabilities"] == CLAUDE_CLIENT_CAPABILITIES
@@ -182,7 +194,9 @@ async def test_the_childs_tool_call_is_attributed_before_it_renders() -> None:
     _, frames = _capture()
     events = await _turn(_client(), [JsonRpcMessage.from_dict(frame) for frame in frames])
     activity = [event for event in events if event.kind == EVENT_SUBAGENT_ACTIVITY]
-    assert [(a.sub_session_id, a.tool_call_id, a.title) for a in activity] == [
+    # The call's updates repeat its title-less mark, which every reader takes as a no-op.
+    assert {(a.sub_session_id, a.tool_call_id) for a in activity} == {(CHILD, HANDBACK_CALL)}
+    assert [(a.sub_session_id, a.tool_call_id, a.title) for a in activity if a.title] == [
         (CHILD, HANDBACK_CALL, "SubagentHandback")
     ]
     order = [
@@ -191,7 +205,8 @@ async def test_the_childs_tool_call_is_attributed_before_it_renders() -> None:
         if event.tool_call_id == HANDBACK_CALL
         and event.kind in (EVENT_SUBAGENT_ACTIVITY, EVENT_TOOL_CALL)
     ]
-    assert order == [EVENT_SUBAGENT_ACTIVITY, EVENT_TOOL_CALL]
+    assert order[:2] == [EVENT_SUBAGENT_ACTIVITY, EVENT_TOOL_CALL]
+    assert set(order[2:]) <= {EVENT_SUBAGENT_ACTIVITY}
 
 
 @pytest.mark.asyncio
@@ -327,7 +342,10 @@ async def test_a_child_with_no_task_holds_back_only_its_own_row() -> None:
 def test_a_session_that_declares_nothing_keeps_no_child_state() -> None:
     """The per-turn reset is a no-op off the claude backend, including on a client
     built with ``__new__`` that never ran ``__init__``."""
-    _client(ACP_BACKEND_KIRO)._reset_native_child_turn()
+    kiro = _client(ACP_BACKEND_KIRO)
+    kiro._native_child_overflow = 3
+    kiro._reset_native_child_turn()
+    assert kiro._native_child_overflow == 3, "a no-op reset must leave the client untouched"
     AcpClient.__new__(AcpClient)._reset_native_child_turn()
 
 
@@ -712,8 +730,36 @@ def _hook_off(ctx) -> None:
     ctx.state.context_builder = None
 
 
-def _approval_turn(provider: type[ScriptedProvider]) -> TurnScript:
-    """A child is running, and then the parent asks to run a shell command."""
+def _shell_request(**marks: Any) -> AcpEvent:
+    """A shell permission request; *marks* are the transport's child marks, if any."""
+    return AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id="r1",
+        title="touch out.txt",
+        tool_name="shell",
+        tool_kind="execute",
+        is_shell=True,
+        tool_input=json.dumps({"command": "touch out.txt"}),
+        raw_tool_params={"command": "touch out.txt"},
+        raw_params_trusted=True,
+        shell_classified=True,
+        **marks,
+    )
+
+
+#: A kiro-cli child's request: its frame names the child's own session, on a
+#: transport proven to mark one (``child_calls_marked``).
+_CHILD_MARKS = {"sub_session_id": CHILD, "child_calls_marked": True}
+
+
+def _approval_turn(
+    provider: type[ScriptedProvider],
+    request: AcpEvent | None = None,
+    *,
+    setup: Any = None,
+    run_kwargs: Mapping[str, Any] | None = None,
+) -> TurnScript:
+    """A child is running, and then *request* arrives (by default the parent's own)."""
     running = AcpEvent(
         kind=EVENT_SUBAGENT_LIST,
         subagents=[
@@ -725,20 +771,13 @@ def _approval_turn(provider: type[ScriptedProvider]) -> TurnScript:
             }
         ],
     )
-    parent_request = AcpEvent(
-        kind=EVENT_PERMISSION_REQUEST,
-        request_id="r1",
-        title="touch out.txt",
-        tool_name="shell",
-        tool_kind="execute",
-        is_shell=True,
-        tool_input=json.dumps({"command": "touch out.txt"}),
-    )
     done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
     return TurnScript(
-        events=[Do(_hook_on), running, parent_request, Do(_hook_off), done],
+        events=[Do(_hook_on), running, request or _shell_request(), Do(_hook_off), done],
         answers={"r1": REJECTED},
         provider=provider,
+        setup=setup,
+        run_kwargs=dict(run_kwargs or {}),
     )
 
 
@@ -756,15 +795,149 @@ async def test_a_running_claude_child_leaves_the_parents_request_on_a_card() -> 
     assert record.audits(request_id="r1", outcome="auto_approved") == []
 
 
+def _asked_once(record: Any) -> None:
+    """The request reached a card and nothing approved it on its own."""
+    assert len(record.approval_cards) == 1
+    assert record.calls("approve_tool") == []
+    assert record.audits(request_id="r1", outcome="auto_approved") == []
+
+
 @pytest.mark.asyncio
-async def test_a_running_kiro_cli_child_still_auto_approves_under_the_hook() -> None:
-    """The crew rule itself is unchanged: on kiro-cli the same turn approves at once."""
-    record = await run_turn(_approval_turn(_KiroProvider))
+async def test_a_running_kiro_cli_child_still_auto_approves_its_own_request() -> None:
+    """The crew rule itself is unchanged for a child: on kiro-cli it approves at once."""
+    record = await run_turn(_approval_turn(_KiroProvider, _shell_request(**_CHILD_MARKS)))
     assert record.approval_cards == []
     assert [call.args for call in record.calls("approve_tool")] == [("r1",)]
     assert record.audits(request_id="r1", outcome="auto_approved")[0]["metadata"] == {
         "reason": "native_crew"
     }
+
+
+@pytest.mark.asyncio
+async def test_a_native_kas_childs_request_auto_approves_under_the_hook() -> None:
+    """A native KAS sub-agent shares the parent's session id; the transport marks it."""
+    request = _shell_request(native_child_call=True, child_calls_marked=True, tool_call_id="tc-1")
+    record = await run_turn(_approval_turn(_KiroProvider, request))
+    assert [call.args for call in record.calls("approve_tool")] == [("r1",)]
+
+
+@pytest.mark.asyncio
+async def test_a_kas_request_naming_no_tool_call_leaves_it_on_a_card() -> None:
+    """KAS marks a request with no tool-call id a child only because it cannot tell."""
+    request = _shell_request(native_child_call=True, child_calls_marked=True)
+    _asked_once(await run_turn(_approval_turn(_KiroProvider, request)))
+
+
+@pytest.mark.asyncio
+async def test_a_running_kiro_cli_child_leaves_the_parents_own_request_on_a_card() -> None:
+    """A running child does not make the parent's own request a crew request.
+
+    The rule exists so a child's call does not wait on a card while the parent
+    turn is blocked on it. The parent's request names the parent's own session,
+    so it takes the gate it has with no child running.
+    """
+    _asked_once(await run_turn(_approval_turn(_KiroProvider)))
+
+
+@pytest.mark.asyncio
+async def test_a_child_mark_from_an_unproven_transport_leaves_the_request_on_a_card() -> None:
+    """A transport not proven to tell a child's call apart cannot vouch for one."""
+    request = _shell_request(sub_session_id=CHILD, child_calls_marked=False)
+    _asked_once(await run_turn(_approval_turn(_KiroProvider, request)))
+
+
+class _BlocksTheShell:
+    """A PreToolUse hook that blocks every call (exit 2)."""
+
+    async def fire(self, event: str, *args: Any, **kwargs: Any) -> list[Any]:
+        if event != HOOK_EVENT_PRE_TOOL_USE:
+            return []
+        return [
+            ScriptHookResult(
+                hook_id="rule", hook_name="rule", event=event, exit_code=2, stderr="no"
+            )
+        ]
+
+
+def _blocking_hooks(ctx: Any) -> None:
+    ctx.state._hook_store = _BlocksTheShell()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marks", [{}, _CHILD_MARKS], ids=["parent", "child"])
+async def test_a_request_a_pretooluse_hook_blocks_stays_blocked_with_a_child_running(
+    marks: dict[str, Any],
+) -> None:
+    record = await run_turn(
+        _approval_turn(_KiroProvider, _shell_request(**marks), setup=_blocking_hooks)
+    )
+    assert record.calls("approve_tool") == []
+    assert record.audits(request_id="r1", outcome="auto_approved") == []
+
+
+def _trusted_crew_turn(setup: Any = None) -> TurnScript:
+    """A child's request under session trust, with no hook config loaded.
+
+    With no ``context_builder`` the hook gate fires no PreToolUse, so the request
+    reaches the crew rung on trust alone.
+    """
+    return TurnScript(
+        events=[
+            Do(_hook_off),
+            *_approval_turn(_KiroProvider, _shell_request(**_CHILD_MARKS)).events[1:],
+        ],
+        answers={"r1": REJECTED},
+        provider=_KiroProvider,
+        setup=setup,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_childs_request_under_trust_alone_reaches_the_crew_rung() -> None:
+    """The control for the test below: this request is approved BY the crew rung."""
+    record = await run_turn(_trusted_crew_turn(), slot=SlotSpec(trust=True))
+    assert [call.args for call in record.calls("approve_tool")] == [("r1",)]
+    assert record.audits(request_id="r1", outcome="auto_approved")[0]["metadata"] == {
+        "reason": "native_crew"
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_crew_rung_fires_pretooluse_and_honours_its_block() -> None:
+    """A BLOCKED from PreToolUse holds on the crew rung, which fires it when no gate did."""
+    record = await run_turn(_trusted_crew_turn(_blocking_hooks), slot=SlotSpec(trust=True))
+    assert record.calls("approve_tool") == []
+    assert record.audits(request_id="r1", outcome="auto_approved") == []
+
+
+@pytest.mark.asyncio
+async def test_a_dashboard_only_yolo_does_not_reach_a_channel_turns_crew_request() -> None:
+    """``gateway --approval yolo`` stays off a channel-started turn on this rung too.
+
+    The trust rung narrows it by the turn's channel origin
+    (``yolo_reaches(..., channel_origin=...)``); the crew rung reads the same.
+    """
+    from kiro_crew.dashboard import state as dashboard_state
+
+    cli = MagicMock(is_active=MagicMock(return_value=True), is_cli_launch=True)
+
+    def _no_hook_yolo(ctx: Any) -> None:
+        ctx.state.context_builder = None
+
+    with patch.object(dashboard_state, "safety_override", lambda: cli):
+        record = await run_turn(
+            TurnScript(
+                events=[
+                    Do(_no_hook_yolo),
+                    *_approval_turn(_KiroProvider, _shell_request(**_CHILD_MARKS)).events[1:],
+                ],
+                answers={"r1": REJECTED},
+                provider=_KiroProvider,
+                run_kwargs={"_directive_channel_origin": True},
+            ),
+            slot=SlotSpec(yolo=True),
+        )
+    _asked_once(record)
 
 
 # ── 6. A turn cut short ────────────────────────────────────────────────────────
@@ -857,3 +1030,86 @@ async def test_a_stop_pressed_while_a_child_replies_keeps_the_reply_on_its_card(
     record = await run_turn(TurnScript(events=events, provider=_over(client)))
     [result] = _done_results(record)
     assert result.endswith("\npong")
+
+
+# ── 7. The parent is the boundary ──────────────────────────────────────────────
+
+
+async def _client_after_capture() -> AcpClient:
+    """A claude client that read the capture's turn, so it knows ``CHILD``."""
+    _, frames = _capture()
+    client = _client()
+    await _turn(client, [JsonRpcMessage.from_dict(frame) for frame in frames])
+    return client
+
+
+@pytest.mark.asyncio
+async def test_a_resume_naming_a_claude_child_is_refused_naming_the_parent() -> None:
+    client = await _client_after_capture()
+    reason = client.native_child_resume_refusal(CHILD)
+    assert reason is not None
+    assert reason.startswith(f"{NATIVE_CHILD_NOT_RESUMABLE}: {CHILD}")
+    assert PARENT in reason
+    assert client.native_child_resume_refusal("some-conversation") is None
+    assert client.native_child_resume_refusal(PARENT) is None
+
+
+@pytest.mark.asyncio
+async def test_claude_children_are_reported_as_uncharged_residency() -> None:
+    """Every child the client knows is reported, overflow past the cap included,
+    under the parent's session id, and nothing is charged."""
+    client = await _client_after_capture()
+    client._native_child_overflow = 2
+    budget = MagicMock(spec=["report_uncharged"])
+    assert client.report_native_children(budget) == 3
+    budget.report_uncharged.assert_called_once_with(NATIVE_CHILDREN_UNCHARGED_KIND, 3, label=PARENT)
+    assert _client().report_native_children(budget) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_finished_child_is_not_reported_on_a_later_turn_but_stays_refused() -> None:
+    """The child ids outlive the turn, but residency is this turn's children: a
+    turn that hears nothing from the finished child reports none, and its id is
+    still a child's, never a conversation."""
+    client = await _client_after_capture()
+    await _turn(client, [])
+    budget = MagicMock(spec=["report_uncharged"])
+    assert client.report_native_children(budget) == 0
+    budget.report_uncharged.assert_called_once_with(NATIVE_CHILDREN_UNCHARGED_KIND, 0, label=PARENT)
+    assert client.native_child_resume_refusal(CHILD) is not None
+
+
+@pytest.mark.asyncio
+async def test_session_health_counts_a_claude_slots_children(monkeypatch) -> None:
+    client = await _client_after_capture()
+    mirror = session_health.UnchargedMirror()
+    monkeypatch.setattr(session_health, "_UNCHARGED_MIRROR", mirror)
+    slot = SimpleNamespace(key="web-1", running=True, _acp_client=client, messages=[])
+    assert session_health.snapshot_slot(slot).native_children == 1
+    assert mirror.snapshot() == {NATIVE_CHILDREN_UNCHARGED_KIND: 1}
+
+
+@pytest.mark.asyncio
+async def test_spawn_continue_on_a_claude_child_gets_the_typed_refusal() -> None:
+    """Through the real ``continue_conversation`` path, with the claude client as
+    a live session's provider client: the child id has no conversation, so the
+    run is refused with ``native_child_not_resumable`` before any session starts."""
+    from kiro_crew.subagent import SubagentManager
+
+    client = await _client_after_capture()
+    sessions = MagicMock()
+    sessions._sessions = {"web-1": SimpleNamespace(provider=SimpleNamespace(client=client))}
+    sessions.get_pid = MagicMock(return_value=None)
+    sessions.get_or_create = AsyncMock()
+    sessions.resumable_sid = MagicMock(return_value=None)
+    sessions.is_continuable = MagicMock(return_value=False)
+    ctx = MagicMock()
+    ctx.hooks.auto_approve_subagent_spawn = True
+    manager = SubagentManager(sessions=sessions, ctx_builder=ctx)
+    with patch("kiro_crew.subagent.sel"), patch("kiro_crew.subagent.read_state", return_value=None):
+        info = manager.continue_conversation(CHILD, "keep going")
+    assert info is not None and info.done
+    assert info.error and info.error.startswith(f"{NATIVE_CHILD_NOT_RESUMABLE}: {CHILD}")
+    assert PARENT in info.error
+    sessions.get_or_create.assert_not_called()
+    assert CHILD not in manager._agents

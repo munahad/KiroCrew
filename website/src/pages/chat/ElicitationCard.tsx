@@ -1,6 +1,6 @@
-import { memo, useContext, useId, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useState, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
-import { Ban, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore } from 'lucide-react'
+import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import { approvalBtnClass } from '../../components/chat-input/approval'
@@ -9,7 +9,8 @@ import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
-import { resolveByApprovalId } from '../../store/chatSlice'
+import { resolveElicitationRow } from '../../store/chatSlice'
+import { clearElicitationDraft, elicitationDraftKey, readElicitationDraft, useElicitationDraft, writeElicitationDraft } from './elicitationDrafts'
 
 /**
  * One field of an elicitation form, as the gateway normalised it
@@ -152,14 +153,18 @@ export function clipCodePoints(text: string, max: number | undefined): string {
   return points.length > max ? points.slice(0, max).join('') : text
 }
 
-function FieldLabel({ field }: { field: ElicitationField }) {
+/** `descriptionId` names the description line, so the control can point at it
+ *  with `aria-describedby`: each control carries its own `aria-label`, which
+ *  replaces the label text as its name, so the description is otherwise never
+ *  read with it. */
+function FieldLabel({ field, descriptionId }: { field: ElicitationField; descriptionId?: string }) {
   return (
     <span className="flex flex-col gap-0.5 min-w-0">
       <span className="text-[12px] text-text font-medium">
         {field.title || field.name}
         {field.required && <span className="text-danger ml-0.5" aria-hidden="true">*</span>}
       </span>
-      {field.description && <span className="text-[11px] text-muted">{field.description}</span>}
+      {field.description && <span id={descriptionId} className="text-[11px] text-muted">{field.description}</span>}
     </span>
   )
 }
@@ -176,6 +181,7 @@ function FieldControl({ field, value, onChange, disabled }: {
   // may carry a field of the same name, and a shared id would send the second
   // label's click, and the typing after it, into the other session's form.
   const id = useId()
+  const descriptionId = field.description ? `${id}-description` : undefined
   if (field.kind === 'boolean') {
     return (
       <label className="flex items-start gap-2 cursor-pointer">
@@ -183,12 +189,13 @@ function FieldControl({ field, value, onChange, disabled }: {
           id={id}
           type="checkbox"
           aria-label={field.title || field.name}
+          aria-describedby={descriptionId}
           className="mt-0.5 accent-accent"
           checked={value === true}
           disabled={disabled}
           onChange={e => onChange(e.target.checked)}
         />
-        <FieldLabel field={field} />
+        <FieldLabel field={field} descriptionId={descriptionId} />
       </label>
     )
   }
@@ -196,10 +203,11 @@ function FieldControl({ field, value, onChange, disabled }: {
     const options = field.options ?? []
     return (
       <div className="flex flex-col gap-1">
-        <label htmlFor={id}><FieldLabel field={field} /></label>
+        <label htmlFor={id}><FieldLabel field={field} descriptionId={descriptionId} /></label>
         <SimpleSelect
           id={id}
           aria-label={field.title || field.name}
+          aria-describedby={descriptionId}
           options={options.map(o => o.value)}
           optionLabels={options.map(o => o.label)}
           value={typeof value === 'string' ? value : ENUM_UNSET}
@@ -241,11 +249,12 @@ function FieldControl({ field, value, onChange, disabled }: {
   const inputType = numeric ? 'number' : field.format === 'email' ? 'email' : field.format === 'uri' ? 'url' : field.format === 'date' ? 'date' : 'text'
   return (
     <label htmlFor={id} className="flex flex-col gap-1">
-      <FieldLabel field={field} />
+      <FieldLabel field={field} descriptionId={descriptionId} />
       <input
         id={id}
         type={inputType}
         aria-label={field.title || field.name}
+        aria-describedby={descriptionId}
         className={inputClass}
         value={value === undefined || typeof value === 'boolean' || Array.isArray(value) ? '' : String(value)}
         disabled={disabled}
@@ -264,19 +273,31 @@ function FieldControl({ field, value, onChange, disabled }: {
   )
 }
 
-/** What an accepted form sent, one `label: value` per answered field, in field order. */
-export function answerSummary(fields: ElicitationField[], answer: Record<string, unknown> | undefined): string {
-  if (!answer) return ''
-  const parts: string[] = []
+/** What an accepted form sent, one `label: value` per answered field, in field order; null when nothing was answered. */
+export function answerSummary(fields: ElicitationField[], answer: Record<string, unknown> | undefined): ReactNode {
+  if (!answer) return null
+  const parts: ReactNode[] = []
   for (const f of fields) {
     if (!Object.hasOwn(answer, f.name)) continue
     const v = answer[f.name]
     const label = (value: unknown) => f.options?.find(o => o.value === value)?.label ?? String(value)
-    const shown = Array.isArray(v) ? v.map(label).join(', ') : typeof v === 'boolean' ? (v ? '✓' : '✗') : label(v)
-    parts.push(`${f.title || f.name}: ${shown}`)
+    const shown = Array.isArray(v) ? v.map(label).join(', ')
+      : typeof v === 'boolean'
+        ? (v ? <Check className="lucide-inline" role="img" aria-label={i18nT('pages.chat.elicitationCard.answer_yes')} />
+          : <X className="lucide-inline" role="img" aria-label={i18nT('pages.chat.elicitationCard.answer_no')} />)
+        : label(v)
+    parts.push(<Fragment key={f.name}>{parts.length ? ' · ' : ''}{`${f.title || f.name}: `}{shown}</Fragment>)
   }
-  return parts.join(' · ')
+  return parts.length ? parts : null
 }
+
+/**
+ * The three answers MCP lets a person give (`ElicitationResult.action`):
+ * `accept` with the form's content, `decline` as an explicit no, and `cancel`
+ * as "dismissed without choosing" -- the server reads the last two differently,
+ * so the card offers each on its own control.
+ */
+type ElicitationAction = 'accept' | 'decline' | 'cancel'
 
 export function resolvedLabel(resolved: string): string {
   if (resolved === 'accept') return i18nT('pages.chat.elicitationCard.resolved_accept')
@@ -310,8 +331,16 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const meta = elicitationMetaOf(message)
   const fields = meta.fields ?? []
   const isForm = meta.mode !== 'url'
-  const [draft, setDraft] = useState<ElicitationDraft>(() => initialDraft(fields))
-  const [busy, setBusy] = useState<'accept' | 'decline' | null>(null)
+  const requestId = meta.approval_id
+  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
+  // The draft outlives this mount (see elicitationDrafts): a session switch or
+  // a regrouped row remounts the card while the ask still waits. A card that
+  // cannot name its ask keeps a draft of its own, as every card used to.
+  const localKey = `local:${useId()}`
+  const draftKey = elicitationDraftKey(slot, requestMid) ?? localKey
+  const [seed] = useState<ElicitationDraft>(() => initialDraft(fields))
+  const draft = useElicitationDraft(draftKey) ?? seed
+  const [busy, setBusy] = useState<ElicitationAction | null>(null)
   // Two different things a person reads under the form: a client-side hint
   // that a required field is still empty (plain text beside the field it
   // names), and a request that failed (the shared ErrorNotice surface). They
@@ -319,15 +348,26 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const [hint, setHint] = useState<string | null>(null)
   const [requestError, setRequestError] = useState<string | null>(null)
   const resolved = meta.resolved
+  const summary = resolved === 'accept' ? answerSummary(fields, meta.answer) : null
   const asker = askerOf(meta)
   const host = linkHost(meta.url)
-  const requestId = meta.approval_id
-  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
   // Optional: an embed that draws this card without the dashboard store has no
   // row to stamp, and the gateway's frame is then its only resolution.
   const store = useContext(ReactReduxContext)?.store
+  const setDraft = (update: (d: ElicitationDraft) => ElicitationDraft) => {
+    writeElicitationDraft(draftKey, update(readElicitationDraft(draftKey) ?? seed))
+  }
+  // An ask answered anywhere (this card, another tab, the window running out)
+  // has nothing left to draft.
+  useEffect(() => {
+    if (resolved) clearElicitationDraft(draftKey)
+  }, [resolved, draftKey])
+  // A card-local draft has no ask to outlive: it goes with the mount.
+  useEffect(() => () => {
+    if (draftKey === localKey) clearElicitationDraft(localKey)
+  }, [draftKey, localKey])
 
-  const answer = async (action: 'accept' | 'decline') => {
+  const answer = async (action: ElicitationAction) => {
     if (!slot || !requestId || !requestMid) return
     let content: Record<string, unknown> | undefined
     if (action === 'accept' && isForm) {
@@ -365,7 +405,11 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
       // resolution frame says the same, but a socket that drops during the
       // post would miss it, and a later refresh (whose bounded page leaves an
       // answered ask out) would then retire the card as "Not answered".
-      store?.dispatch(resolveByApprovalId({ id: requestId, slot, decision: action, mid: requestMid, ...(content ? { answer: content } : {}) }))
+      store?.dispatch(resolveElicitationRow({ id: requestId, slot, decision: action, mid: requestMid, ...(content ? { answer: content } : {}) }))
+      // Dropped only once the gateway took the answer: a refused or failed
+      // post leaves the draft for the retry, even if the card has since
+      // unmounted.
+      clearElicitationDraft(draftKey)
     } catch (err) {
       setRequestError(answerErrorText(err))
     } finally {
@@ -428,8 +472,8 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
         {hint && <div className="pl-6 text-[12px] text-muted" role="status">{hint}</div>}
         {requestError && (
           <div className="pl-6">
-            {/* No hand-off: the form draft above is unsaved local state the
-                hand-off's navigation would discard. */}
+            {/* No hand-off: the retry belongs on this card, which keeps the
+                typed answer for it, not in the other chat a hand-off opens. */}
             <ErrorNotice variant="inline" message={requestError} onDismiss={() => setRequestError(null)} testId="elicitation-answer-error" />
           </div>
         )}
@@ -444,8 +488,8 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
                   : <Ban size={12} className="shrink-0 mt-0.5" />}
               <span className="min-w-0 break-words">
                 {resolvedLabel(resolved)}
-                {resolved === 'accept' && answerSummary(fields, meta.answer) && (
-                  <span className="text-text">{': '}{answerSummary(fields, meta.answer)}</span>
+                {resolved === 'accept' && summary != null && (
+                  <span className="text-text">{': '}{summary}</span>
                 )}
               </span>
             </span>
@@ -465,6 +509,25 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
             </>
           )}
         </div>
+        {!resolved && !busy && (
+          // `cancel`, MCP's third answer: the person closes the question
+          // without taking a position, which the server reads apart from
+          // Decline's explicit no. Its label is visible text so a reader knows
+          // what it does before clicking. It sits on its own line under the
+          // Submit / Decline row, muted, because it is "put the question away",
+          // not a third peer of yes / no.
+          <div className="pl-6">
+            <button
+              type="button"
+              onClick={() => void answer('cancel')}
+              className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-text disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={!slot}
+              data-testid="elicitation-dismiss"
+            >
+              <X size={12} className="shrink-0" />{i18nT('pages.chat.elicitationCard.dismiss')}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )

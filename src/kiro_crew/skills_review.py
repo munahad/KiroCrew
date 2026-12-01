@@ -25,6 +25,7 @@ from pathlib import Path
 
 from kiro_crew import pinned_fs, skill_trust
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.bounded_read import bounded_read, bounded_read_fd
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -33,6 +34,7 @@ from kiro_crew.skills_auto_model import (
     _PENDING_DOCUMENT_MAX_BYTES,
     AUTO_SKILL_NAMESPACE,
     _emit_pending_consumed,
+    frontmatter_pinned,
 )
 from kiro_crew.skills_body_reads import PROJECT_SKILL_BODY_CAP, _decode_skill_text
 from kiro_crew.skills_candidate_tree import _PENDING_SCRIPT_MAX_DEPTH, _PENDING_SCRIPT_MAX_ENTRIES
@@ -45,6 +47,18 @@ logger = logging.getLogger("kiro_crew.skills")
 _VALIDATION_REPORT_MAX_FINDINGS = 16
 _VALIDATION_REPORT_MAX_STRING_CHARS = 1024
 _VALIDATION_REPORT_TRUNCATION_KEY = "<truncated>"
+
+#: Candidate files already logged as unreadable: the pinned read runs on every
+#: detail, approve and dismiss request, and one line per file per process traces it.
+_UNREADABLE_PENDING_LOGGED: set[Path] = set()
+
+
+def _log_unreadable_pending(path: Path, step: str, exc: Exception) -> None:
+    """Warn once per process that a candidate's *path* was unreadable; never the path itself."""
+    if path in _UNREADABLE_PENDING_LOGGED:
+        return
+    _UNREADABLE_PENDING_LOGGED.add(path)
+    logger.warning("pending skill unreadable; step=%s error=%s", step, type(exc).__name__)
 
 
 class PendingApprovalRefused(Exception):
@@ -74,6 +88,22 @@ class PendingApprovalRefused(Exception):
 # Named by the path callers import it from: a traceback renders a raised class as
 # ``module.qualname``, so the owner module must not leak into it.
 PendingApprovalRefused.__module__ = "kiro_crew.skills"
+
+
+class PendingDismissRefused(Exception):
+    """A dismissal naming a digest was refused, with a machine-readable ``reason``.
+
+    ``content_changed`` (the candidate on disk differs from the digest the
+    reviewer's read returned, or cannot be read) or ``lock_unavailable`` (the slug
+    claim lock could not be taken). The candidate stays queued either way.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+PendingDismissRefused.__module__ = "kiro_crew.skills"
 
 
 def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
@@ -124,13 +154,32 @@ def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
     return skills
 
 
-def _read_pending_meta(self, slug: str, pdir: Path | None = None) -> dict:
+def _read_pending_meta(
+    self,
+    slug: str,
+    pdir: Path | None = None,
+    *,
+    max_bytes: int | None = None,
+    refusal_reasons: list[str] | None = None,
+) -> dict:
     mf = (pdir if pdir is not None else self._pending_root() / slug) / ".meta.json"
     # Never follow an LLM-planted symlink (could point at a sensitive file).
     if mf.is_symlink():
         return {}
     try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
+        if max_bytes is None:
+            text = mf.read_text(encoding="utf-8")
+        else:
+            # The cap is applied to the read, not to an earlier stat, so a
+            # file that grew or was swapped since is refused unretained.
+            with mf.open("rb") as handle:
+                raw = bounded_read(handle, max_bytes + 1)
+            if len(raw) > max_bytes:
+                if refusal_reasons is not None:
+                    refusal_reasons.append("size_cap")
+                return {}
+            text = raw.decode("utf-8")
+        data = json.loads(text)
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):
@@ -271,7 +320,8 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
     """
     try:
         pinned = pinned_directory(pdir)
-    except OSError:
+    except OSError as exc:
+        _log_unreadable_pending(pdir, "open", exc)
         return None
     with pinned:
         # Screen the whole top level BEFORE a byte is read, so the refusal this
@@ -299,24 +349,27 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
             # to AUTO_SKILL_MAX_PROCEDURE_CHARS characters, several times what a
             # bundled script may hold, and a valid candidate must open for review.
             body = pinned.read_text("SKILL.md", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            _log_unreadable_pending(pdir / "SKILL.md", "skill_md", exc)
             return None
         meta: dict = {}
         if ".meta.json" in names:
             try:
                 raw = pinned.read_text(".meta.json", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
                 # Unreadable THROUGH THE PIN is a fence signal, not bad content:
                 # the name is not the plain file it screened as, which is the same
                 # class as SKILL.md failing above, and over the document cap is
                 # refused the same way. Refuse the candidate rather than serve it
                 # with empty metadata.
+                _log_unreadable_pending(pdir / ".meta.json", "meta", exc)
                 return None
             try:
                 parsed = json.loads(raw)
-            except ValueError:
+            except ValueError as exc:
                 # Malformed JSON is the agent writing nonsense, not a swap. The
                 # reviewer still sees SKILL.md and the scripts.
+                _log_unreadable_pending(pdir / ".meta.json", "meta_json", exc)
                 parsed = None
             if isinstance(parsed, dict):
                 # Recursively redact secrets from LLM-produced metadata before it
@@ -548,7 +601,7 @@ def _pending_scripts_verdict_at(self, root_fd: int) -> tuple[bool, dict] | None:
                             "invalid layout: entry changed during scan"
                         )
                         continue
-                    raw = os.read(rfd, MAX_SCRIPT_BYTES + 1)
+                    raw = bounded_read_fd(rfd, MAX_SCRIPT_BYTES + 1)
                 except OSError:
                     extra.setdefault(rel, []).append("unreadable script: read failed")
                     continue
@@ -919,7 +972,7 @@ def preview_pending_update(
         target_name=target_name,
         created_at=_live_fm.get("created_at", ""),
         version=current_version + 1,
-        pinned=str(_live_fm.get("pinned", "")).strip().lower() in ("true", "1", "yes"),
+        pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
     )
     # Redact both sides: this feeds the dashboard API, and the candidate is
@@ -1097,7 +1150,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
     # Carry the live skill's pin forward: a pinned skill is exempt from the
     # lifecycle's inactivity / max-N archival, and silently dropping the flag
     # here would expose a user-pinned skill to being archived.
-    live_pinned = str(live_fm.get("pinned", "")).strip().lower() in ("true", "1", "yes")
+    live_pinned = frontmatter_pinned(live_fm)
     # Same for the injection opt-out: the candidate never carries it, so
     # writing it over live without this would silently turn full-body
     # injection back on for a skill the user had made pointer-only.

@@ -4,14 +4,15 @@
  * params; it never supplies a component, a form or a request address.
  */
 import type { ComponentType } from 'react'
-import { AlarmClock,
-  CalendarClock, Cog, FolderCog, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+import { AlarmClock, Brain,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ImportFilesBody } from './ImportFilesBody'
+import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
 
 export interface CardKindSpec {
@@ -20,11 +21,44 @@ export interface CardKindSpec {
   label: () => string
   /** The primary button: the concrete action, never a bare "OK". */
   primary: (card?: Card) => string
-  /** The decline button, when "Decline change" does not say what declining means here. */
+  /** The decline button, when a bare "Decline" does not say what declining means here. */
   decline?: () => string
   /** One line beside the primary button: what the press does and how to take it back. */
-  pressNote?: () => string
+  pressNote?: (card?: Card) => string
+  /** The kind's own `code_exec` warning, when the generic one misstates when code runs. */
+  riskNote?: () => string
   Body: ComponentType<KindBodyProps>
+  /** An option of the primary press, drawn after the reason, just above the buttons. */
+  Option?: ComponentType<KindBodyProps>
+  /** The reason row's label, when the proposer's name is not the right one. */
+  reasonLabel?: () => string
+}
+
+/** The switches a check-ins card can turn on or off; its other fields are timing. */
+const CHECK_IN_SWITCHES: ReadonlySet<string> = new Set(['daily', 'weekly', 'monthly', 'heartbeat'])
+
+/**
+ * A check-ins card's primary names what the press does, read from the rows the
+ * gateway built (a switch restated at its current value gets no row and is not
+ * written): only switches turned on says "Turn on", only switches turned off
+ * says "Turn off", and a mix or a timing-only change says "Save".
+ */
+function checkInsPrimary(card?: Card): string {
+  const set = (card?.changes ?? [])
+    .map(c => (c.field && CHECK_IN_SWITCHES.has(c.field) ? card?.params[c.field] : undefined))
+    .filter((v): v is boolean => typeof v === 'boolean')
+  if (set.length > 0 && set.every(v => v)) return i18nT('components.changeCards.primary_crewmate_check_ins')
+  if (set.length > 0 && set.every(v => !v)) return i18nT('components.changeCards.primary_crewmate_check_ins_off')
+  return i18nT('components.changeCards.primary_crewmate_check_ins_save')
+}
+
+/** A memory card's press note: only the sentences for what the ticked rows do. */
+function memoryPressNote(card?: Card): string {
+  const { deleted, edited } = card ? memoryCounts(card) : { deleted: 0, edited: 0 }
+  return [
+    deleted ? i18nT('components.changeCards.note_crewmate_memory_delete') : '',
+    edited ? i18nT('components.changeCards.note_crewmate_memory_edit') : '',
+  ].filter(Boolean).join(' ')
 }
 
 export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
@@ -65,6 +99,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'crewmate.goal': {
     icon: Goal, label: () => i18nT('components.changeCards.kind_crewmate_goal'),
     primary: () => i18nT('components.changeCards.primary_crewmate_goal'), Body: OneCrewmateBody,
+    Option: GoalHeartbeatOption,
   },
   'crewmate.key_results': {
     icon: Gauge, label: () => i18nT('components.changeCards.kind_crewmate_key_results'),
@@ -72,15 +107,25 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'crewmate.check_ins': {
     icon: AlarmClock, label: () => i18nT('components.changeCards.kind_crewmate_check_ins'),
-    primary: () => i18nT('components.changeCards.primary_crewmate_check_ins'), Body: OneCrewmateBody,
+    primary: checkInsPrimary, Body: OneCrewmateBody,
   },
   'crewmate.dashboard_page': {
     icon: LayoutDashboard, label: () => i18nT('components.changeCards.kind_crewmate_dashboard_page'),
     primary: () => i18nT('components.changeCards.primary_crewmate_dashboard_page'), Body: OneCrewmateBody,
   },
+  'crewmate.memory': {
+    icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
+    primary: () => i18nT('components.changeCards.primary_crewmate_memory'),
+    pressNote: card => memoryPressNote(card),
+    Body: MemoryChangesBody,
+  },
   'template.update': {
     icon: LayoutTemplate, label: () => i18nT('components.changeCards.kind_template_update'),
     primary: () => i18nT('components.changeCards.primary_template_update'), Body: NoBody,
+  },
+  'template.mcp_server': {
+    icon: PackagePlus, label: () => i18nT('components.changeCards.kind_template_mcp_server'),
+    primary: () => i18nT('components.changeCards.primary_template_mcp_server'), Body: NoBody,
   },
   'mcp.install': {
     icon: PackagePlus, label: () => i18nT('components.changeCards.kind_mcp_install'),
@@ -93,6 +138,25 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'mcp.toggle': {
     icon: Power, label: () => i18nT('components.changeCards.kind_mcp_toggle'),
     primary: () => i18nT('components.changeCards.primary_mcp_toggle'), Body: NoBody,
+  },
+  'mcp.server': {
+    icon: PackageOpen, label: () => i18nT('components.changeCards.kind_template_mcp_server'),
+    // A project add says what the press gets; the Folder and File rows say where.
+    primary: card => card?.params.target === 'project'
+      ? i18nT('components.changeCards.primary_mcp_server_project', { name: String(card.params.server ?? '') })
+      : i18nT('components.changeCards.primary_mcp_server'),
+    decline: () => i18nT('components.changeCards.decline_mcp_server'),
+    reasonLabel: () => i18nT('components.changeCards.reason_why'),
+    Body: NoBody, Option: McpServerOptions,
+  },
+  'mcp.project_server': {
+    icon: PackageOpen, label: () => i18nT('components.changeCards.kind_template_mcp_server'),
+    primary: card => card?.params.server
+      ? i18nT('components.changeCards.primary_mcp_project_server_named', { server: String(card.params.server) })
+      : i18nT('components.changeCards.primary_mcp_project_server'),
+    decline: () => i18nT('components.changeCards.decline_mcp_project_server'),
+    reasonLabel: () => i18nT('components.changeCards.reason_why'),
+    Body: NoBody,
   },
   'connection.connect': {
     icon: Link2, label: () => i18nT('components.changeCards.kind_connection_connect'),
@@ -114,6 +178,19 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     // The Folder settings section's own name, so the card reads as that setting.
     icon: FolderCog, label: () => i18nT('components.folderConfigModal.steering_dirs'),
     primary: () => i18nT('components.changeCards.primary_setting_change'), Body: NoBody,
+  },
+  'workflow.save': {
+    icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_save'),
+    primary: () => i18nT('components.changeCards.primary_workflow_save'),
+    riskNote: () => i18nT('components.changeCards.risk_workflow'),
+    decline: () => i18nT('components.changeCards.decline_workflow_save'),
+    pressNote: () => i18nT('components.changeCards.press_workflow_save'), Body: NoBody,
+  },
+  'workflow.update': {
+    icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_update'),
+    primary: () => i18nT('components.changeCards.primary_workflow_update'),
+    riskNote: () => i18nT('components.changeCards.risk_workflow'),
+    pressNote: () => i18nT('components.changeCards.press_workflow_update'), Body: NoBody,
   },
 }
 
@@ -180,6 +257,16 @@ export function isToolAccessCard(card: Pick<Card, 'kind' | 'params'>): boolean {
 /** The card's title in the reader's language where the dashboard owns the
  *  wording (a list setting's add/remove, the tool-access ask, the import); otherwise
  *  the gateway's title. */
+/** An `mcp.server` card's title in the reader's language: "Add server: weather". */
+function mcpServerTitle(params: Card['params']): string | null {
+  const name = params?.server
+  if (typeof name !== 'string' || !name) return null
+  if (params.action === 'add') return i18nT('components.changeCards.title_mcp_server_add', { name })
+  if (params.action === 'change') return i18nT('components.changeCards.title_mcp_server_change', { name })
+  if (params.action === 'remove') return i18nT('components.changeCards.title_mcp_server_remove', { name })
+  return null
+}
+
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
   if (isToolAccessCard(card)) {
     const name = card.scope?.members?.[0] || String(card.params.name ?? '')
@@ -188,6 +275,15 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   // The gateway's title is English; the import's is rebuilt in the reader's language.
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
   if (typeof name === 'string' && name) return i18nT('components.changeCards.title_crewmate_import', { name })
+  if (card.kind === 'crewmate.memory') {
+    const who = card.scope?.members?.[0] || String(card.params.member ?? '')
+    const { deleted, edited } = memoryCounts(card)
+    if (deleted && edited) return i18nT('components.changeCards.title_crewmate_memory_both', { name: who, deleted, edited })
+    if (deleted) return i18nT('components.changeCards.title_crewmate_memory_delete', { name: who, n: deleted })
+    return i18nT('components.changeCards.title_crewmate_memory_edit', { name: who, n: edited })
+  }
+  const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
+  if (server) return server
   const list = listOp(card)
   if (!list) return card.title
   if (list.wording) return list.wording[list.op](list.item)
@@ -195,6 +291,23 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   if (!label) return card.title
   const key = list.op === 'add' ? 'components.changeCards.list_title_add' : 'components.changeCards.list_title_remove'
   return i18nT(key, { item: list.item, label })
+}
+
+/** True when the Affects row would only repeat the title: the gateway marks the
+ *  one member as the card's own subject (`only_this_member`) and the title names
+ *  that member as a whole word. A scope the gateway does not mark (a template's
+ *  users, whose name can equal the template's) keeps its row. */
+export function scopeRepeatsTitle(title: string, scope: Card['scope']): boolean {
+  if (!scope || scope.only_this_member !== true || scope.count !== 1 || scope.members.length !== 1) return false
+  const name = scope.members[0].trim()
+  if (!name) return false
+  const word = /[\p{L}\p{N}_]/u
+  for (let at = title.indexOf(name); at !== -1; at = title.indexOf(name, at + 1)) {
+    const before = title[at - 1] ?? ''
+    const after = title[at + name.length] ?? ''
+    if (!word.test(before) && !word.test(after)) return true
+  }
+  return false
 }
 
 /** A one-shot schedule's rows: no recurrence row, and its `at` row reads
@@ -217,6 +330,12 @@ function oneShotChanges(card: Pick<Card, 'kind' | 'params' | 'changes' | 'once' 
 /** The card's change rows, a list setting's row named for the list it edits. */
 export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Partial<Pick<Card, 'once' | 'timezone'>>): CardChange[] {
   if (isOneShot(card)) return oneShotChanges(card)
+  // A goal card's Heartbeat row is drawn as its checkbox (GoalBody), not a change line.
+  if (card.kind === 'crewmate.goal') return card.changes.filter(c => c.field !== GOAL_HEARTBEAT_FIELD)
+  // An MCP server card's sharing offer is drawn as its option (McpServerOptions).
+  if (card.kind === 'mcp.server') return card.changes.filter(c => c.field !== MCP_SHARE_OFFER_FIELD)
+  // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
+  if (card.kind === 'crewmate.memory') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

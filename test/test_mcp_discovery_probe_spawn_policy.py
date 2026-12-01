@@ -21,7 +21,7 @@ from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registe
     _stub_remote_probe_ssrf_vet,
 )
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, sandbox, sandbox_argv, sandbox_tiers
 from kiro_crew.mcp_discovery import (
     McpServerInfo,
     _cache_probe,
@@ -30,6 +30,7 @@ from kiro_crew.mcp_discovery import (
     _probe_cache,
     probe_server,
 )
+from kiro_crew.testing.clock import ManualClock
 
 
 class TestProbeServerConsentGate:
@@ -111,14 +112,9 @@ class TestProbeServerConsentGate:
     async def test_refusal_does_not_clobber_cached_tools(self) -> None:
         """The refusal must not write to the shared probe cache.
 
-        Guards a specific future refactor rather than the missing guard: adding
-        a well-meaning ``_cache_probe(server)`` to the refusal path to "record
-        the disabled state". The cache is keyed by name and read by
-        ``GET /api/mcp`` through ``_get_cached``, so an empty "disabled" entry
-        would erase the tool list a real probe recorded before the user
-        disabled the server. Verified by adding that call and watching this
-        fail — it does NOT fail merely from removing the guard, because the
-        probe's early error returns skip ``_cache_probe`` anyway.
+        Guards against adding ``_cache_probe(server)`` to the refusal path: the cache is
+        keyed by name and read by ``GET /api/mcp``, so an empty entry would erase the
+        tool list a real probe recorded. Removing the guard alone does not fail this.
         """
         probed = McpServerInfo(name="was-ok", command="true", status="ok", tools=["alpha", "beta"])
         _cache_probe(probed)
@@ -200,6 +196,91 @@ class TestProbeTempContainment:
             await probe_server(server)
         alloc_spy.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_probed_server_starts_in_its_managed_scratch(self, tmp_path, monkeypatch) -> None:
+        """The spawn's ``cwd`` is the per-probe scratch, not the gateway's own directory.
+
+        A server that walks its working directory on start would otherwise pay for
+        the gateway's home tree on every probe. The scratch is the directory the
+        sandbox carves writable and the temp keys point at, and it exists when the
+        spawn happens.
+        """
+        import sys
+        from pathlib import Path
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+
+        captured_wrap: dict = {}
+
+        def _wrap(argv, *a, env=None, **k):
+            captured_wrap.update(k)
+            return list(argv), dict(env if env is not None else os.environ), None
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery.sandboxed_spawn_argv", _wrap)
+
+        cwd_at_spawn: dict = {}
+
+        async def _spawn(*argv, **kwargs):
+            cwd = kwargs.get("cwd")
+            cwd_at_spawn["cwd"] = cwd
+            cwd_at_spawn["is_dir"] = cwd is not None and Path(cwd).is_dir()
+            raise OSError("stop after spawn capture")
+
+        server = McpServerInfo(name="probe-cwd", command=sys.executable, args=["-c", "pass"])
+        with patch("kiro_crew.mcp_discovery.create_subprocess_limited", side_effect=_spawn):
+            await probe_server(server)
+
+        carve = captured_wrap.get("extra_writable_dirs")
+        assert carve is not None and len(carve) == 1
+        assert cwd_at_spawn["cwd"] == carve[0]
+        assert cwd_at_spawn["is_dir"]
+
+    @pytest.mark.asyncio
+    async def test_a_relative_command_is_pinned_to_the_gateway_cwd(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """``which`` returns a command with a directory part as spelled, checked against
+        this process's cwd; the spawn gets the absolute spelling, since the child
+        starts in its scratch and would not find the relative name there."""
+        from pathlib import Path
+
+        from kiro_crew import sandbox
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        monkeypatch.chdir(tmp_path)
+        relative = Path("bin") / "srv"
+        (tmp_path / "bin").mkdir()
+        (tmp_path / relative).write_text("#!/bin/sh\n", encoding="utf-8")
+        (tmp_path / relative).chmod(0o700)
+        monkeypatch.setattr(
+            "kiro_crew.mcp_discovery.shutil.which", lambda cmd, path=None: str(relative)
+        )
+
+        def _wrap(argv, *a, env=None, **k):
+            return list(argv), dict(env if env is not None else os.environ), None
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery.sandboxed_spawn_argv", _wrap)
+
+        server = McpServerInfo(name="relative-cmd", command=str(relative), args=[])
+        with patch(
+            "kiro_crew.mcp_discovery.create_subprocess_limited",
+            new_callable=AsyncMock,
+            side_effect=OSError("stop after argv capture"),
+        ) as spawn_mock:
+            await probe_server(server)
+
+        assert spawn_mock.call_args.args[0] == str(tmp_path / relative)
+
     @_NEEDS_A_SEALING_BACKEND
     @pytest.mark.asyncio
     async def test_sealed_spec_declared_temp_falls_back_to_managed(
@@ -207,11 +288,8 @@ class TestProbeTempContainment:
     ) -> None:
         """A declared temp inside ``<data home>/run`` is refused, not honored.
 
-        Both backends seal that parent read-only, so honoring the declaration
-        hands the child a TMPDIR it cannot write -- silently, since the probe
-        still reports a green handshake. The declaration therefore yields to the
-        managed temp (allocated, carved out, and pointed at by the child's env),
-        and the sealed path never reaches the child.
+        Both backends seal that parent read-only, so the child would get an unwritable
+        TMPDIR while the handshake still shows green. The managed temp is used instead.
         """
         import sys
         from pathlib import Path
@@ -249,7 +327,7 @@ class TestProbeTempContainment:
         carve = captured_wrap.get("extra_writable_dirs")
         assert carve is not None and len(carve) == 1
         scratch = Path(carve[0])
-        assert scratch.parent.parent == home / "run" / "mcp-tmp"
+        assert scratch.parent.parent == home / "run" / "t"
         captured_env = spawn_mock.call_args.kwargs["env"]
         # Every canonical key points at the managed scratch, so a child reading
         # TMP or TEMP cannot land back on the sealed path either.
@@ -308,13 +386,8 @@ class TestProbeTempContainment:
     ) -> None:
         """A case variant must not survive the refusal.
 
-        Spec env keys are treated case-INSENSITIVELY here on purpose -- Windows
-        env keys are case-insensitive and the sanitized spec preserves the
-        author's spelling -- so the detection above already sees ``tmpdir`` as a
-        declaration. The REWRITE compared exact spellings, so the spec's own
-        lowercase key stayed in the env beside the managed triple: on Windows
-        those two names are ONE variable, and the child could be handed back the
-        very sealed path this refusal exists to withhold.
+        Windows env keys are case-insensitive, so a lowercase ``tmpdir`` left beside the
+        managed triple is the same variable and would hand back the sealed path.
         """
         import sys
 
@@ -457,7 +530,7 @@ class TestProbeTempContainment:
         carve = captured_wrap.get("extra_writable_dirs")
         assert carve is not None and len(carve) == 1
         scratch = Path(carve[0])
-        assert scratch.parent.parent == home / "run" / "mcp-tmp"
+        assert scratch.parent.parent == home / "run" / "t"
         captured_env = spawn_mock.call_args.kwargs["env"]
         assert captured_env["TMPDIR"] == str(scratch)
         assert str(declared) not in captured_env.values()
@@ -596,17 +669,25 @@ class TestProbeTempContainment:
             # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501
             lambda p: os.chmod(p, 0o700),
         )
+        # It also sends liveness down its Windows OpenProcess probe, which cannot
+        # run on this host and so answers "unknown". Give the answer Windows gives
+        # here instead: no process holds the stale owner's pid, and the probe has
+        # exited by the time its finally sweeps.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda _pid: False)
 
         # Pre-seed a PRIOR probe's dead+idle dir: the deferral path must run
         # the root-wide dual-condition sweep from THIS (gateway) process, so
-        # reclamation exists even in a topology that never starts the mcp-tmp
-        # daemon (no stub servers). Owner pid 2**22+5 is far above any live
+        # reclamation exists even in a topology that never starts the
+        # backend-tmp daemon (no stub servers). Owner pid 2**22+5 is far above any live
         # pid on CI runners; mtimes aged beyond the grace window.
         stale = bt.backend_tmp_root() / "probe-deadbeef-old"
         stale.mkdir(parents=True)
         (stale / bt.OWNER_FILENAME).write_text(str(2**22 + 5), encoding="utf-8")
-        # flake-ok: pre-existing wall-clock read aging the stale dir two hours back; moved verbatim
-        old = time.time() - 7200
+        # The sweep reads backend_tmp's clock as its reference. Seed one frozen clock
+        # from the real time once and age the stale dir from that same reading.
+        clock = ManualClock(start=time.time())
+        clock.install(monkeypatch, bt)
+        old = clock.time() - 7200
         os.utime(stale / bt.OWNER_FILENAME, (old, old))
         os.utime(stale, (old, old))
         os.utime(bt.backend_tmp_root(), (old, old))
@@ -617,7 +698,7 @@ class TestProbeTempContainment:
         # The prior dead dir was reclaimed by the probe-side sweep...
         assert not stale.exists()
         # ...while the fresh probe's own dir (seconds-old tree) was kept.
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         assert root.exists() and any(root.iterdir())
         owners = [
             int((child / bt.OWNER_FILENAME).read_text(encoding="utf-8").strip())
@@ -664,7 +745,7 @@ class TestProbeTempContainment:
             result = await probe_server(server)
 
         assert result.status == "error"
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         assert not root.exists() or not any(root.iterdir())
 
     @pytest.mark.asyncio
@@ -699,7 +780,7 @@ class TestProbeTempContainment:
         captured = spawn_mock.call_args.kwargs["env"]
         assert "TMPDIR" not in captured
         assert captured["TMP"] == str(tmp_path / "chosen")
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         assert not root.exists() or not any(root.iterdir())
 
     @pytest.mark.asyncio
@@ -709,13 +790,9 @@ class TestProbeTempContainment:
         """The probe TMPDIR is allocated BEFORE the sandbox wrap, which
         receives it as a write carve-out, and the spawn env points at it.
 
-        The managed probe root lives at ``<data home>/run/mcp-tmp``, inside the
-        runtime parent the sandbox seals read-only. A TMPDIR allocated after
-        the wrap is a directory the sandboxed child cannot write -- a
-        Bun-packaged server then fails the probe with "Cannot find the native
-        Koffi module" because it cannot extract its native module. Lock BOTH
-        halves of the fix: the ordering (alloc, then wrap) and the carve-out
-        kwarg naming the allocated dir.
+        ``<data home>/run/t`` sits inside the parent the sandbox seals read-only,
+        so a TMPDIR made after the wrap is unwritable (a Bun server then fails with
+        "Cannot find the native Koffi module"). Pins the order and the carve-out kwarg.
         """
         import sys
         from pathlib import Path
@@ -762,7 +839,7 @@ class TestProbeTempContainment:
         # garbled ``.owner`` makes the dir unreclaimable by the daemon sweep).
         assert scratch.name == bt.PROBE_SCRATCH_SUBDIR
         allocated = scratch.parent
-        assert allocated.parent == home / "run" / "mcp-tmp"
+        assert allocated.parent == home / "run" / "t"
         owner = allocated / bt.OWNER_FILENAME
         assert not str(owner).startswith(str(scratch) + os.sep)
         # The managed triple lands on the env the child actually receives,
@@ -810,13 +887,9 @@ class TestProbeTempContainment:
     ) -> None:
         """SECURITY: the probe is the SIBLING site of the cron tool bridge.
 
-        Both apply a config-declared ``env`` to a child they spawn themselves, but
-        only ``cron_script`` had a ``KIROCREW_*`` deny (``_CRON_ENV_DENY``, via
-        ``KIROCREW_OWNER_ID``) -- the probe applied none. Putting the
-        reserved-namespace deny in the shared sanitizer rather than in the cron
-        deny-set is what covers this path too, so this test is the reason for that
-        placement. A gateway-authored value must still be INHERITED: the probe
-        builds its env from ``dict(os.environ)`` and only the OVERRIDE is refused.
+        Both apply a config-declared ``env`` to their own child, so the ``KIROCREW_*``
+        deny lives in the shared sanitizer, not the cron deny-set. A gateway-authored
+        value from ``dict(os.environ)`` is still inherited; only the override is refused.
         """
         import sys
 
@@ -868,18 +941,15 @@ class TestProbeTempContainment:
         server = McpServerInfo(name="posix-probe", command=sys.executable, args=["-c", "pass"])
         await probe_server(server)
 
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         assert not root.exists() or not any(root.iterdir())
 
 
 class TestProbeSandboxUnavailable:
     """A probe that could not RUN must not be reported as a broken server.
 
-    kiro-cli launches MCP servers from the agent config without going through
-    this probe, so on a host with no sandbox backend (any Windows host, macOS
-    >= 26) the servers work while the probe cannot spawn them. Reporting that as
-    an ordinary server fault renders every row red with "0 tools" and sends the
-    user debugging a server that is fine.
+    kiro-cli launches servers without this probe, so on a host with no sandbox
+    backend (Windows, macOS >= 26) the servers work while the probe cannot spawn them.
     """
 
     @pytest.mark.asyncio
@@ -915,11 +985,9 @@ class TestProbeSandboxUnavailable:
     async def test_a_managed_server_is_still_spawned_when_the_sandbox_works(self) -> None:
         """The spawn is the only thing that proves the server can START.
 
-        `_fix_stale_managed_command` exists because the managed invocation does go
-        stale ("command not found: kirocrew; the built-in cron/core tools then never
-        load"), and the probe was the one surface that caught it. Short-circuiting
-        on the server name would report `ok` for a managed server that cannot run —
-        silently changing what `ok` means in the shared `_cache_probe` store.
+        The managed invocation can go stale ("command not found: kirocrew"), and only
+        the probe catches it; skipping by server name would cache `ok` for a server
+        that cannot run.
         """
         spawned: dict[str, bool] = {}
 
@@ -1164,6 +1232,80 @@ class TestFirstPartyManagedArgv:
             await probe_server(server)
 
         assert seen["flag"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("floor", ["cc", "strict"])
+    async def test_the_policy_markers_survive_a_floor_tier_scrub(
+        self, floor, monkeypatch, tmp_path
+    ) -> None:
+        """A cc/strict floor's launcher scrub must not strip the managed probe's markers."""
+        from kiro_crew.platform import policy_distribution as pd
+        from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
+
+        self._patch_invocation(monkeypatch)
+        monkeypatch.delenv(PROFILE_PIN_ENV, raising=False)
+        monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+        monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 600)
+        # A trusted ``env`` binary on every host, so the shape under test does not
+        # depend on which absolute ``env`` this machine ships.
+        env_binary = tmp_path / "env"
+        env_binary.write_text("")
+        env_binary.chmod(0o755)
+        monkeypatch.setattr(sandbox, "_ENV_BINARY_CANDIDATES", (str(env_binary),))
+        # The tier the launcher really builds: the probe asks for ``standard`` and the
+        # governance floor clamps it up.
+        tier = sandbox_tiers._clamp_sandbox_mode_to_floor("standard", floor)
+        assert tier == floor
+        denied = tuple(sandbox_tiers._AGENT_DENIED_ENV_KEYS)
+        assert {pd.POLICY_CACHE_ONLY_ENV, pd.POLICY_MAX_AGE_ENV} <= set(denied)
+
+        class _Spawned(Exception):
+            pass
+
+        async def _probe(server: McpServerInfo) -> tuple[list[str], dict[str, str]]:
+            spawned: dict[str, object] = {}
+
+            async def _capture(*argv, **kwargs):
+                spawned["argv"] = list(argv)
+                spawned["env"] = dict(kwargs["env"])
+                raise _Spawned()
+
+            # The argv and env the (passthrough) sandbox wrap hands the launcher.
+            with (
+                patch("kiro_crew.mcp_discovery_probe.create_subprocess_limited", _capture),
+                patch("kiro_crew.mcp_discovery.shutil.which", return_value=server.command),
+            ):
+                await probe_server(server)
+            return spawned["argv"], spawned["env"]  # type: ignore[return-value]
+
+        def _launch(argv: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+            # The namespace launcher's scrub of this tier, then the ``env`` exec.
+            final = {k: v for k, v in env.items() if not k.startswith(denied)}
+            if argv[0] == str(env_binary):
+                argv = argv[1:]
+                while argv and "=" in argv[0]:
+                    name, _, value = argv.pop(0).partition("=")
+                    final[name] = value
+            return argv, final
+
+        first_party = McpServerInfo(
+            name="kirocrew-core", command=self._INVOCATION[0], args=list(self._INVOCATION[1])
+        )
+        argv, env = _launch(*await _probe(first_party))
+        assert env.get(pd.POLICY_CACHE_ONLY_ENV) == "1"
+        assert env.get(pd.POLICY_MAX_AGE_ENV) == "600"
+        assert argv == [
+            sandbox_argv._resolve_agent_executable(self._INVOCATION[0]),
+            *self._INVOCATION[1],
+        ]
+
+        third_party_bin = tmp_path / "node"
+        third_party_bin.write_text("")
+        third_party_bin.chmod(0o755)
+        third_party = McpServerInfo(name="playwright-mcp", command=str(third_party_bin))
+        argv, env = await _probe(third_party)
+        assert argv == [str(third_party_bin)]
+        assert pd.POLICY_CACHE_ONLY_ENV not in env and pd.POLICY_MAX_AGE_ENV not in env
 
 
 class TestNoteDeniedEnv:

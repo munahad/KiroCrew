@@ -1,12 +1,12 @@
 ---
 name: dashboard
-description: "Build or change a crewmate's Dashboard tab: a page worth returning to, with real work woven into its design. dashboard_save stores it; dashboard_apply puts it live. Values arrive through declared fields, independently of the page."
+description: "Build or change a Bot's Dashboard tab: a page worth returning to, with real work woven into its design. dashboard_save stores it; dashboard_apply puts it live. Values arrive through declared fields, independently of the page."
 triggers: dashboard, my dashboard, dashboard tab, change my dashboard, another dashboard, dashboard page, show me a different, go back to the old dashboard, build a dashboard, dashboard gallery, dashboard template
 ---
 
 # The Dashboard Tab
 
-One page per crewmate. You design it, the person owns it, and the gateway feeds
+One page per Bot. You design it, the person owns it, and the gateway feeds
 its declared fields. The page, the values and the frame have different jobs:
 
 | Part | Job |
@@ -45,13 +45,20 @@ screens, visual quality and colour contrast still need their own checks.
 
 **Look at the page.** `dashboard_snapshot` draws your applied page in the
 same offline run, over your real data, and returns a PNG file path; open it
-with your file-read tool. It is one 1280x800 view of the top of the page, as
-the person's tab shows it in the default light theme, so judge what it says as
-well as layout, colour, type and fit; their own theme pack or dark mode can
-show other colours. A page you only saved has no picture: apply it first. When the
-run cannot start it answers "no image" with the reason and no file; an
-earlier picture is not the page as it is now. A template page has no picture.
-The file holds real values: leave it where it is.
+with your file-read tool. The picture is one 1280x800 view of the top of the
+page, as the person's tab shows it in the default light theme, so judge what it
+says as well as layout, colour, type and fit; their own theme pack or dark mode
+can show other colours. The answer also prints the rendered text of the WHOLE
+page, below the first screen too, between two fixed lines: check each bound
+value there, and look after a field for `[not current]` (the read had no value
+for it) or `[updated <age> · ...]` / `[may be out of date · ...]` (its value is
+stale), in the Dashboard's language. The
+text leaves out canvas drawings, form-control values and what an unfetched CDN
+library would draw, and is cut at 6000 characters (the answer says so). A page
+you only saved has no picture: apply it first. When the run cannot start it
+answers "no image" with the reason and no file; an earlier picture is not the
+page as it is now. A template page has no picture. The file and the text hold
+real values: leave them where they are.
 
 The gateway's secret filter also processes markup and script. A note reports
 how many places changed and the first line, without revealing the replaced
@@ -66,7 +73,7 @@ A template from `dashboard_templates` uses `dashboard_apply(template_id=...)`.
 gate for authored code. `dashboard_rollback` restores a version listed by
 `dashboard_fields`; restoring an old version itself creates a new version.
 
-**Progress goes on the page, not in chat.** People check a crewmate once or
+**Progress goes on the page, not in chat.** People check a Bot once or
 twice a day, and the page is what they read. Keep where your work stands on
 your Dashboard page; the chat gets few reports, and when it gets one it covers
 several things in one message, never a stream of small updates. No goal or
@@ -94,15 +101,10 @@ page named for you) you never replace it unasked. When a Kiro Crew note in your
 turn says you can offer your own page, call `offer_dashboard_page` once: it
 raises one card asking whether to build a page around your goal in place of
 that template, and writes nothing. If the user says yes you are woken to write,
-save and apply it, with no second question, and post the same one message; a
-locked layout refuses the apply, and you say so once and stop. If they say no,
+save and apply it, with no second question, and post the same one message. If they say no,
 or the card expires, nothing changes and you are not asked again. A page the
 user asks for in chat needs no card: write it then.
 
-**Layout lock.** The person's **Lock dashboard layout** switch on Profile
-holds the current page. A `[DASHBOARD]` block marked LOCKED means apply and
-rollback answer `dashboard_locked`. The person can unlock it; you can explain
-that path and wait. Field writes and template previews remain available.
 Only the owner writes its page or values. A worker reports through
 `work_report`, whose record feeds the owner's folds.
 
@@ -117,6 +119,15 @@ changes. When they leave the style open, choose a coherent direction from
 the work and its context. That freedom includes a theme, atmosphere and
 visual metaphor, as well as an abstract design. Let that character reach
 across the page rather than stop at a heading or an icon.
+
+**Themed pages are an option.** `THEMES.md` beside this file holds
+whole-page theme ideas, such as an arcade cabinet, a cork board or a
+departure board. When the person leaves the style open, you may pick one
+that suits the work; most people do not know a theme is possible. When they
+ask what looks are possible, name two or three. A clean, plain page is just
+as correct, and a theme is never required. When one is used, it changes
+only the look: every value stays bound to its fold and every link keeps
+working.
 
 **Give the whole page visual depth.** Backgrounds, wallpaper, pattern,
 texture, expressive frames and layered surfaces are welcome parts of the
@@ -219,6 +230,24 @@ Fold-backed fields update by themselves. Choose evidence that explains this
 project, including relevant goals and milestones when they reveal progress;
 repeating the Profile form is different from drawing a useful project view.
 
+**Reply buttons.** A button you draw can offer the reader a reply. Post
+`parent.postMessage({type: 'kirocrew-dashboard:act', text}, '*')` to put `text`
+in the reader's chat box; they press send. Post `type: 'kirocrew-dashboard:send'`
+to send it into this crewmate's own chat in one click. `send` is only a request:
+the host sends it only after a recent real interaction with the window while your page
+holds focus, never to a target you name, at most once every few seconds, and it falls back to `act` when the reader
+switched one-click sends off on the Profile tab or when the chat is busy or
+waiting on an approval or a question. The text is trimmed, at most 600 characters,
+with no control characters but a newline. When a reply arrives it begins
+`[Dashboard card]`: the reader clicked one of the replies you offered. It is not
+an approval of a tool call or permission and does not answer an open question,
+and the tools Kiro Crew gates ask the reader first while you answer it, even in a chat
+that otherwise trusts your tools (a tool your own agent file pre-allows is not gated
+here and runs as usual). You cannot hand work on from that turn (no
+sub-agent, other session, workflow, task, cron job or loop); ask the reader to request it
+in the chat.
+Keep `act` for replies that need the reader's edit before they go.
+
 | Evidence | Fold and shape |
 |---|---|
 | worker sessions and current states | `workers.items`, `counts`, `total`, `omitted` |
@@ -263,6 +292,17 @@ a cell, or the whole `data` object for a script to draw. The record is the
 script's own words: draw it as text, and show its `at` so a stale poll reads as
 stale. Only a cron bound to you can write here, and it can never name who wrote.
 
+A record is not current just because it is the latest. Have the script pass
+`max_age_s` (about twice its interval) to `ctx.crew_log_append`; the row then
+carries `stale_after`, the gateway's write time plus that. When the job's run
+fails, the gateway adds `failed_at` and `last_error` to each record that job
+wrote, and lists the job in `custom.failures` even when it never landed a record.
+Bind the row, not only its `data`, and draw it as stale or failed, never as
+current, when `failed_at` is present or `Date.now()` is past `stale_after`. A
+record exactly at `stale_after` is still current. Both marks clear only when
+the job writes again, so a job that writes only on change stays marked failed
+until its next change; write each run if the page must show recovery.
+
 For a project fact absent from folds, first look for its recording tool or an
 existing project artifact. An agentic field can hold a verified snapshot as a
 number, text, boolean, array or object, as well as your own verdict. Label its
@@ -281,38 +321,9 @@ allowlist. Embedded imagery is an inline `data:` URL, in `view.html` or in
 `theme.css`; `theme.css` refuses a `url()` with an address, which would load
 nothing. A page cannot loosen the frame policy.
 
-The iframe has `allow-scripts` only, an opaque origin, and no access to the
-host's cookies, storage or DOM. If the owner's network policy withholds script,
-a `<noscript>` explanation can say that the view needs it. Start script-filled
-regions hidden and reveal them after drawing; an unfilled placeholder is not
-evidence about the person's work.
-
-Values arrive in three ways:
-
-1. `data-dashboard-field="name"` fills an element with text. Useful for a
-   scalar cell; arrays and objects appear as raw JSON through this path.
-2. `window.kirocrew.fields` holds the same declared values, with `agentic`,
-   `seq` and `missing` beside them.
-3. `window.kirocrew.subscribe(name, cb)` calls `cb(value, name)` immediately
-   and on each push. Its returned function unsubscribes. A chart or script-only
-   field needs no extra text binding or hidden sink.
-
-Subscribe during parse. The subscription survives a replaced fields object;
-zero is a present value and still reaches the callback. A failing callback
-leaves the others running. The `kirocrew-dashboard` event is also available,
-but only announces a refill rather than naming the field.
-
-Use `createElement` and `textContent` for recorded text. Inserting recorded
-strings as `innerHTML` would turn somebody's data into page markup. Numerical
-geometry comes from validated numbers. Bindings and graphics read the same
-source, and labels say which subset they describe.
-
-The host retains the last resolved field values, dims a cell named in
-`missing`, and shows the person no band; a field that does not resolve is
-reported to you in your `[DASHBOARD]` turn block. Draw no freshness or
-staleness badge of your own. Preserve the distinction rather than replacing an unread
-value with a made-up zero. Your words and graphics agree with the folded
-numbers; derive changing headlines from those values too.
+Read `references/frame-contract.md` (next to this file) before you write a
+page's script, data bindings or missing-value handling: what the frame runs,
+what it refuses, and how a page shows a value it does not have.
 
 ## 6. Theme and reach
 
@@ -320,7 +331,10 @@ The frame supplies `--bg`, `--bg-elevated`, `--card`, `--card-fg`, `--text`,
 `--text-strong`, `--muted`, `--border`, `--accent`, `--accent-subtle`, `--ok`,
 `--warn`, `--danger` and other host theme variables. Your CSS and `theme.tokens`
 can define custom properties too. An undefined variable uses its fallback;
-a defined custom variable is a normal design tool.
+a defined custom variable is a normal design tool. The frame marks its scheme
+on the body as `data-mode="light"` or `data-mode="dark"`; a Tailwind `dark:`
+utility and a `[data-mode=dark]` selector read it. No host element carries a
+class, so every class name is the page's own, `light` and `dark` included.
 
 Pair surface and text colours, either through host variables or your own
 scheme-aware definitions. Fixed colours can also form a readable self-contained
@@ -332,8 +346,16 @@ are CSS heuristics, not measured contrast failures. Inspect the named surface
 in both schemes while preserving the intended design.
 
 A page fits from 320px through an expanded view, with wrapping or disclosure
-for dense detail. A banner has space without covering data. Links use
-`target="_blank" rel="noopener noreferrer"`. Data-driven changes stay readable
+for dense detail. A banner has space without covering data. A link to a web
+page or a dashboard path (`/chat?sid=...`) uses `target="_blank"
+rel="noopener noreferrer"`; the host opens it after the person's click, a web
+page in a new tab and a dashboard page in place.
+On a Bot's Dashboard tab two forms open in the Bot's side panel instead:
+`/artifacts/<slug>` for a saved artifact, and the absolute path of a file in
+the Bot's workspace (`/home/.../drafts/receipt.md`, percent-encoded where
+needed), each with that same `target="_blank"`. A path outside the workspace
+opens nothing.
+Data-driven changes stay readable
 while ambient layers give the page continuity. When a bound value moves or a
 new item lands, the `living-ui` skill says how that motion should feel. Skip
 the idle tour it describes for explainers: this page stays open all day.

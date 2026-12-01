@@ -17,7 +17,7 @@ const toggle = vi.hoisted(() => vi.fn())
 vi.mock('../../hooks/useBottomTerminal', () => ({ toggleBottomTerminal: toggle }))
 
 const shell = {
-  terminalEnabled: true, terminalPoppedOut: false, bottomTerminalOpen: false, activeSlotProject: '/proj',
+  terminalEnabled: true, terminalPoppedOut: false, bottomTerminalOpen: false, getActiveSlotProject: () => '/proj',
   hasRenderableMobileConnect: true, mobileConnectOpen: false, setMobileConnectOpen: vi.fn(), allAppGroup: [],
 } as unknown as AppShell
 
