@@ -36,7 +36,7 @@ import {
   CREW_BOARD_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
   setSearchStyle, setSidebarMembership, useLayoutEditing, useSearchStyle, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
-import { appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, freeRowNear, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
+import { appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
 import { zoneLabel } from './barItems'
 import { offersStyle } from './barStyleChooser'
 import { hideFromCanvas, noteMoved, restoreLayout, snapshotLayout, trackMove, type LayoutSnapshot } from './dragOnlyEdit'
@@ -95,7 +95,7 @@ export function moveInto(id: string, zone: ShellZone, at: 'start' | 'end' | numb
   if (zone === 'top' || zone === 'bottom') {
     if (at === 'start') placeInGroup(zone, id, 'left', 0)
     else if (typeof at === 'object') placeInGroup(zone, id, at.group, at.index)
-    else placeInGroup(zone, id, ADD_GROUP[zone])
+    else placeInGroup(zone, id)
     return
   }
   if (typeof at === 'object') at = 'end'
@@ -130,7 +130,8 @@ export function spotOf(id: string): ItemSpot | null {
  *  When that spot is taken now, the nearest free spot in the same area. */
 export function putBack(id: string, spot: ItemSpot): void {
   if (spot.zone !== 'sidebar') { moveInto(id, spot.zone, { group: spot.group ?? ADD_GROUP[spot.zone], index: spot.pos }); return }
-  moveInto(id, spot.zone, freeRowNear(sidebarGroups, id, spot.pos))
+  // Note 79: back to its exact row, pushing the rows that closed up back down.
+  moveInto(id, spot.zone, spot.pos)
 }
 
 /** One step in a direction from `zone`; returns the zone it ended in, or null.
@@ -255,8 +256,11 @@ function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
  * collapsed sidebar, the arrows stacked on the row's left edge and "⋯" on its
  * right, either side of the centred icon.
  */
-export function ItemMoreButton({ id, zone, label, narrow = false, inline = false }: {
+export function ItemMoreButton({ id, zone, label, narrow = false, inline = false, inRow = false }: {
   id: string; zone: ShellZone; label: string; narrow?: boolean
+  /** Note 82: inside a More list, the controls sit in the item's own row (its
+   *  right end, on the list's colour), so they never cover the next row. */
+  inRow?: boolean
   /** Option 1's bars: a flex sibling inside the cell, in space kept for it. */
   inline?: boolean
 }) {
@@ -337,6 +341,7 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   // outside the bar, under the item (above it in the bottom bar), so they
   // take no room in the bar and never cover an icon. Still each its own Tab
   // stop right after the item.
+  if (inRow) return <span className={`${fade} right-1 top-1/2 -translate-y-1/2 z-10 items-center gap-0.5 rounded-md bg-bg-elevated pl-1`} data-testid="layout-item-controls">{arrows}{more}</span>
   // Note 41: the sidebar logo keeps its in-row controls (it has its own grip).
   if (inline && !inBar) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
   if (inline) {

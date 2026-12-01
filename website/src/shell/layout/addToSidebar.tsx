@@ -24,6 +24,9 @@ import { readEditOption } from '../../lib/editOption'
 import { announceLayout, isLayoutEditing, moveItem, readShellPlacement } from '../../lib/shellLayout'
 import { noteMoved, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
 import { spotOf } from './keyboardMove'
+import { groupOf } from '../../lib/barGroups'
+import { useAboveComposer } from './aboveComposer'
+
 
 /** Whether `id` is a row of the sidebar now. */
 export const isInSidebar = (id: string) => readRailLayout().groups.some(g => g.items.includes(id))
@@ -57,7 +60,9 @@ export function addToSidebar(id: string, label: string): boolean {
     return true
   }
   const p = readShellPlacement()
-  const fromBar = p.top.includes(id) || p.bottom.includes(id)
+  // Note 84: "moved" only when it was really drawn in a bar's group;
+  // an item that was nowhere before is "added".
+  const fromBar = (p.top.includes(id) && !!groupOf('top', id)) || (p.bottom.includes(id) && !!groupOf('bottom', id))
   const before = snapshotLayout()
   moveItem(id, 'sidebar')
   setAdded({ label, before, at: Date.now(), moved: fromBar })
@@ -84,6 +89,7 @@ export function SidebarAddedNotice() {
   const [said, setSaid] = useState('')
   const [paused, setPaused] = useState(false)
   const phone = useIsMobile()
+  const bottom = useAboveComposer(phone ? 'calc(env(safe-area-inset-bottom, 0px) + 72px)' : '24px', !!a)
   useEffect(() => {
     const sync = () => setA(added)
     window.addEventListener(EVENT, sync)
@@ -108,8 +114,9 @@ export function SidebarAddedNotice() {
           onFocus={() => setPaused(true)}
           onBlur={() => setPaused(false)}
           // Note 54: on a phone it sits above the bottom bar and the safe area.
-          style={phone ? { bottom: 'calc(env(safe-area-inset-bottom, 0px) + 72px)' } : undefined}
-          className="fixed bottom-6 left-1/2 z-[90] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
+          // Note 85: and always above the chat composer.
+          style={{ bottom }}
+          className="fixed left-1/2 z-[90] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
         >
           <PanelLeft size={14} aria-hidden="true" className="shrink-0 text-muted" />
           <span className="min-w-0 truncate">{i18nT(a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar', { item: a.label })}</span>

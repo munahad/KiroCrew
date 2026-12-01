@@ -10,7 +10,7 @@
  * its order. The drop itself is caught by the bar's outline (layoutZones.tsx)
  * or the sidebar's drag (railGroups).
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GripVertical, MoreHorizontal } from 'lucide-react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
@@ -86,6 +86,7 @@ function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPoi
   onPointerEnter: () => void; onPointerLeave: () => void; onPick: () => void; children: ReactNode
 }) {
   const kbd = useLayoutItemProps(id, zone, label)
+  const inMoreList = useContext(InMoreList)
   // Option 1 draws its handle with the item's other controls, outside the bar (note 19).
   const grip = inline ? null : <GripVertical size={12} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100" />
   return (
@@ -94,7 +95,8 @@ function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPoi
       onPointerEnter={editing ? onPointerEnter : undefined}
       onPointerLeave={editing ? onPointerLeave : undefined}
       data-bar-item={id}
-      className={`relative flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''}`}
+      // In a More list the row, not the cell, places the controls (note 82).
+      className={`${inMoreList ? '' : 'relative'} flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''}`}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
           path (Space, arrows, Delete, Shift+F10); lint cannot see the spread role. */}
@@ -116,10 +118,13 @@ function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPoi
           ? <span className={`flex h-full min-w-0 flex-1 items-center justify-center rounded-md group-hover/edit:bg-bg-hover ${chip ? 'border border-border bg-bg' : ''}`}>{children}</span>
           : children}
       </div>
-      {editing && (inline || controls) && <ItemMoreButton id={id} zone={zone} label={label} inline={inline} />}
+      {editing && (inline || controls) && <ItemMoreButton id={id} zone={zone} label={label} inline={inline} inRow={inMoreList} />}
     </div>
   )
 }
+
+/** Note 82: set inside a More list, whose rows draw their controls in-row. */
+const InMoreList = createContext(false)
 
 /** Each item's drawn width in a bar, by bar, mode and id (px). */
 const MEASURED: Record<string, number> = {}
@@ -235,8 +240,8 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
               if (editing) {
                 const name = nameOf(id)
                 return (
-                  <div key={id} className="flex h-9 min-w-0 items-center gap-2 px-1">
-                    {renderCell(id)}
+                  <div key={id} className="group/listrow relative flex h-9 min-w-0 items-center gap-2 px-1 pr-20">
+                    <InMoreList.Provider value>{renderCell(id)}</InMoreList.Provider>
                     {name && <span aria-hidden="true" className="min-w-0 truncate text-[13px] text-text">{name}</span>}
                   </div>
                 )
@@ -502,7 +507,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     if (g !== 'right' && moreBtn) out.push(moreBtn)
     // "+" (option 1): where a click adds, the end of this bar's add group.
     if (dragOnly && drag.id === null && g === ADD_GROUP[zone]) {
-      out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id, ADD_GROUP[zone])} className="shrink-0" />)
+      out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id)} className="shrink-0" />)
     }
     const empty = list.length === 0
     return (

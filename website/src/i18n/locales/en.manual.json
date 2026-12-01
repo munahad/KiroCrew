@@ -4172,7 +4172,7 @@
       "load_failed": "Couldn't check this chat for agent questions. Retrying."
     },
     "pinSurfaceButton": {
-      "pin_limit_reached": "Maximum {{n}} sidebar pins - unpin one first"
+      "pin_limit_reached": "The sidebar holds at most {{n}} added items. Remove one first"
     },
     "sessionControlHost": {
       "controls_unavailable": "Session controls unavailable",
@@ -5648,7 +5648,7 @@
     "layout_fixed_sidebar": "Can't move",
     "layout_restored": "{{item}} put back",
     "layout_remove_all_from": "Remove all from {{place}}",
-    "layout_unpin_sidebar": "Unpin from sidebar",
+    "layout_unpin_sidebar": "Remove from sidebar",
     "demo_app_design_critique": "Design Critique",
     "demo_app_dev_fleet": "Dev Fleet",
     "demo_tool_feature_2": "Feature 2"
@@ -8275,8 +8275,8 @@
       }
     },
     "libraryPage": {
-      "pin": "Pin",
-      "pin_to_sidebar": "Pin {{name}} to the sidebar",
+      "pin": "Add to sidebar",
+      "pin_to_sidebar": "Add {{name}} to the sidebar",
       "tile_actions": "Actions for {{name}}",
       "tile_details": "Details",
       "tile_unavailable": "Unavailable",
@@ -8286,8 +8286,8 @@
       "tile_unpinned": "Not in sidebar",
       "section_enabled": "Enabled",
       "section_disabled": "Disabled",
-      "unpin": "Unpin",
-      "unpin_from_sidebar": "Unpin {{name}} from the sidebar",
+      "unpin": "Remove from sidebar",
+      "unpin_from_sidebar": "Remove {{name}} from the sidebar",
       "installed_apps": "Installed apps"
     },
     "logsPage": {

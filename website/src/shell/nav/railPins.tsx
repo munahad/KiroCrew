@@ -4,6 +4,8 @@
  * exists; one that is gone (a deleted session, a removed Mate, a roster still
  * loading) is skipped but kept in the layout, like an unavailable route.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useCallback, useMemo, type ComponentProps, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -72,7 +74,7 @@ export function PinnedRailGroups({ available, meta, renderItem, collapsed, onNav
     const s = slotOf(id)
     if (s) return { label: s.title || s.key, icon: <MessageSquare size={16} /> }
     const m = mateOf(id)
-    if (m) return { label: m.name, icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> }
+    if (m) return { label: crewDisplayName(m as never), icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> }
     return meta(id)
   }, [slotOf, mateOf, meta])
 
@@ -96,7 +98,7 @@ export function PinnedRailGroups({ available, meta, renderItem, collapsed, onNav
       return (
         <NavItem
           path={`/chat?sid=${encodeURIComponent(s.key)}`}
-          label={label ?? (s.title || s.key)}
+          label={label ?? sessionDisplayTitle(s)}
           icon={<MessageSquare size={16} />}
           active={onChat && activeSlot === s.key}
           collapsed={narrow}
@@ -110,7 +112,7 @@ export function PinnedRailGroups({ available, meta, renderItem, collapsed, onNav
     if (m) return (
       <NavItem
         path={`/members?${MEMBER_PARAM}=${encodeURIComponent(m.name)}`}
-        label={label ?? m.name}
+        label={label ?? crewDisplayName(m as never)}
         icon={<CrewAvatar seed={m.name} avatar={m.avatar} size={narrow ? 20 : 18} state={m.running ? 'working' : 'idle'} />}
         active={onMembers && openMate === m.name}
         collapsed={narrow}

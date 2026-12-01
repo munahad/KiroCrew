@@ -5,6 +5,7 @@
  * toggles act instead of navigating. `useBarItemMeta` adds the items that need
  * live data: installed apps, single mates and pinned sessions.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { useCallback, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Boxes, CalendarCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal } from 'lucide-react'
@@ -58,7 +59,7 @@ export function useBarItemMeta(apps: readonly { id: string; label: string; icon:
     if (base) return base
     if (id.startsWith(MATE_PIN_PREFIX)) {
       const m = roster?.find(x => x.slug === id.slice(MATE_PIN_PREFIX.length))
-      return m ? { label: m.name, icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={size} />, path: `/members?${MEMBER_PARAM}=${encodeURIComponent(m.name)}` } : null
+      return m ? { label: crewDisplayName(m as never), icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={size} />, path: `/members?${MEMBER_PARAM}=${encodeURIComponent(m.name)}` } : null
     }
     if (id.startsWith(SESSION_PIN_PREFIX)) {
       const s = slots.find(x => x.key === id.slice(SESSION_PIN_PREFIX.length))

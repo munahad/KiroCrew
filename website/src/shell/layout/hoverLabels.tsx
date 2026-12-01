@@ -15,7 +15,8 @@
  * In option 1's edit mode (checkpoint 56) every item names itself on hover or
  * keyboard focus, in the same label, ABOVE the item, so it never covers the
  * item's handle or its ‹ › ⋯ beside it. In the top bar, with no room above,
- * it shows below the bar instead.
+ * it shows below the bar instead. A sidebar row's label shows to the right of
+ * the sidebar (note 86), where the sidebar's edge cannot clip it.
  */
 import { useEffect, useState } from 'react'
 
@@ -57,9 +58,17 @@ export function HoverLabels() {
       const text = item.getAttribute('aria-label') ?? ''
       if (!text) { hide(); return }
       // The whole cell or row (item, handle and controls), so the label clears them all.
-      const box = (item.closest('[data-bar-item], [data-column-row], [data-testid="sidebar-logo-item"]') ?? item).getBoundingClientRect()
-      const below = box.top < 36
+      const cell = item.closest('[data-bar-item], [data-column-row], [data-testid="sidebar-logo-item"]') ?? item
+      const box = cell.getBoundingClientRect()
       window.clearTimeout(timer)
+      // Note 86: a sidebar row names itself to the right of the sidebar, so
+      // the sidebar's edge never clips the label (Account & Settings).
+      if (!cell.matches('[data-bar-item]')) {
+        const edge = (cell.closest('nav, aside') ?? cell).getBoundingClientRect().right
+        timer = window.setTimeout(() => setTip({ text, x: Math.max(edge, box.right) + 8, y: box.top + box.height / 2, side: 'right' }), 250)
+        return
+      }
+      const below = box.top < 36
       timer = window.setTimeout(() => setTip({ text, x: box.left + box.width / 2, y: below ? box.bottom + 6 : box.top - 6, side: below ? 'below' : 'above' }), 250)
     }
     const over = (e: PointerEvent) => { if (e.target instanceof Element) show(e.target) }

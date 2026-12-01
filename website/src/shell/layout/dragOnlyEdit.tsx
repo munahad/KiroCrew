@@ -34,6 +34,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { shellItemMeta } from './shellItems'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
+import { useAboveComposer } from './aboveComposer'
 
 /** True while Edit layout is on and option 1 (on the window) is the one shown. */
 export function useDragOnlyEditing(): boolean {
@@ -289,6 +290,7 @@ export function DragOnlyBar() {
   const [shownAt, setShownAt] = useState<number | null>(null)
   const [paused, setPaused] = useState(false)
   useEffect(() => { setShownAt(last ? Date.now() : null) }, [last])
+  const aboveComposer = useAboveComposer(`${STATUS_BAR_EDIT_HEIGHT + 36}px`, on)
   useEffect(() => {
     if (shownAt === null || paused) return
     const t = window.setTimeout(() => setShownAt(null), UNDO_MS)
@@ -309,7 +311,8 @@ export function DragOnlyBar() {
         className="pointer-events-none fixed right-0 z-[60] flex flex-col items-center gap-2 px-4"
         // Above the bottom bar (drawn while editing, 42px), with room between for
         // the bottom-bar items' arrows and "⋯", which show just above them.
-        style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}
+        // Note 85: and above the chat composer, so Undo never covers it.
+        style={{ left: railWidth, bottom: aboveComposer }}
       >
         {last && shownAt !== null && <UndoMessage stack={stack} onPause={setPaused} />}
         <div

@@ -15,6 +15,7 @@
  * Rendered by RailGroups, which owns the sidebar data the list needs, and
  * portaled to the body so it floats over the page area only.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { shellItemMeta } from './shellItems'
@@ -302,7 +303,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     for (const id of [...groups.flatMap(g => g.items), ...hidden, ...placement.top, ...placement.bottom, ...(phone ? phoneLayout.extra : [])]) {
       if (!isEntityPin(id) && !isWindowToggle(id) && !IN_YOU_MENU.includes(id)) add(id, meta(id))
     }
-    for (const m of roster ?? []) add(matePinId(m.slug), { label: m.name, icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> })
+    for (const m of roster ?? []) add(matePinId(m.slug), { label: crewDisplayName(m as never), icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> })
     for (const s of slots) add(sessionPinId(s.key), { label: s.title || s.key, icon: <MessageSquare size={16} /> }, s.key.slice(-6), sessionRecency(s))
     return out
   }, [groups, hidden, meta, placement.top, placement.bottom, roster, slots, terminalEnabled, phone, phoneLayout.extra])
@@ -401,7 +402,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     } else if (to === 'top' || to === 'bottom') {
       // Into a bar at the end of its add group (note 2b), through the bar's
       // own path, so the item takes that bar's Show setting.
-      placeInGroup(to, id, ADD_GROUP[to])
+      placeInGroup(to, id)
     } else {
       moveItem(id, to === 'none' ? null : to)
     }
@@ -505,7 +506,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
             >
               {/* The one landing line, in the gap above or below this row. */}
               {rowAt?.id === x.id && (
-                <span aria-hidden="true" data-testid="layout-list-drop-line" className={`pointer-events-none absolute left-2 right-2 h-[2px] rounded-full bg-accent ${rowAt.before ? '-top-px' : '-bottom-px'}`} />
+                <span aria-hidden="true" data-testid="layout-list-drop-line" className={`pointer-events-none absolute left-2 right-2 h-[2px] rounded-full bg-text/70 ${rowAt.before ? '-top-px' : '-bottom-px'}`} />
               )}
               <div className="relative flex items-center gap-2">
               {/* The grip overlays the row's left padding on hover instead of
@@ -894,7 +895,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
         className={`group/tile relative flex flex-col items-center gap-1.5 rounded-xl px-1.5 pt-7 pb-2 text-center cursor-grab active:cursor-grabbing ${open ? 'bg-bg-hover ring-1 ring-accent' : 'hover:bg-bg-hover'}`}
       >
         {tileAt?.id === x.id && (
-          <span aria-hidden="true" className={`pointer-events-none absolute top-1 bottom-1 w-[3px] rounded-full bg-accent ${tileAt.before ? '-left-[3px]' : '-right-[3px]'}`} />
+          <span aria-hidden="true" className={`pointer-events-none absolute top-1 bottom-1 w-[3px] rounded-full bg-text/70 ${tileAt.before ? '-left-[3px]' : '-right-[3px]'}`} />
         )}
         <span className={`flex h-10 w-10 items-center justify-center rounded-lg border bg-bg text-text [&_svg]:h-[18px] [&_svg]:w-[18px] ${section === 'none' ? 'border-dashed border-border text-muted' : 'border-border'}`}>
           {x.meta.icon}
@@ -948,7 +949,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     return (
       <OverlayPortal>
         {live}
-        {canvasLine && <span aria-hidden="true" data-testid="tiles-canvas-line" className="pointer-events-none fixed z-[9998] rounded-full bg-accent" style={canvasLine} />}
+        {canvasLine && <span aria-hidden="true" data-testid="tiles-canvas-line" className="pointer-events-none fixed z-[9998] rounded-full bg-text/70" style={canvasLine} />}
         <div
           className="pointer-events-none fixed right-0 z-[60] flex justify-center px-[clamp(12px,3vw,40px)]"
           style={{ left: railWidth, top: tileFrame?.top ?? 88, bottom: tileFrame?.bottom ?? 68 }}

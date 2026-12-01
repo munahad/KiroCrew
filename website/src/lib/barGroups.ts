@@ -113,7 +113,12 @@ export function groupOf(zone: BarZone, id: string): { group: BarGroup; index: nu
 /** Put `id` into `group` of `zone` at `index` (its end when omitted). It
  *  joins the bar if it was not in it. Refused moves (the logo into the bottom
  *  bar, say) change nothing. `index` counts the group's other items. */
-export function placeInGroup(zone: BarZone, id: string, group: BarGroup = ADD_GROUP[zone], index?: number): void {
+export function placeInGroup(zone: BarZone, id: string, groupArg?: BarGroup, index?: number): void {
+  // Note 87 (checkpoint 69): with no spot given ("Move to Top bar", "+"), the
+  // logo leads the top bar's Left group; every other item joins the add group.
+  const logoFirst = groupArg === undefined && index === undefined && id === LOGO_ITEM && zone === 'top'
+  const group: BarGroup = logoFirst ? 'left' : groupArg ?? ADD_GROUP[zone]
+  if (logoFirst) index = 0
   if (!placesOf(id).includes(zone)) return
   if (!barIds(zone).includes(id)) {
     arriveInBar(zone, id)

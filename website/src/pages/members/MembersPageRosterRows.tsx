@@ -12,6 +12,7 @@
  * Crewmates page in its "See what it looks like" dialog. A visible change here
  * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { MoreHorizontal, Plus } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import { AddToSidebarItem } from '../../shell/layout/addToSidebar'
@@ -196,7 +197,7 @@ export function MemberRow({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[200px]">
-            <AddToSidebarItem id={matePinId(view.slug)} label={view.name} Item={DropdownMenuItem as never} />
+            <AddToSidebarItem id={matePinId(view.slug)} label={crewDisplayName(view as never)} Item={DropdownMenuItem as never} />
           </DropdownMenuContent>
         </DropdownMenu>
         {/* The star the switcher's rows draw too: one control, one write. */}

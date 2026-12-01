@@ -138,6 +138,37 @@ export function placeInSidebar(ids: readonly string[], id: string, row: number):
   return out
 }
 
+/**
+ * Checkpoint 69 (note 79): items left the column (`gone`, from the previous
+ * list `before`). The rows directly under each one move up a row, as a list
+ * closes up, so its row leaves no hole. Only the run of rows touching the
+ * hole moves: a gap the person made on purpose (an empty row above "You",
+ * say) stays. Writes the new rows; returns whether anything moved.
+ */
+export function closeSidebarHoles(before: readonly string[], gone: readonly string[]): boolean {
+  if (gone.length === 0) return false
+  const stored = { ...readSidebarRows() }
+  const at = resolveColumn(before, stored, rowCount)
+  let now = before.filter(id => !gone.includes(id))
+  let moved = false
+  // Highest hole first, so the rows of a lower hole are read before they move.
+  for (const g of [...gone].filter(id => id in at).sort((a, b) => at[b] - at[a])) {
+    let row = at[g] + 1
+    const byRow = new Map(now.map(id => [at[id], id]))
+    while (byRow.has(row)) {
+      const id = byRow.get(row)!
+      // Foot rows follow the column's end by themselves unless pinned.
+      if (id in stored) { stored[id] = row - 1; moved = true }
+      at[id] = row - 1
+      row++
+    }
+    delete stored[g]
+    now = now.filter(id => id !== g)
+  }
+  if (moved || gone.some(id => id in readSidebarRows())) writeSidebarRows(stored)
+  return moved
+}
+
 /** The ids in the order the column draws them, top to bottom. */
 export function columnOrder(ids: readonly string[], rows: Rows = readSidebarRows(), n = rowCount): string[] {
   const at = resolveColumn(ids, rows, n)

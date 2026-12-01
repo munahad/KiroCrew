@@ -20,7 +20,7 @@ import { RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/
 import {
   LOGO_ITEM, announceLayout, isWidgetItem, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
-import {
+import { closeSidebarHoles,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
 } from '../../lib/sidebarGrid'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
@@ -110,6 +110,18 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     : footAt < 0 ? [...ids, ...tools] : [...ids.slice(0, footAt), ...tools, ...ids.slice(footAt)]
   const isFoot = (id: string) => isFootItem(id) || tools.includes(id)
   registerSidebarGroups(groups)
+  // Note 79: a row that left the column closes up (closeSidebarHoles). Read
+  // from the list as last drawn, so it works for every way an item leaves.
+  const lastIds = useRef<string[] | null>(null)
+  const idsKey = ids.join('\n')
+  useEffect(() => {
+    const before = lastIds.current
+    lastIds.current = ids
+    if (!before) return
+    const gone = before.filter(id => !ids.includes(id))
+    if (gone.length) closeSidebarHoles(before, gone)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idsKey])
 
   // How many rows fit in the sidebar's scroll frame, and how tall one is.
   const [pitch, setPitch] = useState(DEFAULT_PITCH)

@@ -17,6 +17,7 @@
  * session). Each group is a listbox group named by its heading, so screen
  * readers hear it; Up and Down move through all of them as one list.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowLeftRight, Bell, Fullscreen, MessageSquare, PanelLeft, Plug, Plus, Search, SquareTerminal } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -56,7 +57,7 @@ interface AddItem { id: string; label: string; icon: ReactNode; group: AddGroup;
 
 /** Bots and sessions the lists can offer (note 37), read by the list itself. */
 export interface AddEntities {
-  bots: readonly { slug: string; name: string; avatar?: unknown }[]
+  bots: readonly { slug: string; name: string; avatar?: unknown; display_name?: string }[]
   sessions: readonly { key: string; title?: string; last_activity_ts?: string; last_ts?: string; created?: string }[]
 }
 const NO_ENTITIES: AddEntities = { bots: [], sessions: [] }
@@ -102,7 +103,7 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
     if (m && !out.some(x => x.label === m.label)) add(id, m.label, m.icon, 'apps')
   }
   // Note 37: every Bot, and every session (the list cuts them to the recent few).
-  for (const b of entities.bots) add(matePinId(b.slug), b.name, <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
+  for (const b of entities.bots) add(matePinId(b.slug), crewDisplayName(b as never), <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
   // Note 43: an untitled session shows the untitled label, never its key.
   for (const x of entities.sessions) add(sessionPinId(x.key), sessionDisplayTitle(x), <MessageSquare size={16} />, 'sessions', { recency: sessionRecency(x), detail: x.key.slice(-6) })
   return out

@@ -427,16 +427,17 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     return () => window.removeEventListener('dragend', clear)
   }, [])
 
-  const chip = (id: string, zone: ShellZone) => {
+  const chip = (id: string, zone: ShellZone, named = false) => {
     const x = byId.get(id)
     if (!x) return null
-    const compact = zone !== 'sidebar' && iconOnly(id)
+    // Note 83: a More list names every chip, as the real More list does.
+    const compact = !named && zone !== 'sidebar' && iconOnly(id)
     const on = selected === id || menu?.id === id
     const lit = hot === id
     return (
       <span
         key={id}
-        className={`group/chip relative flex min-w-0 shrink-0 ${zone === 'sidebar' ? 'w-full' : 'max-w-[132px]'}`}
+        className={`group/chip relative flex min-w-0 shrink-0 ${zone === 'sidebar' || named ? 'w-full' : 'max-w-[132px]'}`}
         onPointerEnter={() => setHot(id)}
         onPointerLeave={() => setHot(h => (h === id ? null : h))}
       >
@@ -612,11 +613,11 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             role="group"
             aria-label={i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })}
             data-testid={`preview-more-list-${zone}`}
-            className="fixed z-[87] flex min-w-[160px] flex-col gap-1 rounded-lg border border-border bg-bg-elevated p-1.5 shadow-xl"
+            className="fixed z-[87] flex w-max min-w-[160px] max-w-[260px] flex-col gap-1 rounded-lg border border-border bg-bg-elevated p-1.5 shadow-xl"
             data-preview-more-list=""
             style={(() => { const r = moreButton(moreOpen)?.getBoundingClientRect(); return { left: r?.left ?? 0, top: (r?.bottom ?? 0) + 4 } })()}
           >
-            {[...new Set([...more[zone][moreOpen.group], ...own[moreOpen.group].more])].filter(id => ids.includes(id)).map(id => chip(id, zone))}
+            {[...new Set([...more[zone][moreOpen.group], ...own[moreOpen.group].more])].filter(id => ids.includes(id)).map(id => chip(id, zone, true))}
           </div>
         )}
         {/* After the Right group, like the real bar's fixed controls. */}
