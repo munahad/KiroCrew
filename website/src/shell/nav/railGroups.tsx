@@ -16,7 +16,7 @@ import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
-  HISTORY_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, announceLayout, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
+  HISTORY_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
   setChromeDrag, setLayoutEditing, useChromeDrag, useLayoutEditing, type SidebarMembership,
 } from '../../lib/shellLayout'
 import { styleInBar } from '../../lib/barGrid'
@@ -31,7 +31,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 /** No drag sensors: the phone's drawer rows do not drag. */
 const NO_SENSORS: ReturnType<typeof useDndSensors> = []
 
-import { zoneLabel } from '../layout/barItems'
+import { announceMoved } from '../layout/keyboardMove'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from './railSettingsFlyout'
 import { RAIL_PIN_DROP_HOST_ID, useRailNativeDrop } from './railPinDrop'
 import { RailRenameInput } from './railRename'
@@ -305,7 +305,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       const id = String(e.active.id)
       haptic('light')
       placeInGroup(t.bar, id, t.spot?.group, t.spot?.index)
-      announceLayout(i18nT('nav.layout_moved', { item: shellItemMeta(id)?.label ?? id, place: zoneLabel(t.bar) }))
+      announceMoved(shellItemMeta(id)?.label ?? id, t.bar, id)
       return
     }
     const { active, over } = e

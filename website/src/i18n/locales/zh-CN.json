@@ -10471,6 +10471,7 @@
     "layout_moved_group": "{{item}} 已移到{{place}}（{{group}}）",
     "layout_bar_more": "更多",
     "layout_bar_more_menu": "{{place}}中的更多项",
+    "layout_bar_more_in": "{{place}}（{{group}}）中的更多项",
     "layout_removed": "已从布局中移除 {{item}}",
     "layout_reset_done": "布局已恢复默认",
     "layout_categories": "类别",

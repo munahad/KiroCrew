@@ -45,7 +45,7 @@ import { offersStyle } from './barStyleChooser'
 import { restoreLayout, snapshotLayout } from './dragOnlyEdit'
 import { FixedLock, FixedLockLabel } from './fixedLock'
 import { safeGetItem } from '../../utils/safeStorage'
-import { announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
+import { announceMoved, announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
 import { GROUP_JUSTIFY, GROUP_TRACKS, GroupDropLine, groupLabel } from './barGridView'
 import type { Candidate } from './layoutEditPanel'
 
@@ -163,7 +163,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   /* ── Moves ── */
 
   /** Drop `id` on `zone`: in a bar at `index` of `group` (note 2), in the
-   *  sidebar before the item at `index` of the drawing's order. */
+   *  sidebar before the item at `index` of the drawing's order, which still
+   *  holds `id` itself while it is dragged (the drop line counts the same). */
   const dropAt = (id: string, zone: ShellZone, index: number, group?: BarGroup) => {
     // Refuse what the item may not do (the logo in a bar).
     if (!placesOf(id).includes(zone)) return
@@ -172,10 +173,14 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     if (zone === 'top' || zone === 'bottom') moveInto(id, zone, group ? { group, index } : 'end')
     else if (isWindowToggle(id)) dropToggleInSidebar(id, index)
     else {
-      const before = inZone(zone).filter(x => x !== id)[index]
+      // The index counts `id` when it sits above the spot: convert it to an
+      // index among the other items, as blockedAt does (review item 1).
+      const order = inZone(zone)
+      const others = order.filter(x => x !== id)
+      const before = others[order.slice(0, index).filter(x => x !== id).length]
       moveInto(id, 'sidebar', before ? (spotOf(before)?.pos ?? 'end') : 'end')
     }
-    announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: zoneLabel(zone) }))
+    announceMoved(labelOf(id), zone, id)
     setSelected(id)
   }
   /** The sidebar draws window toggles (Terminal) in their own rows just
@@ -187,9 +192,11 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     const start = first < 0 ? order.length : first
     return { start, end: start + tools.length, tools }
   }
+  /** `index` is in the drawing's order (with `id`), as the drop line. */
   const dropToggleInSidebar = (id: string, index: number) => {
     const { start, end } = toggleRange(id)
-    const at = Math.max(start, Math.min(end, index)) - start
+    const k = inZone('sidebar').slice(0, index).filter(x => x !== id).length
+    const at = Math.max(start, Math.min(end, k)) - start
     moveItem(id, 'sidebar')
     // Then step it to its spot among the tool rows (moveWithinBar underneath).
     let i = readShellPlacement().side.indexOf(id)
@@ -256,6 +263,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       e.stopPropagation()
       if (confirming) stay()
       else if (menu) { const id = menu.id; setMenu(null); focusItem(id) }
+      else if (moreOpen) closeMore(true)
       else if (selected) setSelected(null)
       else leave()
       return
@@ -282,8 +290,35 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   const drag = useChromeDrag()
   // The real bars' More (overflow): the same groups show a More chip here.
   const more = { top: useBarMore('top'), bottom: useBarMore('bottom') }
-  const [moreOpen, setMoreOpen] = useState<{ zone: 'top' | 'bottom'; group: BarGroup; x: number; y: number } | null>(null)
+  const [moreOpen, setMoreOpen] = useState<{ zone: 'top' | 'bottom'; group: BarGroup } | null>(null)
   useEffect(() => { if (drag.id === null) return; const t = window.setTimeout(() => setMoreOpen(null), 0); return () => window.clearTimeout(t) }, [drag.id])
+  const moreButton = (o: { zone: string; group: string }) => dialogRef.current?.querySelector<HTMLElement>(`[data-testid="preview-more-${o.zone}-${o.group}"]`) ?? null
+  const closeMore = (focusButton: boolean) => {
+    const b = moreOpen && focusButton ? moreButton(moreOpen) : null
+    setMoreOpen(null)
+    b?.focus()
+  }
+  // The open list follows its button when the drawing scrolls, closes on a
+  // press outside it, and takes focus on its first chip (review item 6).
+  const [, setMoreTick] = useState(0)
+  useEffect(() => {
+    if (!moreOpen) return
+    const bump = () => setMoreTick(t => t + 1)
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null
+      if (t?.closest('[data-preview-more-list]') || t?.closest('[data-testid^="preview-more-"]') || t?.closest('[data-testid="preview-chip-menu"]')) return
+      setMoreOpen(null)
+    }
+    window.addEventListener('scroll', bump, true)
+    window.addEventListener('resize', bump)
+    window.addEventListener('pointerdown', away, true)
+    requestAnimationFrame(() => dialogRef.current?.querySelector<HTMLElement>('[data-preview-more-list] [data-preview-chip]')?.focus())
+    return () => {
+      window.removeEventListener('scroll', bump, true)
+      window.removeEventListener('resize', bump)
+      window.removeEventListener('pointerdown', away, true)
+    }
+  }, [moreOpen])
   /** A bar's drop spot: the group under the pointer and the index in it. */
   const barSpot = (e: DragEvent, id: string | null) => groupSpotIn(e.currentTarget as HTMLElement, e.clientX, id, 'data-preview-chip')
   const indexAt = (e: DragEvent, zone: ShellZone) => {
@@ -299,10 +334,17 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     // so its line shows there too: where it shows is where it lands.
     const id = readChromeDrag().id
     if (vertical && id && isWindowToggle(id)) {
+      // Clamp among the other items, then back to the drawing's order (with
+      // `id`), which the drop line and dropToggleInSidebar both use.
+      const order = inZone('sidebar')
       const { start, end } = toggleRange(id)
-      const others = chips.map(c => c.dataset.previewChip).filter(x => x !== id)
-      const before = others.slice(0, index).length
-      return Math.max(start, Math.min(end, before))
+      const k = Math.max(start, Math.min(end, order.slice(0, index).filter(x => x !== id).length))
+      let f = 0
+      for (let c = 0; f < order.length; f++) {
+        if (c === k) break
+        if (order[f] !== id) c++
+      }
+      return f
     }
     return index
   }
@@ -320,6 +362,10 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       // A spot the item may not take: no landing line, and no preventDefault,
       // so the browser shows its not-allowed pointer (⊘).
       if (blockedAt(zone, indexAt(e, zone), readChromeDrag().id)) { if (over) setOver(null); return }
+      // A bar the item may not go to (the logo in the bottom bar): the same
+      // ⊘ and no lit group as the real bars (review item 3).
+      const refused = readChromeDrag().id
+      if (refused && !placesOf(refused).includes(zone)) { if (over) setOver(null); return }
       e.preventDefault()
       e.dataTransfer.dropEffect = 'move'
       if (zone !== 'sidebar') {
@@ -406,7 +452,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     )
   }
   const line = (vertical: boolean) => (
-    <span aria-hidden="true" className={`shrink-0 rounded-full bg-accent ${vertical ? 'h-0.5 w-full' : 'h-5 w-0.5'}`} />
+    <span aria-hidden="true" data-testid="preview-drop-line" className={`shrink-0 rounded-full bg-accent ${vertical ? 'h-0.5 w-full' : 'h-5 w-0.5'}`} />
   )
   /** An item no editor moves (the Crews switcher, the collapse button): drawn
    *  in place, with no drag and no menu. */
@@ -485,10 +531,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           aria-label={i18nT('nav.layout_bar_more')}
           title={i18nT('nav.layout_bar_more')}
           aria-expanded={moreOpen?.zone === zone && moreOpen.group === name}
-          onClick={e => {
-            const r = e.currentTarget.getBoundingClientRect()
-            setMoreOpen(o => (o?.zone === zone && o.group === name ? null : { zone, group: name, x: r.left, y: r.bottom + 4 }))
-          }}
+          onClick={() => setMoreOpen(o => (o?.zone === zone && o.group === name ? null : { zone, group: name }))}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border bg-bg text-muted hover:bg-bg-hover hover:text-text cursor-pointer"
         >
           <MoreHorizontal size={12} aria-hidden="true" />
@@ -507,6 +550,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
         <div
           key={name}
           data-bar-group={name}
+          role="group"
+          aria-label={groupLabel(name)}
           data-bar-hidden-before={before.join(',')}
           data-testid={`preview-group-${zone}-${name}`}
           className={`relative flex h-full min-w-0 items-center gap-1 rounded-md px-0.5 transition-colors ${GROUP_JUSTIFY[name]} ${name === 'center' ? '' : 'overflow-hidden'} ${list.length === 0 ? 'min-w-[28px]' : ''} ${
@@ -535,7 +580,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             aria-label={i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })}
             data-testid={`preview-more-list-${zone}`}
             className="fixed z-[87] flex min-w-[160px] flex-col gap-1 rounded-lg border border-border bg-bg-elevated p-1.5 shadow-xl"
-            style={{ left: moreOpen.x, top: moreOpen.y }}
+            data-preview-more-list=""
+            style={(() => { const r = moreButton(moreOpen)?.getBoundingClientRect(); return { left: r?.left ?? 0, top: (r?.bottom ?? 0) + 4 } })()}
           >
             {more[zone][moreOpen.group].filter(id => ids.includes(id)).map(id => chip(id, zone))}
           </div>

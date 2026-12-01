@@ -16,10 +16,10 @@ import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, EyeOff, List
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { barOrder, canStepInBar, stepInBar } from '../../lib/barGroups'
-import { announceLayout, canRemove, isLayoutEditing, placesOf, setLayoutEditing, type BarZone } from '../../lib/shellLayout'
+import { canRemove, isLayoutEditing, placesOf, setLayoutEditing, type BarZone } from '../../lib/shellLayout'
 import { zoneLabel } from './barItems'
 import { hideFromCanvas, layoutItemLabel } from './dragOnlyEdit'
-import { groupMoves, moveInto } from './keyboardMove'
+import { announceMoved, announceStep, groupMoves, moveInto } from './keyboardMove'
 
 interface At { zone: BarZone; id: string | null; label: string; x: number; y: number; from: HTMLElement | null }
 
@@ -83,12 +83,12 @@ function BarMenu({ at, close }: { at: At; close: () => void }) {
   const items: { key: string; text: string; icon: JSX.Element; run: () => void; divider?: boolean }[] = []
   if (at.id) {
     const id = at.id
-    if (canStepInBar(at.zone, id, -1)) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_move_left', { item: at.label }), run: () => { if (stepInBar(at.zone, id, -1)) announceLayout(i18nT('nav.layout_moved_left', { item: at.label })) } })
-    if (canStepInBar(at.zone, id, 1)) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_move_right', { item: at.label }), run: () => { if (stepInBar(at.zone, id, 1)) announceLayout(i18nT('nav.layout_moved_right', { item: at.label })) } })
+    if (canStepInBar(at.zone, id, -1)) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_move_left', { item: at.label }), run: () => { if (stepInBar(at.zone, id, -1)) announceStep(at.label, at.zone, at.zone, 'ArrowLeft') } })
+    if (canStepInBar(at.zone, id, 1)) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_move_right', { item: at.label }), run: () => { if (stepInBar(at.zone, id, 1)) announceStep(at.label, at.zone, at.zone, 'ArrowRight') } })
     for (const z of ['top', 'sidebar', 'bottom'] as const) {
       if (z === at.zone || !placesOf(id).includes(z)) continue
       const Icon = z === 'top' ? PanelTop : z === 'bottom' ? PanelBottom : PanelLeft
-      items.push({ key: `to-${z}`, icon: <Icon size={13} />, text: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => { moveInto(id, z, 'end'); announceLayout(i18nT('nav.layout_moved', { item: at.label, place: zoneLabel(z) })) } })
+      items.push({ key: `to-${z}`, icon: <Icon size={13} />, text: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => { moveInto(id, z, 'end'); announceMoved(at.label, z, id) } })
     }
     // Note 7b: the bar's other groups by name.
     const GROUP_ICON = { 'group-left': AlignLeft, 'group-center': AlignCenter, 'group-right': AlignRight } as Record<string, typeof AlignLeft>

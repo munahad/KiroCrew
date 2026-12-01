@@ -10471,6 +10471,7 @@
     "layout_moved_group": "{{item}} を {{place}}（{{group}}）に移動しました",
     "layout_bar_more": "その他",
     "layout_bar_more_menu": "{{place}}のその他",
+    "layout_bar_more_in": "{{place}}（{{group}}）のその他",
     "layout_removed": "{{item}} をレイアウトから削除しました",
     "layout_reset_done": "レイアウトをデフォルトに戻しました",
     "layout_categories": "カテゴリー",

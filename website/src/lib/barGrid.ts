@@ -14,7 +14,7 @@ import {
 } from './shellLayout'
 
 /** Every item and bar back to the bars' Show setting (Reset). */
-export function clearBarCells(): void {
+export function clearBarStyles(): void {
   safeRemoveItem(STYLE_KEY)
   safeRemoveItem(BAR_STYLE_KEY)
   window.dispatchEvent(new Event(STYLE_EVENT))

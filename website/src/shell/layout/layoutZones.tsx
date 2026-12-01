@@ -28,11 +28,12 @@ import { Ban } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import {
-  SHELL_ITEM_MIME, announceLayout, readChromeDrag, setChromeDrag, useChromeDrag, useLayoutEditing, useShellPlacement, useWidgetsIn,
+  SHELL_ITEM_MIME, readChromeDrag, setChromeDrag, useChromeDrag, useLayoutEditing, useShellPlacement, useWidgetsIn,
   type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
 import { barSpotAt, placeInGroup } from '../../lib/barGroups'
 import { useDragOnlyEditing } from './dragOnlyEdit'
+import { announceMoved } from './keyboardMove'
 import { useEditOption, useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { shellItemMeta, zonesFor } from './shellItems'
 import { zoneLabel } from './barItems'
@@ -107,7 +108,7 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
     // The item joins the group under the pointer, at the spot it was dropped.
     const spot = barSpotAt(bar, e.clientX, id)
     placeInGroup(bar, id, spot?.group, spot?.index)
-    announceLayout(i18nT('nav.layout_moved', { item: shellItemMeta(id)?.label ?? id, place: zoneLabel(bar) }))
+    announceMoved(shellItemMeta(id)?.label ?? id, bar, id)
   }
 
   const unavailable = dragging && !allowed

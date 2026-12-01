@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
-  barOrder, canStepInBar, groupSpotIn, placeInGroup, readBarGroups, splitOverflow, stepInBar, type BarGroups,
+  BAR_GROUPS_KEY, barOrder, canStepInBar, groupSpotIn, placeInGroup, readBarGroups, splitOverflow, stepInBar, type BarGroups,
 } from './barGroups'
 import {
   FOCUS_ITEM, HISTORY_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, moveItem, resetShellLayout,
@@ -153,5 +153,14 @@ describe('More (overflow)', () => {
     const after = splitOverflow(readBarGroups('bottom'), () => 100, 600)
     expect(after.left.more).toEqual([])
     expect(after.right.shown).toEqual(['pg:c'])
+  })
+})
+
+describe('store key (review nit 18)', () => {
+  it('is the key shellLayout clears on Reset, so the two names cannot drift', () => {
+    placeInGroup('top', SEARCH_ITEM, 'left', 0)
+    expect(localStorage.getItem(BAR_GROUPS_KEY)).not.toBeNull()
+    resetShellLayout()
+    expect(localStorage.getItem(BAR_GROUPS_KEY)).toBeNull()
   })
 })

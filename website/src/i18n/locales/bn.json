@@ -10618,6 +10618,7 @@
     "layout_moved_group": "{{item}} {{place}}, {{group}}-এ সরানো হয়েছে",
     "layout_bar_more": "আরও",
     "layout_bar_more_menu": "{{place}}-এ আরও",
+    "layout_bar_more_in": "{{place}}, {{group}}-এ আরও",
     "layout_removed": "{{item}} লেআউট থেকে সরানো হয়েছে",
     "layout_reset_done": "লেআউট ডিফল্টে রিসেট হয়েছে",
     "layout_categories": "বিভাগ",

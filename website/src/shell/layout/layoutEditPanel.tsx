@@ -39,7 +39,7 @@ import {
   SHELL_ITEM_MIME, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   setLayoutWindowLocked, setSearchStyle, useLayoutAnnouncement, useSearchStyle, useShellPlacement, zoneOf, type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
-import { clearBarCells, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
+import { clearBarStyles, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, barOrder, groupOf, placeInGroup, readBarGroups, useBarGroups } from '../../lib/barGroups'
 import { groupLabel } from './barGridView'
 import { appBlockedAt, clearSidebarRows, columnIdsOf, columnOrder, isFootItem, useSidebarRows } from '../../lib/sidebarGrid'
@@ -53,7 +53,7 @@ import { noteRemoved, readEditOption, useDisclosure, useEditOption, usePanelColu
 import { offersStyle } from './barStyleChooser'
 import { PreviewEditor } from './previewEditor'
 import { HiddenItemPicker } from './hiddenItemPicker'
-import { canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
+import { announceMoved, announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { FixedLock } from './fixedLock'
 import './layoutLock.css'
@@ -363,7 +363,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     const z = where(id)
     if (z === 'none') return
     const moved = stepItem(id, z, bar ? (delta < 0 ? 'ArrowLeft' : 'ArrowRight') : (delta < 0 ? 'ArrowUp' : 'ArrowDown'), true, groups)
-    if (moved && bar) announceLayout(i18nT(delta < 0 ? 'nav.layout_moved_left' : 'nav.layout_moved_right', { item: label }))
+    if (moved && bar) announceStep(label, bar, bar, delta < 0 ? 'ArrowLeft' : 'ArrowRight')
     else if (moved) announceLayout(i18nT(delta < 0 ? 'nav.layout_moved_up' : 'nav.layout_moved_down', { item: label }))
   }
 
@@ -403,7 +403,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     if (to === 'none') noteRemoved(id)
     announceLayout(to === 'none'
       ? i18nT('nav.layout_removed', { item: label })
-      : i18nT('nav.layout_moved', { item: label, place: zoneLabel(to) }))
+      : to === 'top' || to === 'bottom' ? i18nT('nav.layout_moved_group', { item: label, place: zoneLabel(to), group: groupLabel(groupOf(to, id)?.group ?? ADD_GROUP[to]) }) : i18nT('nav.layout_moved', { item: label, place: zoneLabel(to) }))
   }
 
   /** Note 28: whether `id` may not land beside row `beside` (before it, or
@@ -694,7 +694,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
   )
   const reset = () => {
     // On the phone, Reset clears the phone's own changes only.
-    if (phone) resetPhoneLayout(); else { resetShellLayout(); clearBarCells(); clearSidebarRows() }
+    if (phone) resetPhoneLayout(); else { resetShellLayout(); clearBarStyles(); clearSidebarRows() }
     announceLayout(i18nT('nav.layout_reset_done'))
   }
 
@@ -831,7 +831,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       const list = readBarGroups(section)[g.group].filter(y => y !== id)
       moveInto(id, section, { group: g.group, index: list.indexOf(target) + (before ? 0 : 1) })
     } else moveInto(id, section, next === undefined ? 'end' : (spotOf(next)?.pos ?? 'end'))
-    announceLayout(i18nT('nav.layout_moved', { item: x.meta.label, place: zoneLabel(section) }))
+    announceMoved(x.meta.label, section, id)
   }
   /** A bar's rows with a Left / Center / Right subheading where each group
    *  starts (note 9); other sections as they are. */

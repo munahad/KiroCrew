@@ -10471,6 +10471,7 @@
     "layout_moved_group": "{{item}}을(를) {{place}}, {{group}}(으)로 이동했습니다",
     "layout_bar_more": "더보기",
     "layout_bar_more_menu": "{{place}} 더보기",
+    "layout_bar_more_in": "{{place}}, {{group}} 더보기",
     "layout_removed": "{{item}}을(를) 레이아웃에서 제거했습니다",
     "layout_reset_done": "레이아웃을 기본값으로 재설정했습니다",
     "layout_categories": "카테고리",

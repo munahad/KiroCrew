@@ -27,7 +27,7 @@ import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, canRemove, announceLayout, isLayoutEditing, moveItem, removeFromBars, resetShellLayout,
   setLayoutEditing, useLayoutAnnouncement, useLayoutEditing,
 } from '../../lib/shellLayout'
-import { clearBarCells } from '../../lib/barGrid'
+import { clearBarStyles } from '../../lib/barGrid'
 import { BAR_GROUPS_EVENT, BAR_GROUPS_KEY } from '../../lib/barGroups'
 import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
@@ -256,7 +256,7 @@ export function DragOnlyBar() {
 
   if (!on) return null
   const reset = () => {
-    resetShellLayout(); clearBarCells(); clearSidebarRows()
+    resetShellLayout(); clearBarStyles(); clearSidebarRows()
     clearRemovedStack()
     announceLayout(i18nT('nav.layout_reset_done'))
   }

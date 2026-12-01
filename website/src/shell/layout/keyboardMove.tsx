@@ -30,7 +30,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { useEditOption } from '../../lib/editOption'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
-import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, type BarGroup } from '../../lib/barGroups'
+import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
 import { insertPin, isDemoApp, type RailGroup, updateRail } from '../../lib/railLayout'
 import {
   FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
@@ -194,8 +194,21 @@ export function groupMoves(zone: 'top' | 'bottom', id: string, label: string): {
   }))
 }
 
+/** Read out a move to `zone`, naming the bar group when it is a bar:
+ *  "Search moved to Top bar, right". `id`: the item, to look up its group. */
+export function announceMoved(label: string, zone: ShellZone, id?: string, group?: BarGroup): void {
+  const g = zone === 'sidebar' ? undefined : group ?? (id ? groupOf(zone, id)?.group : undefined)
+  announceLayout(g
+    ? i18nT('nav.layout_moved_group', { item: label, place: zoneLabel(zone), group: i18nT(GROUP_NAME[g]) })
+    : i18nT('nav.layout_moved', { item: label, place: zoneLabel(zone) }))
+}
+
 export const announceStep = (label: string, from: ShellZone, to: ShellZone, key: string) => {
-  if (from !== to) { announceLayout(i18nT('nav.layout_moved', { item: label, place: zoneLabel(to) })); return }
+  // Into a bar from the sidebar: the start of Left (bottom) or the end of the add group (top).
+  if (from !== to) { announceMoved(label, to, undefined, to === 'bottom' ? 'left' : to === 'top' ? ADD_GROUP.top : undefined); return }
+  // A step across a group's edge names the group it entered.
+  const crossed = to === 'sidebar' ? null : takeGroupCrossing()
+  if (crossed) { announceMoved(label, to, undefined, crossed.group); return }
   const k = { ArrowLeft: 'nav.layout_moved_left', ArrowRight: 'nav.layout_moved_right', ArrowUp: 'nav.layout_moved_up', ArrowDown: 'nav.layout_moved_down' }[key]
   if (k) announceLayout(i18nT(k, { item: label }))
 }
@@ -458,7 +471,7 @@ function LayoutItemMenu() {
     if (z === m.zone || isHeaderId(m.id) || !placesOf(m.id).includes(z)) continue
     items.push({ key: `to-${z}`, label: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => {
       moveInto(m.id, z, 'end')
-      announceLayout(i18nT('nav.layout_moved', { item: m.label, place: zoneLabel(z) }))
+      announceMoved(m.label, z, m.id)
     } })
   }
   // Note 7b: inside a bar, its other groups by name.

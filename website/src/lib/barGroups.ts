@@ -124,6 +124,7 @@ export function placeInGroup(zone: BarZone, id: string, group: BarGroup = ADD_GR
  *  item in its group, or at the group's edge into the next group's near end.
  *  Returns whether it moved; at the bar's own ends it does not. */
 export function stepInBar(zone: BarZone, id: string, delta: -1 | 1): boolean {
+  lastCrossing = null
   const at = groupOf(zone, id)
   if (!at) return false
   const g = readBarGroups(zone)
@@ -136,11 +137,21 @@ export function stepInBar(zone: BarZone, id: string, delta: -1 | 1): boolean {
   }
   const next = BAR_GROUPS[BAR_GROUPS.indexOf(at.group) + delta]
   if (!next) return false
+  lastCrossing = { id, zone, group: next }
   list.splice(at.index, 1)
   if (delta > 0) g[next].unshift(id)
   else g[next].push(id)
   writeBarGroups(zone, g)
   return true
+}
+
+/** The last step that crossed into another group, for its announcement
+ *  ("Search moved to Top bar, right"); read once. */
+let lastCrossing: { id: string; zone: BarZone; group: BarGroup } | null = null
+export function takeGroupCrossing(id?: string): { zone: BarZone; group: BarGroup } | null {
+  const c = lastCrossing
+  lastCrossing = null
+  return c && (id === undefined || c.id === id) ? { zone: c.zone, group: c.group } : null
 }
 
 /** Whether `stepInBar` would move `id`. */
@@ -230,8 +241,12 @@ export function guessItemWidth(id: string, iconOnly: boolean): number {
  * barGridView: equal sides, the middle sized to its items). Center may take
  * at most half the bar; each side gets half of what Center leaves. `total`
  * 0 (not laid out yet, tests): everything shows.
+ *
+ * `extra`: px each group needs besides its items (its padding while
+ * editing, option 1's "+" in the add group); `trackGap`: the gap between
+ * the three tracks. Both count, so an item never clips before More shows.
  */
-export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number): BarSplit {
+export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0): BarSplit {
   const all = (g: BarGroup): GroupSplit => ({ shown: [...groups[g]], more: [] })
   if (total <= 0) return { left: all('left'), center: all('center'), right: all('right') }
   const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + ITEM_GAP, 0)
@@ -250,10 +265,12 @@ export function splitOverflow(groups: BarGroups, width: (id: string) => number, 
     const shown = fromStart ? keep : keep.reverse()
     return { shown, more: ids.filter(id => !shown.includes(id)) }
   }
-  const center = fit(groups.center, total / 2, true)
-  const used = sum(center.shown) + (center.more.length ? MORE_PX : 0)
-  const side = Math.max(0, (total - used) / 2)
-  return { left: fit(groups.left, side, true), center, right: fit(groups.right, side, false) }
+  const room = Math.max(0, total - 2 * trackGap)
+  const ex = (g: BarGroup) => extra[g] ?? 0
+  const center = fit(groups.center, room / 2 - ex('center'), true)
+  const used = sum(center.shown) + (center.more.length ? MORE_PX : 0) + ex('center')
+  const side = Math.max(0, (room - used) / 2)
+  return { left: fit(groups.left, side - ex('left'), true), center, right: fit(groups.right, side - ex('right'), false) }
 }
 
 const SPLIT_EVENT = 'mc:bar-split-changed'
@@ -267,7 +284,8 @@ export function setBarMore(zone: BarZone, more: Record<BarGroup, string[]>): voi
   splits[zone] = more
   window.dispatchEvent(new Event(SPLIT_EVENT))
 }
-export function readBarMore(zone: BarZone): Record<BarGroup, string[]> { return splits[zone] }
+/** A bar that is no longer drawn has nothing behind More. */
+export function clearBarMore(zone: BarZone): void { setBarMore(zone, EMPTY_SPLIT) }
 
 /** Which items each group of a bar keeps behind More, kept current. */
 export function useBarMore(zone: BarZone): Record<BarGroup, string[]> {

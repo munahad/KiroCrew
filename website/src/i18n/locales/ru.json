@@ -10912,6 +10912,7 @@
     "layout_moved_group": "{{item}}: перемещено в {{place}}, {{group}}",
     "layout_bar_more": "Ещё",
     "layout_bar_more_menu": "Ещё: {{place}}",
+    "layout_bar_more_in": "Ещё: {{place}}, {{group}}",
     "layout_removed": "{{item}}: убрано из макета",
     "layout_reset_done": "Макет сброшен по умолчанию",
     "layout_categories": "Категории",

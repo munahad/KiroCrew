@@ -10618,6 +10618,7 @@
     "layout_moved_group": "{{item}} को {{place}}, {{group}} में ले जाया गया",
     "layout_bar_more": "और",
     "layout_bar_more_menu": "{{place}} में और",
+    "layout_bar_more_in": "{{place}}, {{group}} में और",
     "layout_removed": "{{item}} को लेआउट से हटाया गया",
     "layout_reset_done": "लेआउट डिफ़ॉल्ट पर रीसेट हुआ",
     "layout_categories": "श्रेणियाँ",

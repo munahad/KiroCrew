@@ -10765,6 +10765,7 @@
     "layout_moved_group": "{{item}} spostato in {{place}}, {{group}}",
     "layout_bar_more": "Altro",
     "layout_bar_more_menu": "Altro in {{place}}",
+    "layout_bar_more_in": "Altro in {{place}}, {{group}}",
     "layout_removed": "{{item}} rimosso dal layout",
     "layout_reset_done": "Layout ripristinato ai valori predefiniti",
     "layout_categories": "Categorie",

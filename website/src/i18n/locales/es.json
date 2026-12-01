@@ -10765,6 +10765,7 @@
     "layout_moved_group": "{{item}} se movió a {{place}}, {{group}}",
     "layout_bar_more": "Más",
     "layout_bar_more_menu": "Más en {{place}}",
+    "layout_bar_more_in": "Más en {{place}}, {{group}}",
     "layout_removed": "{{item}} se quitó del diseño",
     "layout_reset_done": "Diseño restablecido al predeterminado",
     "layout_categories": "Categorías",
