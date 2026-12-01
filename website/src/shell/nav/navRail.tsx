@@ -1,15 +1,15 @@
 import { surfaceLabel } from '../../surfaces/registry'
+import { ShellProfileMenu } from './railSettingsFlyout'
 import { useBarGroups } from '../../lib/barGroups'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
-import { Coins, Compass, LayoutGrid, Pin, SquareTerminal, Smartphone, Search as SearchIcon } from 'lucide-react'
+import { Coins, Compass, LayoutGrid, Pin, SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
-import { NAV_ITEMS } from './navItems'
 import { isChatRoute } from './routeActive'
 import { RailBrandToggle, RailCommunityLinks, RailHeader } from './railChrome'
 import { PinnedRailGroups } from './railPins'
@@ -62,8 +62,7 @@ const railDefaultGroup = (id: string) => (railDefaultIsStatic(id) ? defaultGroup
  */
 export function ShellNavRail({ shell }: { shell: AppShell }) {
   const {
-    updateAvailable, terminalEnabled, terminalPoppedOut, bottomTerminalOpen, mobileConnectOpen,
-    setMobileConnectOpen, hasRenderableMobileConnect, activeSlotProject, navigate, branding, botName, avatar,
+    terminalEnabled, terminalPoppedOut, bottomTerminalOpen, activeSlotProject, navigate, branding, botName, avatar,
     isMobile, focusActive, focusChromeInert, railPeek, railPeekSurface, mobileNavMounted, mobileNavOpen, mobileNavX, mobileNavPanelRef,
     mobileNavScrimRef, mobileNavScrim, closeMobileNavDrawer, advertisedNavItems, sortedAppGroup, allAppGroup,
     slotOwners, appBadges, discoverBadges, railAppBadges, railAppRunStates,
@@ -299,8 +298,6 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             Pinned to the rail's bottom edge — the Apps frame above absorbs
             the scroll. */}
         {(() => {
-          const s = NAV_ITEMS.find(n => n.id === 'settings')!
-          const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
           // Desktop: Settings is the rail's only permanent row; Customize, phone
           // connect and the rail customize modal live in its hover flyout, and
           // the terminal + phone toggles live in the status bar
@@ -337,21 +334,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   {...uiLocation('shell.terminal')}
                 />
               )}
-              {hasRenderableMobileConnect && (
-                <NavItem
-                  path="#"
-                  label={i18nT('app.connect_your_phone')}
-                  icon={<Smartphone size={16} />}
-                  /* Toggles the connect dialog instead of navigating — same
-                     contract as the terminal row above. */
-                  active={mobileConnectOpen}
-                  pressed={mobileConnectOpen}
-                  collapsed={effectiveCollapsed}
-                  onClick={closeMobileNav}
-                  onClickOverride={() => setMobileConnectOpen(true)}
-                  {...uiLocation('shell.connect-phone')}
-                />
-              )}
+              {/* Checkpoint 65 (note 28): Connect your phone, Customize and
+                  Settings are in the You menu, so the drawer leaves them out
+                  (no duplicated features); its You row below opens that menu. */}
               {/* Phone only: Search as a nav row. The bar's search square left
                   the phone (the chat page's bar has no room for it), so the nav
                   drawer — the one surface every non-chat phone page opens — is
@@ -370,7 +355,6 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   {...uiLocation('shell.menu-search')}
                 />
               )}
-              <div>{renderNavRow(cap)}</div>
               {/* Round 1: no Edit layout on the phone. Editing happens on the
                   desktop or the web; the phone shows the result. */}
               {/* Phone only: the account modal (balance, sign-in state) has no
@@ -392,15 +376,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   {...uiLocation('shell.kiro-account')}
                 />
               )}
-              <NavItem
-                path={s.path}
-                label={surfaceLabel(s)}
-                icon={s.icon}
-                active={activePath === s.path || activePath.startsWith(s.path + '/')}
-                collapsed={effectiveCollapsed}
-                onClick={closeMobileNav}
-                badge={updateAvailable ? <span title={i18nT('app.update_available')} role="status" aria-label={i18nT('app.update_available_2')} className={effectiveCollapsed ? 'absolute top-1 right-1 w-2 h-2 bg-accent rounded-full z-10' : 'absolute top-1/2 -translate-y-1/2 right-2 w-2 h-2 bg-accent rounded-full z-10'} /> : undefined}
-              />
+              <ShellProfileMenu shell={shell} collapsed={effectiveCollapsed} />
               <RailCommunityLinks effectiveCollapsed={effectiveCollapsed} setReportProblemOpen={setReportProblemOpen} />
             </div>
           )

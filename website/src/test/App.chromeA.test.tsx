@@ -148,7 +148,7 @@ describe('note 30: the top bar sits on the frame in every A look', () => {
     const frame = solidRules(chromeCss)
     expect(frame).toHaveLength(1)
     expect(chromeCss).toMatch(/\[data-chrome\] \{\s*background: var\(--proto-frame\) !important;/)
-    expect(chromeCss).toMatch(/\[data-chrome="a-darker"\] \{\s*--proto-frame:/)
+    expect(chromeCss).toMatch(/\[data-chrome="a-darker"\][^{]*\{\s*--proto-frame:/)
     const others = solidRules(readIndexCss())
     expect(others.length).toBeGreaterThan(0)
     for (const sel of others) expect(specificity(frame[0]), sel).toBeGreaterThan(specificity(sel))
@@ -176,13 +176,23 @@ describe('checkpoint 58: treatment A draws the edited layout', () => {
     expect(page?.contains(screen.getByTestId('prototype-two-panels-page'))).toBe(true)
   })
 
-  it('A steps aside in edit mode, so edit mode keeps its own look', async () => {
+  it('checkpoint 65 (note 17): A keeps its frame in edit mode, in every option', async () => {
     setChromeLook('a-lighter')
     renderAt('/prototype/two-panels')
     await waitFor(() => expect(shell().getAttribute('data-chrome')).toBe('a-lighter'))
-    act(() => setLayoutEditing(true))
-    expect(shell().hasAttribute('data-chrome')).toBe(false)
-    act(() => setLayoutEditing(false))
+    for (const option of ['drag', 'panel', 'preview'] as const) {
+      setEditOption(option)
+      act(() => setLayoutEditing(true))
+      expect(shell().getAttribute('data-chrome'), option).toBe('a-lighter')
+      act(() => setLayoutEditing(false))
+    }
     expect(shell().getAttribute('data-chrome')).toBe('a-lighter')
+  })
+
+  it("checkpoint 65 (note 17): option 3's drawing takes the frame and page colours", () => {
+    const css = readFileSync(resolve(__dirname, '../shell/chromeA.css'), 'utf8')
+    expect(css).toMatch(/\[data-chrome-drawing="a-darker"\] \{\s*--proto-frame:/)
+    expect(css).toMatch(/\[data-chrome-drawing\] \{\s*background: var\(--proto-frame\) !important;/)
+    expect(css).toMatch(/\[data-chrome-drawing\] \[data-drawing-page\] \{\s*background: var\(--proto-page\)/)
   })
 })

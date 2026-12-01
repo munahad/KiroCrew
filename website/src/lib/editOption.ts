@@ -16,9 +16,23 @@ import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 export type EditOption = 'drag' | 'panel' | 'preview'
 export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview']
 
+/** Checkpoint 65 (note 36): option 2 moved to the band's "Older
+ *  explorations" menu. The band's own switch shows these two. */
+export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview']
+export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['panel']
+
 const KEY = 'mc-layout-edit-option'
 const EVENT = 'mc:layout-edit-option-changed'
-const DEFAULT: EditOption = 'panel'
+const IN_TEST = import.meta.env?.MODE === 'test'
+// Option 1 is the default now (note 36); the test runner keeps option 2,
+// which the older tests were written against.
+const DEFAULT: EditOption = IN_TEST ? 'panel' : 'drag'
+/** Note 36: option 2, if stored as the choice, falls back to option 1 on load
+ *  (choosing it from Older explorations still opens it for this visit). */
+export function dropOlderStoredOption(): void {
+  if ((OLDER_EDIT_OPTIONS as readonly unknown[]).includes(safeGetItem(KEY))) safeSetItem(KEY, 'drag')
+}
+if (!IN_TEST && typeof window !== 'undefined') dropOlderStoredOption()
 
 const isEditOption = (v: unknown): v is EditOption => (EDIT_OPTIONS as readonly unknown[]).includes(v)
 

@@ -24,25 +24,26 @@
  * row and chip is a button; a selected chip moves with the arrow keys and
  * hides with Delete; every change is read out (WCAG 2.1.1, 2.5.7, 4.1.3).
  */
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, EyeOff, MoreHorizontal, Plus, Search, X } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
-import { BAR_GROUPS, barOrder, groupSpotIn, readBarGroups, useBarMore, type BarGroup } from '../../lib/barGroups'
+import { BAR_GROUPS, barOrder, groupSpotIn, readBarGroups, splitOverflow, useBarMore, type BarGroup } from '../../lib/barGroups'
 import type { RailGroup } from '../../lib/railLayout'
 import {
-  LOGO_ITEM, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, isWindowToggle, moveItem, placesOf, readChromeDrag, readLogoPlace, readPlace,
-  readShellPlacement, setLayoutEditing, setLogoPlace, setSearchStyle, useChromeDrag, useLogoShown, useSearchStyle,
+  LOGO_ITEM, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, isWindowToggle, moveItem, placesOf, readChromeDrag, readPlace,
+  readShellPlacement, setLayoutEditing, setSearchStyle, useChromeDrag, useLogoShown, useSearchStyle,
   type ShellZone,
 } from '../../lib/shellLayout'
+import { useChromeLook } from '../../lib/chromeLook'
 import { setEditOptionGuard, usePreviewSide } from '../../lib/editOption'
 import { appBlockedAt, columnIdsOf, columnOrder, isFootItem, isHeaderId } from '../../lib/sidebarGrid'
 import { zoneLabel, startItemDrag } from './barItems'
 import { offersStyle } from './barStyleChooser'
-import { restoreLayout, snapshotLayout } from './dragOnlyEdit'
+import { layoutItemLabel, restoreLayout, snapshotLayout } from './dragOnlyEdit'
 import { FixedLock, FixedLockLabel } from './fixedLock'
 import { safeGetItem } from '../../utils/safeStorage'
 import { announceMoved, announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
@@ -69,6 +70,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   reset: () => void
   announcement: string
 }) {
+  // Note 17: the drawing takes the A frame's colours, like the real window.
+  const chromeLook = useChromeLook()
   const [tab, setTab] = useState<Tab>('builtin')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
@@ -87,13 +90,14 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   // The layout as it was on open: Cancel and Discard put it back. The logo
   // and the bell keep their own stores, outside the shared snapshot.
   const initial = useRef(snapshotLayout())
-  const initialOwn = useRef({ logo: readLogoPlace(), bell: readPlace(NOTIFY_ITEM) })
-  const own = () => ({ logo: readLogoPlace(), bell: readPlace(NOTIFY_ITEM) })
+  // The logo's raw key is in the snapshot, so a revert puts back "no choice
+  // yet" too, and the look's default applies again (note 33).
+  const initialOwn = useRef({ bell: readPlace(NOTIFY_ITEM) })
+  const own = () => ({ bell: readPlace(NOTIFY_ITEM) })
   const dirty = () => JSON.stringify([snapshotLayout(), own()]) !== JSON.stringify([initial.current, initialOwn.current])
   const revert = () => {
     restoreLayout(initial.current)
-    const { logo, bell } = initialOwn.current
-    setLogoPlace(logo)
+    const { bell } = initialOwn.current
     moveItem(NOTIFY_ITEM, bell === 'none' ? null : bell)
   }
   // A band switch waiting on "Keep your changes?"; null when leaving edit mode.
@@ -147,7 +151,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   }, [])
 
   const byId = useMemo(() => new Map(candidates.map(x => [x.id, x])), [candidates])
-  const labelOf = (id: string) => byId.get(id)?.meta.label ?? id
+  const labelOf = (id: string) => byId.get(id)?.meta.label ?? layoutItemLabel(id)
 
   // What each area holds, in the order it draws it. The logo is not in any
   // order: it is drawn at the sidebar's head, beside the fixed items.
@@ -290,6 +294,30 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   const drag = useChromeDrag()
   // The real bars' More (overflow): the same groups show a More chip here.
   const more = { top: useBarMore('top'), bottom: useBarMore('bottom') }
+  // Note 24: the drawing's bars are narrower than the real ones, so they make
+  // their own More from measured widths (as barGridView does), and a full
+  // group never runs into the next one.
+  const drawBars = useRef<Record<'top' | 'bottom', HTMLDivElement | null>>({ top: null, bottom: null })
+  const chipW = useRef<Record<string, number>>({})
+  const [drawW, setDrawW] = useState({ top: 0, bottom: 0 })
+  const [, setChipTick] = useState(0)
+  const chipWidth = (id: string) => chipW.current[id] ?? (iconOnly(id) ? 26 : 96)
+  // Runs after every render, like barGridView's measuring: it sets state only
+  // when a width moved by more than 1px, so it settles and cannot loop.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    const next = { top: drawBars.current.top?.getBoundingClientRect().width ?? 0, bottom: drawBars.current.bottom?.getBoundingClientRect().width ?? 0 }
+    if (Math.abs(next.top - drawW.top) > 1 || Math.abs(next.bottom - drawW.bottom) > 1) setDrawW(next)
+    let changed = false
+    for (const bar of [drawBars.current.top, drawBars.current.bottom]) {
+      for (const el of bar?.querySelectorAll<HTMLElement>('[data-preview-chip]') ?? []) {
+        const id = el.dataset.previewChip!
+        const w = (el.parentElement ?? el).getBoundingClientRect().width
+        if (w > 0 && Math.abs((chipW.current[id] ?? 0) - w) > 1) { chipW.current[id] = w; changed = true }
+      }
+    }
+    if (changed) setChipTick(t => t + 1)
+  })
   const [moreOpen, setMoreOpen] = useState<{ zone: 'top' | 'bottom'; group: BarGroup } | null>(null)
   useEffect(() => { if (drag.id === null) return; const t = window.setTimeout(() => setMoreOpen(null), 0); return () => window.clearTimeout(t) }, [drag.id])
   const moreButton = (o: { zone: string; group: string }) => dialogRef.current?.querySelector<HTMLElement>(`[data-testid="preview-more-${o.zone}-${o.group}"]`) ?? null
@@ -428,7 +456,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           aria-describedby="preview-chip-hint"
           title={x.meta.label}
           className={`flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md border px-1.5 pr-5 text-[11px] cursor-grab active:cursor-grabbing ${
-            on ? 'border-accent bg-accent-subtle text-text-strong' : lit ? 'border-accent/60 bg-bg-hover text-text' : 'border-border bg-bg text-text hover:bg-bg-hover'}`}
+            // Note 23: the same neutral greys as option 1, never the accent.
+            on ? 'border-text/60 bg-text/10 text-text-strong' : lit ? 'border-text/40 bg-bg-hover text-text' : 'border-border bg-bg text-text hover:bg-bg-hover'}`}
         >
           <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5">{x.meta.icon}</span>
           {!compact && <span className="min-w-0 truncate">{x.meta.label}</span>}
@@ -452,7 +481,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     )
   }
   const line = (vertical: boolean) => (
-    <span aria-hidden="true" data-testid="preview-drop-line" className={`shrink-0 rounded-full bg-accent ${vertical ? 'h-0.5 w-full' : 'h-5 w-0.5'}`} />
+    <span aria-hidden="true" data-testid="preview-drop-line" className={`shrink-0 rounded-full bg-text/70 ${vertical ? 'h-0.5 w-full' : 'h-5 w-0.5'}`} />
   )
   /** An item no editor moves (the Crews switcher, the collapse button): drawn
    *  in place, with no drag and no menu. */
@@ -515,8 +544,11 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     // A bar: the real bars' three groups and alignment (notes 3 and 5).
     const g = readBarGroups(zone)
     const dragging = drag.id !== null
+    const realShown = (name: BarGroup) => g[name].filter(id => ids.includes(id) && !more[zone][name].includes(id))
+    const own = splitOverflow({ left: realShown('left'), center: realShown('center'), right: realShown('right') }, chipWidth, drawW[zone], { left: 6, center: 6, right: 6 }, 8)
     const group = (name: BarGroup) => {
-      const hidden = more[zone][name].filter(id => ids.includes(id))
+      // Note 24: the real bar's More, plus what the narrower drawing cannot fit.
+      const hidden = [...new Set([...more[zone][name], ...own[name].more])].filter(id => ids.includes(id))
       const list = g[name].filter(id => ids.includes(id) && !hidden.includes(id))
       const lit = over?.zone === zone && over.group === name
       const others = list.filter(id => id !== drag.id)
@@ -554,12 +586,12 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           aria-label={groupLabel(name)}
           data-bar-hidden-before={before.join(',')}
           data-testid={`preview-group-${zone}-${name}`}
-          className={`relative flex h-full min-w-0 items-center gap-1 rounded-md px-0.5 transition-colors ${GROUP_JUSTIFY[name]} ${name === 'center' ? '' : 'overflow-hidden'} ${list.length === 0 ? 'min-w-[28px]' : ''} ${
+          className={`relative flex h-full min-w-0 items-center gap-1 rounded-md px-0.5 transition-colors ${GROUP_JUSTIFY[name]} [overflow-x:clip] ${list.length === 0 ? 'min-w-[28px]' : ''} ${
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1' : 'outline-dashed outline-1 outline-text/20 -outline-offset-1'}`}
         >
           {out}
           {dragging && (
-            <span aria-hidden="true" className={`pointer-events-none absolute -top-1 left-1 z-10 text-[8px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}>
+            <span aria-hidden="true" data-testid={`preview-group-name-${zone}-${name}`} className={`pointer-events-none absolute ${zone === 'top' ? 'top-px' : 'bottom-px'} left-1 z-10 rounded-sm bg-bg-elevated/80 px-0.5 text-[9px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}>
               {groupLabel(name)}
             </span>
           )}
@@ -568,7 +600,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     }
     return (
       <div role="group" aria-label={zoneLabel(zone)} data-preview-zone={zone} {...zoneDrop(zone)} className={`${frame} h-full items-center`}>
-        <div className="grid h-full min-w-0 flex-1 items-center gap-1" style={{ gridTemplateColumns: GROUP_TRACKS }}>
+        <div ref={el => { drawBars.current[zone] = el }} data-preview-bar={zone} className="grid h-full min-w-0 flex-1 items-center gap-2" style={{ gridTemplateColumns: GROUP_TRACKS }}>
           {BAR_GROUPS.map(group)}
         </div>
         {ids.length === 0 && !dragging && (
@@ -583,7 +615,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             data-preview-more-list=""
             style={(() => { const r = moreButton(moreOpen)?.getBoundingClientRect(); return { left: r?.left ?? 0, top: (r?.bottom ?? 0) + 4 } })()}
           >
-            {more[zone][moreOpen.group].filter(id => ids.includes(id)).map(id => chip(id, zone))}
+            {[...new Set([...more[zone][moreOpen.group], ...own[moreOpen.group].more])].filter(id => ids.includes(id)).map(id => chip(id, zone))}
           </div>
         )}
         {/* After the Right group, like the real bar's fixed controls. */}
@@ -697,7 +729,9 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       {/* An opaque backdrop: the real window waits behind it until Done. A
           press on it leaves, asking first when something changed. */}
       <div className="fixed inset-0 z-[85] bg-bg/95 backdrop-blur-[1px]" aria-hidden="true" onPointerDown={leave} />
-      <div className="pointer-events-none fixed inset-0 z-[86] flex items-center justify-center p-[clamp(12px,4vw,48px)]">
+      {/* Note 25: the dialog keeps one height whatever the window's; a window
+          shorter than it scrolls this layer instead (safe centring). */}
+      <div className="pointer-events-none fixed inset-0 z-[86] flex items-start justify-center overflow-y-auto p-[clamp(12px,4vw,48px)] [&>*]:my-auto">
         {/* The dialog owns Escape and keeps Tab inside it (modal). */}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
         <div
@@ -708,9 +742,10 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           aria-describedby="preview-hint"
           tabIndex={-1}
           onKeyDown={onDialogKey}
-          // A fixed size: switching tabs or searching never resizes it; the
-          // list scrolls inside.
-          className="pointer-events-auto relative flex outline-none h-[min(680px,100%)] w-[min(1080px,100%)] flex-col overflow-hidden rounded-2xl border border-border bg-bg-elevated text-text shadow-2xl"
+          // A fixed size: switching tabs, searching or a window resize never
+          // changes its height (note 25); the list and drawing scroll inside.
+          data-fixed-height="680"
+          className="pointer-events-auto relative flex shrink-0 outline-none h-[680px] w-[min(1080px,100%)] flex-col overflow-hidden rounded-2xl border border-border bg-bg-elevated text-text shadow-2xl"
           data-testid="layout-preview-editor"
         >
           <header className="flex items-start gap-3 border-b border-border px-5 pt-4 pb-3">
@@ -792,7 +827,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                               onDragStart={e => startItemDrag(e, id)}
                               onPointerEnter={() => setHot(id)}
                               onPointerLeave={() => setHot(h => (h === id ? null : h))}
-                              className={`group/row flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-grab active:cursor-grabbing ${lit ? 'bg-bg-hover ring-1 ring-accent/60' : 'hover:bg-bg-hover'}`}
+                              className={`group/row flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-grab active:cursor-grabbing ${lit ? 'bg-bg-hover ring-1 ring-text/40' : 'hover:bg-bg-hover'}`}
                             >
                               <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted">{x.meta.icon}</span>
                               <span className="min-w-0 flex-1">
@@ -852,11 +887,11 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                   height instead of shrinking to fit, so this section scrolls
                   when the window is short; the sidebar inside scrolls too. */}
               <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: `${ratio}`, minHeight: 380 }}>
-                <div className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: '24% 1fr', gridTemplateRows: '34px 1fr 34px' }}>
+                <div data-chrome-drawing={chromeLook === 'current' ? undefined : chromeLook} className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: '24% 1fr', gridTemplateRows: '34px 1fr 34px' }}>
                   <div style={{ gridColumn: '1 / 3', gridRow: '1' }}>{zoneBody('top')}</div>
                   <div style={{ gridColumn: '1', gridRow: '2 / 4' }} className="min-h-0 overflow-y-auto overscroll-contain" data-testid="preview-sidebar-scroll">{zoneBody('sidebar')}</div>
                   {/* The page: a plain area (removing an item is a menu choice). */}
-                  <div style={{ gridColumn: '2', gridRow: '2' }} className="flex items-center justify-center rounded-lg bg-text/5">
+                  <div style={{ gridColumn: '2', gridRow: '2' }} data-drawing-page="" className="flex items-center justify-center rounded-lg bg-text/5">
                     <span className="pointer-events-none text-[11px] text-muted">{i18nT('nav.layout_preview_page')}</span>
                   </div>
                   <div style={{ gridColumn: '2', gridRow: '3' }}>{zoneBody('bottom')}</div>

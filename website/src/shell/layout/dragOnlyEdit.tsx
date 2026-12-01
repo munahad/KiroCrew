@@ -19,13 +19,13 @@ import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { noteRemoved, useEditOption } from '../../lib/editOption'
+import { noteRemoved, readEditOption, useEditOption } from '../../lib/editOption'
 import {
   MATE_PIN_PREFIX, RAIL_LAYOUT_CHANGED_EVENT, RAIL_LAYOUT_KEY, SESSION_PIN_PREFIX, isEntityPin, removePin, updateRail,
 } from '../../lib/railLayout'
 import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, canRemove, announceLayout, isLayoutEditing, moveItem, removeFromBars, resetShellLayout,
-  setLayoutEditing, useLayoutAnnouncement, useLayoutEditing,
+  setLayoutEditing, useChromeDrag, useLayoutAnnouncement, useLayoutEditing,
 } from '../../lib/shellLayout'
 import { clearBarStyles } from '../../lib/barGrid'
 import { BAR_GROUPS_EVENT, BAR_GROUPS_KEY } from '../../lib/barGroups'
@@ -115,8 +115,12 @@ export function layoutItemLabel(id: string): string {
    removals are undone one at a time. After two or more, the message's "▾"
    lists them all, newest first, each with its own Restore, so one in the
    middle comes back without undoing the later ones (the "+N more" list from
-   before round 1). Cleared on Done. */
-interface Removed { id: string; label: string; spot: ItemSpot | null; at: number }
+   before round 1). Cleared on Done.
+   Checkpoint 65 (note 18): moves join the same stack (a drag, an arrow, a
+   keyboard move, Move to), so each change undoes on its own, newest first.
+   Undoing a move puts that item back where it was before that move. */
+interface Removed { id: string; label: string; spot: ItemSpot | null; at: number; kind: 'removed' | 'moved' }
+let changeSeq = 0
 const UNDO_EVENT = 'mc:layout-removed-stack'
 let removedStack: Removed[] = []
 function setRemovedStack(next: Removed[]): void {
@@ -148,18 +152,39 @@ export function hideFromCanvas(id: string, label = layoutItemLabel(id)): void {
     moveItem(id, null)
   }
   noteRemoved(id)
-  if (isLayoutEditing()) setRemovedStack([...removedStack.filter(h => h.id !== id), { id, label, spot, at: Date.now() }])
+  if (isLayoutEditing()) setRemovedStack([...removedStack.filter(h => !(h.id === id && h.kind === 'removed')), { id, label, spot, at: ++changeSeq, kind: 'removed' }])
   announceLayout(i18nT('nav.layout_removed', { item: label }))
 }
 
-/** Put back one removal (the newest when none is named), in its old spot.
+const sameSpot = (a: ItemSpot | null, b: ItemSpot | null) =>
+  a === b || (!!a && !!b && a.zone === b.zone && a.pos === b.pos && a.group === b.group)
+
+/** Record a move of `id` in option 1, whose spot was `before` (note 18).
+ *  Nothing is recorded outside option 1's edit mode, when the item did not
+ *  move, or when it left the window (a removal records itself). */
+export function noteMoved(id: string, label: string, before: ItemSpot | null): void {
+  if (!isLayoutEditing() || readEditOption() !== 'drag' || !before) return
+  const now = spotOf(id)
+  if (!now || sameSpot(now, before)) return
+  setRemovedStack([...removedStack, { id, label, spot: before, at: ++changeSeq, kind: 'moved' }])
+}
+
+/** Run a move of `id` and record it for Undo (note 18). */
+export function trackMove(id: string, label: string, move: () => void): void {
+  const before = spotOf(id)
+  move()
+  noteMoved(id, label, before)
+}
+
+/** Undo one change (the newest when none is named, else the change with that
+ *  `at`): a removal comes back, a move goes back, each to its old spot.
  *  Returns whether one was. */
-export function restoreRemoved(id?: string): boolean {
-  const h = id ? removedStack.find(x => x.id === id) : removedStack[removedStack.length - 1]
+export function restoreRemoved(at?: number): boolean {
+  const h = at !== undefined ? removedStack.find(x => x.at === at) : removedStack[removedStack.length - 1]
   if (!h) return false
   setRemovedStack(removedStack.filter(x => x !== h))
   if (h.spot) putBack(h.id, h.spot)
-  announceLayout(i18nT('nav.layout_restored', { item: h.label }))
+  announceLayout(i18nT(h.kind === 'moved' ? 'nav.layout_moved_back' : 'nav.layout_restored', { item: h.label }))
   return true
 }
 export const undoRemove = (): boolean => restoreRemoved()
@@ -241,6 +266,20 @@ export function DragOnlyBar() {
   }, [on])
   // Undo never outlives edit mode.
   useEffect(() => { if (!on) clearRemovedStack() }, [on])
+  // Note 18: a drag (either drag system) is recorded when it ends, once the
+  // drop has been applied: the item's spot from the drag's start is kept.
+  const dragId = useChromeDrag().id
+  const dragFrom = useRef<{ id: string; spot: ItemSpot | null } | null>(null)
+  useEffect(() => {
+    if (!on) { dragFrom.current = null; return }
+    if (dragId) { dragFrom.current = { id: dragId, spot: spotOf(dragId) }; return }
+    const from = dragFrom.current
+    dragFrom.current = null
+    if (!from) return
+    // The drop handler runs after the drag state clears; wait for it and the render.
+    const t = window.setTimeout(() => noteMoved(from.id, layoutItemLabel(from.id), from.spot), 60)
+    return () => window.clearTimeout(t)
+  }, [dragId, on])
   // The message names the newest removal; it fades after a while (paused
   // while pointed at or focused), and Cmd/Ctrl+Z keeps working until Done.
   const stack = useRemovedStack()
@@ -320,8 +359,8 @@ function UndoMessage({ stack, onPause }: { stack: readonly Removed[]; onPause: (
     return () => window.removeEventListener('pointerdown', away, true)
   }, [open])
   const close = () => { setOpen(false); toggleRef.current?.focus() }
-  const restore = (id: string, i: number) => {
-    restoreRemoved(id)
+  const restore = (at: number, i: number) => {
+    restoreRemoved(at)
     // Stay in the list for the next one, if more than one is left.
     requestAnimationFrame(() => {
       const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
@@ -355,7 +394,9 @@ function UndoMessage({ stack, onPause }: { stack: readonly Removed[]; onPause: (
       onBlur={() => { if (!open) onPause(false) }}
       className="pointer-events-auto relative flex max-w-full items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
     >
-      <span className="min-w-0 truncate">{many ? i18nT('nav.layout_removed_count', { count: stack.length }) : i18nT('nav.layout_removed_short', { item: last.label })}</span>
+      <span className="min-w-0 truncate">{many
+        ? i18nT(stack.every(h => h.kind === 'removed') ? 'nav.layout_removed_count' : 'nav.layout_changes_count', { count: stack.length })
+        : i18nT(last.kind === 'moved' ? 'nav.layout_moved_short' : 'nav.layout_removed_short', { item: last.label })}</span>
       <span aria-hidden="true" className="text-muted">·</span>
       <span className="flex items-center gap-0.5">
         <Btn onClick={() => undoRemove()} aria-keyshortcuts={IS_MAC ? 'Meta+Z' : 'Control+Z'}>{i18nT('nav.layout_undo')}</Btn>
@@ -389,16 +430,16 @@ function UndoMessage({ stack, onPause }: { stack: readonly Removed[]; onPause: (
         >
           {[...stack].reverse().map((h, i) => (
             <button
-              key={h.id}
+              key={h.at}
               type="button"
               role="menuitem"
               tabIndex={-1}
-              aria-label={i18nT('nav.layout_restore_item', { item: h.label })}
-              onClick={() => restore(h.id, i)}
+              aria-label={i18nT(h.kind === 'moved' ? 'nav.layout_move_back_item' : 'nav.layout_restore_item', { item: h.label })}
+              onClick={() => restore(h.at, i)}
               className="group/restore flex w-full items-center gap-3 rounded-md border-none bg-transparent px-2.5 py-1.5 text-left text-[13px] text-text cursor-pointer hover:bg-bg-hover focus-visible:bg-bg-hover outline-none"
             >
               <span className="min-w-0 flex-1 truncate">{h.label}</span>
-              <span className="shrink-0 text-muted group-hover/restore:text-text group-focus-visible/restore:text-text">{i18nT('nav.layout_restore')}</span>
+              <span className="shrink-0 text-muted group-hover/restore:text-text group-focus-visible/restore:text-text">{i18nT(h.kind === 'moved' ? 'nav.layout_move_back' : 'nav.layout_restore')}</span>
             </button>
           ))}
         </div>

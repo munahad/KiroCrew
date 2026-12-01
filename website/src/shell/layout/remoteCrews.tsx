@@ -46,7 +46,9 @@ interface CrewRow { id: string | null; name: string; detail: string; state?: str
  *  apps): shown outside the test runner only. */
 const IN_TEST = import.meta.env?.MODE === 'test'
 export const SAMPLE_CREW_ID = 'prototype:sample-crew'
-const SAMPLE_CREW_ON = !IN_TEST
+let sampleCrewOn = !IN_TEST
+/** Tests turn the sample Crew on to reach the tabs (review item 2, note 30). */
+export function setSampleCrewEnabled(on: boolean): void { sampleCrewOn = on; sampleListeners.forEach(l => l()) }
 const sampleCrew = (): CrewRow => ({ id: SAMPLE_CREW_ID, name: i18nT('nav.prototype_sample_crew'), detail: 'dev-box.example.com', state: 'connected', pinned: true })
 
 /* Whether the sample Crew's tab is the one on screen; shared by every copy of
@@ -78,10 +80,11 @@ function useCrews() {
       detail: (inst.connection_method === 'ssm' ? inst.ssm_target : inst.ssh_host) ?? '',
       state: inst.status?.state,
     })),
-    ...(SAMPLE_CREW_ON ? [sampleCrew()] : []),
-  ], [instances, warm])
+    ...(sampleCrewOn ? [sampleCrew()] : []),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [instances, warm, sample])
   // A real remote on screen (chosen by the ⌘/Ctrl+digit chord, say) wins.
-  const activeId = realActive ?? (sample && SAMPLE_CREW_ON ? SAMPLE_CREW_ID : null)
+  const activeId = realActive ?? (sample && sampleCrewOn ? SAMPLE_CREW_ID : null)
   const selectInstance = (id: string | null) => {
     if (id === SAMPLE_CREW_ID) { setSampleOn(true); selectReal(null); return }
     setSampleOn(false)
@@ -138,6 +141,8 @@ function CrewMenuItems({ rows, activeId, onSelect }: { rows: CrewRow[]; activeId
 }
 
 /** One Crew as a tab (main's SwitcherChip): the one on screen is selected. */
+/** Note 31: the selected tab gives up width first (its name truncates), so
+ *  the row never spills out of the sidebar; the others keep theirs. */
 function CrewTab({ row, active, onSelect }: { row: CrewRow; active: boolean; onSelect: () => void }) {
   return (
     <button
@@ -146,10 +151,11 @@ function CrewTab({ row, active, onSelect }: { row: CrewRow; active: boolean; onS
       aria-current={active ? 'true' : undefined}
       aria-label={row.name}
       title={row.detail || row.name}
-      className={`flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] whitespace-nowrap transition-colors border shrink-0 cursor-pointer ${active ? 'bg-accent-subtle text-accent font-bold border-transparent' : 'border-border bg-transparent text-text hover:bg-bg-hover'}`}
+      data-testid="crew-tab"
+      className={`flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] whitespace-nowrap transition-colors border cursor-pointer ${active ? 'min-w-[calc(4ch+30px)] shrink' : 'shrink-0'} ${active ? 'bg-accent-subtle text-accent font-bold border-transparent' : 'border-border bg-transparent text-text hover:bg-bg-hover'}`}
     >
       {row.id === null ? <Home size={12} aria-hidden="true" className="shrink-0" /> : <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls(row.state)}`} aria-hidden="true" />}
-      <span className="truncate max-w-[140px]">{row.name}</span>
+      <span className="min-w-0 truncate max-w-[140px]">{row.name}</span>
     </button>
   )
 }
@@ -202,7 +208,7 @@ export function RemoteCrewSwitcher({ shape = 'chip', fill = false }: { shape?: '
   // The Crew on screen leads, then Local and the pinned Crews (main's order).
   const others = rows.filter(r => r.pinned && r.id !== active.id)
   return (
-    <div data-testid="crew-tabs" className={`flex items-center gap-1 min-w-0 ${fill ? 'w-full' : ''}`}>
+    <div data-testid="crew-tabs" className={`flex items-center gap-1 min-w-0 overflow-hidden ${fill ? 'w-full' : ''}`}>
       <CrewTab row={active} active onSelect={() => {}} />
       {others.map(r => <CrewTab key={r.id ?? 'local'} row={r} active={false} onSelect={() => selectInstance(r.id)} />)}
       <DropdownMenu modal={false}>

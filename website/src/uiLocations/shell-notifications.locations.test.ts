@@ -23,6 +23,8 @@ const TERMINAL_SRC = src('../components/BottomTerminalPanel.tsx')
 // The shell's rail chrome and notification sheet moved out of App.tsx.
 const RAIL_SRC = src('../shell/nav/railChrome.tsx')
 const SHEET_SRC = src('../shell/notifications/notificationSheet.tsx')
+// Prototype, checkpoint 65 (note 28): phone pairing is reached from the You menu.
+const FLYOUT_SRC = src('../shell/nav/railSettingsFlyout.tsx')
 
 const cond = (id: string): Req => ({ kind: 'condition', id })
 const vp = (value: 'desktop' | 'mobile'): Req => ({ kind: 'viewport', value })
@@ -54,7 +56,7 @@ const EXPECTED: Record<string, Expect> = {
     aliasKeys: ['components.bottomTerminalPanel.move_panel_to_bottom'], source: TERMINAL_SRC, en: 'Move panel to right', zh: '将面板移至右侧',
     placements: [shell('menu', ['shell.terminal-more'], TERMINAL_OPEN)],
   },
-  'shell.connect-phone': { kind: 'button', labelKey: 'app.connect_your_phone', source: APP_SRC, en: 'Connect your phone', zh: '连接手机', placements: railAndMenu('phone_connect_available') },
+  'shell.connect-phone': { kind: 'button', labelKey: 'app.connect_your_phone', source: FLYOUT_SRC, en: 'Connect your phone', zh: '连接手机', placements: railAndMenu('phone_connect_available') },
   'shell.kiro-account': {
     kind: 'button', labelKey: 'components.kiroAccountModal.kiro_account', source: APP_SRC, en: 'Kiro Account', zh: 'Kiro 账户',
     placements: [shell('menu', ['shell.mobile-menu'], [...MENU_GATES, cond('kiro_account_entry')])],

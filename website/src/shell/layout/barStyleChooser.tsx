@@ -13,7 +13,7 @@
  * a label uses the per-item style in lib/barGrid.ts. Widgets with a fixed form
  * (status, Back/Forward, remote Crews, "You") get no switch.
  */
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
@@ -41,6 +41,7 @@ export function BarStyleChooser({ id, label, zone, anchor, onPointerEnter, onPoi
 
   // Follow the cell: it slides when neighbours are pushed aside.
   const [rect, setRect] = useState<DOMRect | null>(null)
+  const box = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     let raf = 0
     const tick = () => { setRect(anchor.getBoundingClientRect()); raf = requestAnimationFrame(tick) }
@@ -48,6 +49,9 @@ export function BarStyleChooser({ id, label, zone, anchor, onPointerEnter, onPoi
     return () => cancelAnimationFrame(raf)
   }, [anchor])
   if (!rect) return null
+  // Note 20: centred on the item, but kept 8px inside the window's edges.
+  const half = (box.current?.offsetWidth ?? 220) / 2
+  const centre = Math.max(8 + half, Math.min(rect.left + rect.width / 2, window.innerWidth - 8 - half))
 
   const choose = (icon: boolean) => {
     if (icon === iconOnly) return
@@ -77,13 +81,14 @@ export function BarStyleChooser({ id, label, zone, anchor, onPointerEnter, onPoi
   return (
     <OverlayPortal>
       <div
+        ref={box}
         role="group"
         aria-label={`${i18nT('nav.layout_show_as')}: ${label}`}
         data-testid="bar-style-chooser"
         onPointerEnter={onPointerEnter}
         onPointerLeave={onPointerLeave}
         className="fixed z-[75] flex items-center gap-0.5 p-0.5 rounded-lg border border-border bg-bg-elevated text-text shadow-lg -translate-x-1/2"
-        style={{ left: rect.left + rect.width / 2, top: below ? rect.bottom + 6 : undefined, bottom: below ? undefined : window.innerHeight - rect.top + 6 }}
+        style={{ left: centre, top: below ? rect.bottom + 6 : undefined, bottom: below ? undefined : window.innerHeight - rect.top + 6 }}
       >
         {part(false)}
         {part(true)}

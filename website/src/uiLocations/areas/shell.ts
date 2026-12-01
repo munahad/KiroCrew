@@ -143,7 +143,7 @@ export const LOCATIONS = {
   // least one pairing method the gateway offers.
   'shell.connect-phone': {
     kind: 'button',
-    label: { from: 'attr', attr: 'label' },
+    label: { from: 'attr', attr: 'aria-label' },
     terms: {
       en: [
         'pair my phone', 'mobile app', 'use on my phone', 'phone access', 'qr code',

@@ -587,9 +587,13 @@ export function useAppShell() {
             // via AppIcon) so builtin colorful SVG icons also show in the left
             // nav. Fall back to a page-relative ui/ icon (installed apps), then
             // the builtin lucide glyph, then the generic package icon.
-            const customIconUrl = target.iconUrl
             const builtinIcon = target.builtin ? getBuiltinIcon(iconName) : undefined
-            const baseIcon = customIconUrl || target.iconUrlDark
+            // Prototype, checkpoint 65 (note 27): Task Runner draws its page
+            // glyph (the clipboard) everywhere, as the bars and the phone
+            // drawer already do, instead of its App Store rocket.
+            const glyphFirst = a.name === 'projects' && !!builtinIcon
+            const customIconUrl = glyphFirst ? undefined : target.iconUrl
+            const baseIcon = !glyphFirst && (customIconUrl || target.iconUrlDark)
               ? <AppIcon iconUrl={customIconUrl} iconUrlDark={target.iconUrlDark} icon={iconName} size={16} />
               : target.pageIconUrl
                 ? <img src={'/apps/' + a.name + '/ui/' + target.pageIconUrl} alt="" className="w-4 h-4 rounded-sm object-contain" />

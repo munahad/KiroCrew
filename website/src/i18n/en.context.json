@@ -922,7 +922,6 @@
     "crewWorkerKit.done_replaced": "Sentence in the confirmation after an add succeeds, shown when it replaced the crewmate's behavior directions. May follow the \"Added N to NAME.\" sentence or stand alone.",
     "crewEditorNext.band_remove_stale": "Error in the mate abilities view when Remove is refused because the displayed revision changed; nothing was removed, the list refreshes, and the user must check it and press the Remove button again.",
     "nav.layout_cat_all": "Edit layout panel: the first filter chip, showing every item that can be placed. \"All items\" sense, not \"everyone\".",
-    "nav.profile_menu_name": "The label on the user's own profile button at the bottom of the sidebar, which opens the profile menu. Refers to the person using the app (\"me\"), shown beside their avatar.",
     "nav.profile_ok": "Button that closes a small prototype notice in the profile menu. Acknowledge sense (\"Got it\"), not approve.",
     "nav.layout_phone_only": "Edit layout panel on a phone: the line under the title saying that reordering or hiding items there changes the phone's layout only, and the layout on a computer does not change. \"Phone\" is the mobile device in the user's hand.",
     "nav.layout_move_left": "Edit layout panel: button label (and tooltip) that moves an item in the top or bottom bar one grid cell to the left. {{item}} is the item's name.",

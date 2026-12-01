@@ -343,12 +343,12 @@ export default function App() {
   const editRoom = layoutEditing && !isMobile && !focusActive
   const hideTop = !isMobile && !focusActive && !layoutEditing && !topHasContent
   const hideNav = !isMobile && !focusActive && !layoutEditing && !sidebarHasContent
-  // Design exploration (checkpoint 58): chrome treatment A, Shared frame, is
-  // drawn outside edit mode only, so edit mode keeps its own look. The frame
-  // follows the layout: chromeA.css insets the page panel where an area is
-  // hidden or empty (data-chrome-no-*).
+  // Design exploration (checkpoint 58): chrome treatment A, Shared frame. The
+  // frame follows the layout: chromeA.css insets the page panel where an area
+  // is hidden or empty (data-chrome-no-*). Checkpoint 65 (note 17): edit mode
+  // keeps the frame too, so the groups and More are judged on its colour.
   const chromeLook = useChromeLook()
-  const chromeA = !isMobile && !focusActive && !layoutEditing && chromeLook !== 'current' ? chromeLook : null
+  const chromeA = !isMobile && !focusActive && chromeLook !== 'current' ? chromeLook : null
   // The You menu's Edit layout must work with the sidebar (whose rail usually
   // listens for it) hidden.
   useEffect(() => {

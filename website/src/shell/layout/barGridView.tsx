@@ -17,10 +17,10 @@ import { OverlayPortal } from '../../components/overlayRoot'
 
 import { NavHistoryArrows } from '../../components/NavHistoryArrows'
 import { i18nT } from '../../i18n/t'
-import { ADD_GROUP, BAR_GROUPS, clearBarMore, guessItemWidth, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
+import { ADD_GROUP, BAR_GROUPS, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing,
+  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing, useSearchStyle,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
@@ -33,7 +33,7 @@ import { SidebarStatus } from './sidebarStatus'
 import { DragOwnedByParent } from './dragOwner'
 import { useGridStyle } from '../../lib/editOption'
 import { BarStyleChooser, offersStyle } from './barStyleChooser'
-import { ItemMoreButton, useCanvasEditing, useLayoutItemProps } from './keyboardMove'
+import { ItemMoreButton, readHeldItem, useCanvasEditing, useLayoutItemProps } from './keyboardMove'
 import { layoutItemLabel, useDragOnlyEditing } from './dragOnlyEdit'
 import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
@@ -62,10 +62,11 @@ export function useGridVarsClass(): string {
     : '[--grid-line:color-mix(in_srgb,var(--text)_14%,transparent)] [--grid-fill:color-mix(in_srgb,var(--text)_10%,transparent)] [--grid-edge:color-mix(in_srgb,var(--text)_45%,transparent)]'
 }
 
-/** Option 1's room for an item's own controls beside it, in px: the
- *  drag handle on its left (14) and ‹ › ⋯ on its right (3 × 18 + gaps). Kept
- *  for the whole edit session, so nothing shifts when they show on hover. */
-export const BAR_CONTROLS_PX = 14 + 3 * 18 + 12
+/** Checkpoint 65 (note 19): option 1's item controls (handle, ‹ › ⋯) no
+ *  longer take room in the bar. They show on hover or keyboard focus just
+ *  outside it (keyboardMove.tsx, ItemMoreButton), so a bar holds as much in
+ *  edit mode as after Done, and More does not appear early. */
+export const BAR_CONTROLS_PX = 0
 
 /** One item in a bar group. While editing it is draggable, focusable and
  *  movable by keyboard and its menu (keyboardMove.tsx); a click opens its
@@ -85,14 +86,15 @@ function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPoi
   onPointerEnter: () => void; onPointerLeave: () => void; onPick: () => void; children: ReactNode
 }) {
   const kbd = useLayoutItemProps(id, zone, label)
-  const grip = <GripVertical size={12} aria-hidden="true" className={`${inline ? 'shrink-0' : 'absolute left-0 top-1/2 -translate-y-1/2'} text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100`} />
+  // Option 1 draws its handle with the item's other controls, outside the bar (note 19).
+  const grip = inline ? null : <GripVertical size={12} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100" />
   return (
     <div
       ref={cellRef}
       onPointerEnter={editing ? onPointerEnter : undefined}
       onPointerLeave={editing ? onPointerLeave : undefined}
       data-bar-item={id}
-      className={`relative flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''} ${inline && editing ? 'gap-1' : ''}`}
+      className={`relative flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''}`}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
           path (Space, arrows, Delete, Shift+F10); lint cannot see the spread role. */}
@@ -130,7 +132,12 @@ const MEASURED: Record<string, number> = {}
  * item menu (arrows, Move to, Remove). While an item is dragged the list
  * lets the pointer through, so a drop reaches the bar under it.
  */
-function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidget }: {
+function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidget, nameOf, onOpen }: {
+  /** Note 21: the name to show beside an item in the edit-mode list, when
+   *  the item itself does not show one (icon only); null when it does. */
+  nameOf: (id: string) => string | null
+  /** Called when the list opens (the style switch gives way, note 20). */
+  onOpen: () => void
   zone: BarZone
   group: BarGroup
   ids: readonly string[]
@@ -156,6 +163,15 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
   }, [open])
   // Nothing left behind More (an item was dragged out): it closes.
   useEffect(() => { if (ids.length === 0) setOpen(false) }, [ids.length])
+  // Note 21: a resize moves the button, so the list closes rather than float away.
+  useEffect(() => {
+    if (!open) return
+    onOpen()
+    const shut = () => setOpen(false)
+    window.addEventListener('resize', shut)
+    return () => window.removeEventListener('resize', shut)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
   // Opening moves focus to the first item in the list (review item 5): the
   // list is portaled to the page's end, so Tab alone would never reach it.
   useEffect(() => {
@@ -216,7 +232,15 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
             style={{ left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
           >
             {ids.map(id => {
-              if (editing) return <div key={id} className="flex h-9 items-center px-1">{renderCell(id)}</div>
+              if (editing) {
+                const name = nameOf(id)
+                return (
+                  <div key={id} className="flex h-9 min-w-0 items-center gap-2 px-1">
+                    {renderCell(id)}
+                    {name && <span aria-hidden="true" className="min-w-0 truncate text-[13px] text-text">{name}</span>}
+                  </div>
+                )
+              }
               const m = widget(id) ? null : meta(id, 16)
               if (!m) return <div key={id} className="flex min-h-8 items-center px-1.5">{renderWidget(id)}</div>
               return (
@@ -303,6 +327,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     return () => ro.disconnect()
   }, [])
   const styleOf = useItemStyle()
+  const searchStyle = useSearchStyle()
   const mode = dragOnly ? 'edit1' : editing ? 'edit' : 'view'
   const [, setMeasured] = useState(0)
   const widthOf = (id: string) => MEASURED[`${zone}:${mode}:${id}`] ?? (guessItemWidth(id, styleOf(id) === 'icon') + (dragOnly ? BAR_CONTROLS_PX : 0))
@@ -328,7 +353,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
   const pad = editing ? 8 : 0
   const extra = { left: pad, center: pad, right: pad }
   if (dragOnly) extra[ADD_GROUP[zone]] += 28
-  const split = splitOverflow(visibleGroups, widthOf, barWidth, extra, editing ? 6 : 8)
+  // Note 15: while editing, the item that just landed here stays out of More.
+  const split = splitOverflow(visibleGroups, widthOf, barWidth, extra, editing ? 6 : 8, editing ? lastLanded(zone) : null)
   const moreKey = BAR_GROUPS.map(g => split[g].more.join()).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { setBarMore(zone, { left: split.left.more, center: split.center.more, right: split.right.more }) }, [zone, moreKey])
@@ -346,7 +372,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
     const before = prevIds.current
     prevIds.current = ids
     if (!editing || !before) return
-    const arrived = ids.find(id => !before.includes(id) && offersStyle(id))
+    // An item carried by keyboard is still moving: no switch until it is dropped.
+    const arrived = ids.find(id => !before.includes(id) && offersStyle(id) && id !== readHeldItem())
     if (arrived) setFresh(arrived)
   }, [ids, editing])
   // Gone when edit mode ends, a new drag starts, or a press lands elsewhere.
@@ -357,8 +384,23 @@ export function BarGrid({ zone, shell, renderStatus }: {
       const t = e.target as Element | null
       if (!t?.closest('[data-testid="bar-style-chooser"]') && !cellEls.current[fresh]?.contains(t)) setFresh(null)
     }
+    // Note 20: any other action closes it too: a key pressed outside it (a
+    // keyboard move, a menu), a resize, or a scroll.
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as Element | null
+      if (!t?.closest?.('[data-testid="bar-style-chooser"]')) setFresh(null)
+    }
+    const shut = () => setFresh(null)
     window.addEventListener('pointerdown', away, true)
-    return () => window.removeEventListener('pointerdown', away, true)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('resize', shut)
+    window.addEventListener('wheel', shut, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', away, true)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('resize', shut)
+      window.removeEventListener('wheel', shut)
+    }
   }, [fresh])
   const hoverOn = (id: string) => { window.clearTimeout(leaveTimer.current); if (offersStyle(id)) setHovered(id) }
   const hoverOff = () => { window.clearTimeout(leaveTimer.current); leaveTimer.current = window.setTimeout(() => setHovered(null), 250) }
@@ -367,6 +409,13 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // would cover the item's arrows).
   const chooserFor = editing && drag.id === null ? ((dragOnly ? null : hovered) ?? fresh) : null
   const chooserAnchor = chooserFor && ids.includes(chooserFor) ? cellEls.current[chooserFor] : null
+  // Note 21: in the edit-mode More list, an item drawn without its name gets
+  // it beside it, as the list shows after Done.
+  const moreName = (id: string): string | null => {
+    const iconOnly = id === SEARCH_ITEM ? searchStyle === 'icon' : offersStyle(id) && styleOf(id) === 'icon'
+    const nameless = iconOnly || id === LOGO_ITEM || id === NOTIFY_ITEM || id === HISTORY_ITEM || id === PROFILE_ITEM
+    return nameless ? (id === SEARCH_ITEM || WIDGETS.has(id) || id === LOGO_ITEM ? layoutItemLabel(id) : meta(id)?.label ?? layoutItemLabel(id)) : null
+  }
 
   const render = (id: string): ReactNode => {
     switch (id) {
@@ -432,7 +481,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     const hiddenBefore = before.filter(id => id !== drag.id).length
     const lineAt = lit ? Math.max(0, Math.min((drag.index ?? all.length) - hiddenBefore, others.length)) : -1
     const out: ReactNode[] = []
-    const moreBtn = more.length > 0 ? <BarMore key="more" zone={zone} group={g} ids={more} editing={editing} meta={meta} act={act} renderCell={cell} renderWidget={render} /> : null
+    const moreBtn = more.length > 0 ? <BarMore key="more" zone={zone} group={g} ids={more} editing={editing} meta={meta} act={act} renderCell={cell} renderWidget={render} nameOf={moreName} onOpen={() => { setFresh(null); setHovered(null) }} /> : null
     if (g === 'right' && moreBtn) out.push(moreBtn)
     let n = 0
     for (const id of list) {
@@ -454,7 +503,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
         {...(editing ? { role: 'group', 'aria-label': groupLabel(g) } : {})}
         data-bar-hidden-before={before.join(',')}
         data-testid={`bar-group-${zone}-${g}`}
-        className={`relative flex h-full min-w-0 items-center gap-1.5 ${GROUP_JUSTIFY[g]} ${g === 'center' ? '' : 'overflow-hidden'} ${
+        className={`relative flex h-full min-w-0 items-center gap-1.5 ${GROUP_JUSTIFY[g]} ${g === 'center' ? '' : '[overflow-x:clip]'} ${
           editing ? `rounded-md px-1 transition-colors ${empty ? 'min-w-[48px]' : ''} ${
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1'
               : minimal ? (empty ? 'bg-text/5' : '')
@@ -465,7 +514,11 @@ export function BarGrid({ zone, shell, renderStatus }: {
         {dragging && (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute top-0 left-1 z-10 text-[9px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}
+            // Note 22: a little bigger and inside the group, off its dashed
+            // line, on the edge away from the page, where the bar's own tag
+            // (on the page-facing edge) cannot cover it.
+            data-testid={`bar-group-name-${zone}-${g}`}
+            className={`pointer-events-none absolute ${zone === 'top' ? 'top-[3px]' : 'bottom-[3px]'} left-1.5 z-10 rounded-sm bg-bg-elevated/80 px-0.5 text-[10px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}
           >
             {groupLabel(g)}
           </span>
@@ -490,7 +543,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
       {chooserFor && chooserAnchor && (
         <BarStyleChooser
           id={chooserFor}
-          label={chooserFor === SEARCH_ITEM ? i18nT('nav.layout_locked_search') : meta(chooserFor)?.label ?? chooserFor}
+          label={chooserFor === SEARCH_ITEM ? i18nT('nav.layout_locked_search') : meta(chooserFor)?.label ?? layoutItemLabel(chooserFor)}
           zone={zone}
           anchor={chooserAnchor}
           onPointerEnter={() => hoverOn(chooserFor)}

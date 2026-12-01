@@ -14,7 +14,7 @@ import {
 import { SortableAppNavRow } from './appRail'
 import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
-import { hideFromCanvas, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
+import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
   HISTORY_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
   setChromeDrag, setLayoutEditing, useChromeDrag, useLayoutEditing, type SidebarMembership,
@@ -305,7 +305,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       const id = String(e.active.id)
       haptic('light')
       placeInGroup(t.bar, id, t.spot?.group, t.spot?.index)
-      announceMoved(shellItemMeta(id)?.label ?? id, t.bar, id)
+      announceMoved(shellItemMeta(id)?.label ?? layoutItemLabel(id), t.bar, id)
       return
     }
     const { active, over } = e
@@ -343,7 +343,8 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       <SidebarColumn
         groups={groups}
         collapsed={collapsed}
-        labelOf={id => labelOf(id) ?? meta(id)?.label ?? id}
+        // Checkpoint 65 (note 16): a widget's visible name, never its id.
+        labelOf={id => labelOf(id) ?? meta(id)?.label ?? layoutItemLabel(id)}
         groupTitle={groupTitle}
         renderHeader={g => (
           <div role="presentation" className="w-full">

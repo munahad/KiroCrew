@@ -1,7 +1,9 @@
 /*
  * Design exploration (checkpoint 58): chrome treatment A, Shared frame
  * (Codex style). App.tsx puts data-chrome="a-lighter" | "a-darker" on the
- * dashboard shell outside edit mode (lib/chromeLook.ts). The top bar, sidebar
+ * dashboard shell, in edit mode too since checkpoint 65 (lib/chromeLook.ts).
+ * Option 3's drawing of the window carries data-chrome-drawing with the same
+ * value, so it is drawn in the same frame and page colours. The top bar, sidebar
  * and bottom bar then sit on one frame background, and the page (with any side
  * panel of its own, and the docked Activity panel) is a rounded panel set into
  * the frame with a small inset.
@@ -16,19 +18,23 @@
 
 /* ── Frame and page colours ──
    The default (no data-mode) is the dark palette, like design-tokens.css. */
-[data-chrome="a-lighter"] {
+[data-chrome="a-lighter"],
+[data-chrome-drawing="a-lighter"] {
   --proto-frame: color-mix(in srgb, var(--text) 8%, var(--bg));
   --proto-page: var(--bg);
 }
-[data-chrome="a-darker"] {
+[data-chrome="a-darker"],
+[data-chrome-drawing="a-darker"] {
   --proto-frame: var(--bg);
   --proto-page: color-mix(in srgb, var(--text) 5%, var(--bg-elevated));
 }
-[data-mode="light"] [data-chrome="a-lighter"] {
+[data-mode="light"] [data-chrome="a-lighter"],
+[data-mode="light"] [data-chrome-drawing="a-lighter"] {
   --proto-frame: var(--bg-elevated);
   --proto-page: color-mix(in srgb, var(--text) 5%, var(--bg));
 }
-[data-mode="light"] [data-chrome="a-darker"] {
+[data-mode="light"] [data-chrome="a-darker"],
+[data-mode="light"] [data-chrome-drawing="a-darker"] {
   --proto-frame: color-mix(in srgb, var(--text) 7%, var(--bg));
   --proto-page: var(--bg-elevated);
 }
@@ -104,4 +110,15 @@ html [data-chrome] header.topbar-glass {
   border-right: 1px solid var(--border);
   border-bottom: 0;
   border-radius: 12px 12px 0 0;
+}
+
+/* ── Option 3's drawing (checkpoint 65, note 17) ──
+   The drawing's window sits on the frame colour and its page area is the
+   rounded page panel, as in the real window. */
+[data-chrome-drawing] {
+  background: var(--proto-frame) !important;
+}
+[data-chrome-drawing] [data-drawing-page] {
+  background: var(--proto-page) !important;
+  border: 1px solid var(--border);
 }

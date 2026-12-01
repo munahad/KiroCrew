@@ -163,7 +163,8 @@ export function readLogoPlace(): LogoPlace {
   return v === '1' ? 'none' : v === 'top' || v === 'bottom' || v === 'sidebar' ? v : defaultLogoPlace()
 }
 export function setLogoPlace(place: LogoPlace): void {
-  if (place === readLogoPlace() && safeGetItem(LOGO_KEY) === null) return
+  // Note 33: every move from Edit layout is stored, even onto the look's
+  // default, so it survives switching looks. Only Reset clears the key.
   safeSetItem(LOGO_KEY, place === 'none' ? '1' : place)
   window.dispatchEvent(new Event(LOGO_EVENT))
 }

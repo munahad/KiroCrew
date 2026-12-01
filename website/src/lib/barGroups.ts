@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { arriveInBar, barIds } from './barGrid'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, useLogoPlace, useShellPlacement, useWidgetsIn,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, setLogoPlace, useLogoPlace, useShellPlacement, useWidgetsIn,
   type BarZone,
 } from './shellLayout'
 
@@ -124,8 +124,20 @@ export function placeInGroup(zone: BarZone, id: string, group: BarGroup = ADD_GR
   const list = g[group]
   const at = index == null || index < 0 || index > list.length ? list.length : index
   list.splice(at, 0, id)
+  landed = { zone, id }
+  // Note 33: a logo moved inside the A frames' top bar is the person's choice
+  // now, so it stays there in every look.
+  if (id === LOGO_ITEM) setLogoPlace(zone)
   writeBarGroups(zone, g)
 }
+
+/* Checkpoint 65 (note 15): the item that last landed in a bar, by any path
+   (drag, arrows, a keyboard move, Move to). While editing it stays out of
+   More, so a move into a full group shows where it went and keeps focus:
+   the group's other items overflow instead. */
+let landed: { zone: BarZone; id: string } | null = null
+/** The item that last landed in `zone`, or null. */
+export function lastLanded(zone: BarZone): string | null { return landed?.zone === zone ? landed.id : null }
 
 /** One step left (-1) or right (+1) within the bar (note 7): past the next
  *  item in its group, or at the group's edge into the next group's near end.
@@ -137,6 +149,8 @@ export function stepInBar(zone: BarZone, id: string, delta: -1 | 1): boolean {
   const g = readBarGroups(zone)
   const list = g[at.group]
   const j = at.index + delta
+  landed = { zone, id }
+  if (id === LOGO_ITEM) setLogoPlace(zone)
   if (j >= 0 && j < list.length) {
     ;[list[at.index], list[j]] = [list[j], list[at.index]]
     writeBarGroups(zone, g)
@@ -255,7 +269,7 @@ export function guessItemWidth(id: string, iconOnly: boolean): number {
  * editing, option 1's "+" in the add group); `trackGap`: the gap between
  * the three tracks. Both count, so an item never clips before More shows.
  */
-export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0): BarSplit {
+export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0, keep: string | null = null): BarSplit {
   const all = (g: BarGroup): GroupSplit => ({ shown: [...groups[g]], more: [] })
   if (total <= 0) return { left: all('left'), center: all('center'), right: all('right') }
   const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + ITEM_GAP, 0)
@@ -264,15 +278,19 @@ export function splitOverflow(groups: BarGroups, width: (id: string) => number, 
   const fit = (ids: readonly string[], room: number, fromStart: boolean): GroupSplit => {
     if (sum(ids) <= room) return { shown: [...ids], more: [] }
     const order = fromStart ? [...ids] : [...ids].reverse()
-    const keep: string[] = []
-    let used = MORE_PX
+    // `keep` (note 15) is shown whatever its place: its room is set aside
+    // first, and the others fill from the bar's edge as before.
+    const pinned = keep !== null && ids.includes(keep) ? keep : null
+    const kept = new Set<string>(pinned ? [pinned] : [])
+    let used = MORE_PX + (pinned ? width(pinned) + ITEM_GAP : 0)
     for (const id of order) {
+      if (id === pinned) continue
       if (used + width(id) + ITEM_GAP > room) break
-      keep.push(id)
+      kept.add(id)
       used += width(id) + ITEM_GAP
     }
-    const shown = fromStart ? keep : keep.reverse()
-    return { shown, more: ids.filter(id => !shown.includes(id)) }
+    const shown = ids.filter(id => kept.has(id))
+    return { shown, more: ids.filter(id => !kept.has(id)) }
   }
   const room = Math.max(0, total - 2 * trackGap)
   const ex = (g: BarGroup) => extra[g] ?? 0

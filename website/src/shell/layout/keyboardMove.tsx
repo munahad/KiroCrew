@@ -23,7 +23,7 @@
  * so none of this applies to items on the window (`useCanvasEditing`).
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MoreHorizontal } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, MoreHorizontal } from 'lucide-react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -39,7 +39,7 @@ import {
 import { appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, freeRowNear, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
 import { zoneLabel } from './barItems'
 import { offersStyle } from './barStyleChooser'
-import { hideFromCanvas, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
+import { hideFromCanvas, noteMoved, restoreLayout, snapshotLayout, trackMove, type LayoutSnapshot } from './dragOnlyEdit'
 
 /* ── The sidebar's groups, as last drawn (the column registers them) ── */
 
@@ -57,7 +57,8 @@ export function useCanvasEditing(): boolean {
 
 /* ── The held item ── */
 
-interface Held { id: string; label: string; before: LayoutSnapshot }
+/** `spot`: where it was when picked up, for Undo once it is dropped (note 18). */
+interface Held { id: string; label: string; before: LayoutSnapshot; spot: ItemSpot | null }
 const HELD_EVENT = 'mc:layout-held-changed'
 let held: Held | null = null
 
@@ -296,7 +297,8 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
         {...stop}
         onClick={e => {
           e.preventDefault(); e.stopPropagation()
-          const to = stepItem(id, zone, k)
+          let to: ShellZone | null = null
+          trackMove(id, label, () => { to = stepItem(id, zone, k) })
           if (to) announceStep(label, zone, to, k)
           // At the new end the pressed arrow turns off and would drop focus: keep it on the item.
           if (to && !canStepItem(id, to, d)) refocus(id)
@@ -331,7 +333,19 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   // Bars: just outside the cell, so a one-cell icon keeps its neighbours
   // clear. The sidebar: inside the row on its right, in the hovered row's
   // own colour, so it covers a trailing glyph (the chevron, say) cleanly.
-  if (inline) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
+  // Option 1's bars (note 19): handle, arrows and "⋯" in one bare strip just
+  // outside the bar, under the item (above it in the bottom bar), so they
+  // take no room in the bar and never cover an icon. Still each its own Tab
+  // stop right after the item.
+  if (inline) {
+    const side = zone === 'top' ? 'top-full pt-1' : 'bottom-full pb-1'
+    return (
+      <span className={`${fade} ${side} left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
+        <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
+        {arrows}{more}
+      </span>
+    )
+  }
   const place = inBar ? (zone === 'top' ? 'right-0 top-full pt-1' : 'right-0 bottom-full pb-1') : 'right-1 top-1/2 -translate-y-1/2 rounded-md bg-bg-hover pl-1'
   return <span className={`${fade} ${place} items-center gap-0.5`}>{arrows}{more}</span>
 }
@@ -357,8 +371,8 @@ export function useLayoutItemProps(id: string, zone: ShellZone, label: string) {
     }
     if (k === ' ' || k === 'Enter') {
       e.preventDefault()
-      if (isHeld) { setHeld(null); announceLayout(i18nT('nav.layout_kbd_dropped', { item: label })) }
-      else if (!isHeaderId(id)) { setHeld({ id, label, before: snapshotLayout() }); announceLayout(i18nT('nav.layout_kbd_picked_up', { item: label })) }
+      if (isHeld) { const from = held!.spot; setHeld(null); noteMoved(id, label, from); announceLayout(i18nT('nav.layout_kbd_dropped', { item: label })) }
+      else if (!isHeaderId(id)) { setHeld({ id, label, before: snapshotLayout(), spot: spotOf(id) }); announceLayout(i18nT('nav.layout_kbd_picked_up', { item: label })) }
       return
     }
     if (k === 'Escape' && isHeld) {
@@ -410,7 +424,10 @@ export function useDropHeldOnBlur(): void {
       // Moving between areas re-mounts the item; keep holding through that.
       if (!to) return
       if (to.closest(`[data-layout-item="${CSS.escape(held.id)}"]`)) return
+      // Leaving drops it where it is: a move like any other, for Undo.
+      const { id, label, spot } = held
       setHeld(null)
+      noteMoved(id, label, spot)
     }
     window.addEventListener('focusout', out)
     return () => window.removeEventListener('focusout', out)
@@ -463,19 +480,20 @@ function LayoutItemMenu() {
     // The same check as the step arrows (note 28: apps stop above Terminal and "You").
     if (!canStepItem(m.id, m.zone, d === 'ArrowLeft' || d === 'ArrowUp' ? -1 : 1)) continue
     items.push({ key: d, icon: ARROW[d], label: i18nT(dirKey[d], { item: m.label }), run: () => {
-      const to = stepItem(m.id, m.zone, d)
+      let to: ShellZone | null = null
+      trackMove(m.id, m.label, () => { to = stepItem(m.id, m.zone, d) })
       if (to) announceStep(m.label, m.zone, to, d)
     } })
   }
   for (const z of ['top', 'sidebar', 'bottom'] as const) {
     if (z === m.zone || isHeaderId(m.id) || !placesOf(m.id).includes(z)) continue
     items.push({ key: `to-${z}`, label: i18nT('nav.layout_kbd_move_to', { place: zoneLabel(z) }), run: () => {
-      moveInto(m.id, z, 'end')
+      trackMove(m.id, m.label, () => moveInto(m.id, z, 'end'))
       announceMoved(m.label, z, m.id)
     } })
   }
   // Note 7b: inside a bar, its other groups by name.
-  if (m.zone === 'top' || m.zone === 'bottom') for (const x of groupMoves(m.zone, m.id, m.label)) items.push({ key: x.key, label: x.label, run: x.run })
+  if (m.zone === 'top' || m.zone === 'bottom') for (const x of groupMoves(m.zone, m.id, m.label)) items.push({ key: x.key, label: x.label, run: () => trackMove(m.id, m.label, x.run) })
   if (inBar && offersStyle(m.id)) {
     const iconOnly = m.id === SEARCH_ITEM ? searchStyle === 'icon' : styleOf(m.id) === 'icon'
     items.push({ key: 'style', label: i18nT(iconOnly ? (m.id === SEARCH_ITEM ? 'nav.layout_search_field' : 'nav.layout_style_label') : 'nav.layout_search_icon'), run: () => {

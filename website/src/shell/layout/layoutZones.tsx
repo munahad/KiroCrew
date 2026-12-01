@@ -32,7 +32,7 @@ import {
   type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
 import { barSpotAt, placeInGroup } from '../../lib/barGroups'
-import { useDragOnlyEditing } from './dragOnlyEdit'
+import { layoutItemLabel, useDragOnlyEditing } from './dragOnlyEdit'
 import { announceMoved } from './keyboardMove'
 import { useEditOption, useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { shellItemMeta, zonesFor } from './shellItems'
@@ -108,7 +108,7 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
     // The item joins the group under the pointer, at the spot it was dropped.
     const spot = barSpotAt(bar, e.clientX, id)
     placeInGroup(bar, id, spot?.group, spot?.index)
-    announceMoved(shellItemMeta(id)?.label ?? id, bar, id)
+    announceMoved(shellItemMeta(id)?.label ?? layoutItemLabel(id), bar, id)
   }
 
   const unavailable = dragging && !allowed

@@ -11,14 +11,14 @@
  * Each segmented control is a native radio group (arrow keys move between
  * options, one tab stop), styled as segments.
  */
-import { useId } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
 import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
 import { useLayoutEditing } from '../../lib/shellLayout'
 import {
-  DISCLOSURE_STYLES, EDIT_OPTIONS, GRID_STYLES, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
+  DISCLOSURE_STYLES, GRID_STYLES, MAIN_EDIT_OPTIONS, OLDER_EDIT_OPTIONS, type EditOption, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
   PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
 } from '../../lib/editOption'
 
@@ -101,11 +101,94 @@ function TwoPanelsLink() {
       data-testid="prototype-two-panels-link"
       aria-pressed={on}
       onClick={toggle}
-      className="rounded-md px-3 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2"
+      // Note 32: the ring is drawn inside the button, like the segments', so
+      // it shows on the dark fill while selected.
+      className="whitespace-nowrap rounded-md px-3 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4"
       style={{ border: `1.5px solid ${INK}`, outlineColor: on ? BAND : INK, background: on ? INK : 'transparent', color: on ? BAND : INK }}
     >
       {i18nT('nav.prototype_two_panels_link')}
     </button>
+  )
+}
+
+/** Note 36: a small menu button at the band's end with the options no longer
+ *  under review. A WAI-ARIA menu button: Enter, Space or Down opens it with
+ *  focus on the first item; Up, Down, Home and End move; Escape or Tab closes
+ *  and returns focus to the button. Neutral band styling, never wrapping. */
+function OlderExplorations({ value, labelOf }: { value: EditOption; labelOf: (o: EditOption) => string }) {
+  const [open, setOpen] = useState(false)
+  const btn = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const menuId = useId()
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+  useEffect(() => { if (open) requestAnimationFrame(() => items()[0]?.focus()) }, [open])
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => {
+      const t = e.target as Node
+      if (!menu.current?.contains(t) && !btn.current?.contains(t)) setOpen(false)
+    }
+    window.addEventListener('pointerdown', away, true)
+    return () => window.removeEventListener('pointerdown', away, true)
+  }, [open])
+  const close = () => { setOpen(false); btn.current?.focus() }
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const list = items()
+    const i = list.indexOf(document.activeElement as HTMLElement)
+    const to = e.key === 'ArrowDown' ? (i + 1) % list.length : e.key === 'ArrowUp' ? (i - 1 + list.length) % list.length : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : -1
+    if (to >= 0) { e.preventDefault(); list[to]?.focus(); return }
+    // Escape here must not also leave edit mode.
+    if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close() }
+  }
+  const on = OLDER_EDIT_OPTIONS.includes(value)
+  const name = i18nT('nav.layout_older_explorations')
+  return (
+    <div className="relative shrink-0">
+      <button
+        ref={btn}
+        type="button"
+        data-testid="older-explorations"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen(o => !o)}
+        onKeyDown={e => { if (e.key === 'ArrowDown' && !open) { e.preventDefault(); setOpen(true) } }}
+        className="flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4"
+        style={{ border: `1.5px solid ${INK}`, background: on ? INK : 'transparent', color: on ? BAND : INK, outlineColor: on ? BAND : INK }}
+      >
+        {name}
+        <span aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div
+          ref={menu}
+          id={menuId}
+          role="menu"
+          aria-label={name}
+          tabIndex={-1}
+          onKeyDown={onMenuKey}
+          data-testid="older-explorations-menu"
+          className="absolute right-0 top-full z-[95] mt-1 flex min-w-[200px] flex-col rounded-md p-1"
+          style={{ background: BAND, color: INK, border: `1.5px solid ${INK}` }}
+        >
+          {OLDER_EDIT_OPTIONS.map(o => (
+            <button
+              key={o}
+              type="button"
+              role="menuitemradio"
+              aria-checked={o === value}
+              tabIndex={-1}
+              onClick={() => { setOpen(false); requestEditOption(o); btn.current?.focus() }}
+              className="flex items-center gap-2 whitespace-nowrap rounded px-2 py-1 text-left text-[12px] font-medium hover:bg-black/10 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
+              style={{ outlineColor: INK }}
+            >
+              <span aria-hidden="true" className="w-3">{o === value ? '✓' : ''}</span>
+              {labelOf(o)}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -131,7 +214,7 @@ export function EditOptionSwitcher() {
     return (
       <div
         data-testid="edit-option-switcher"
-        className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 px-3 font-mono"
+        className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 whitespace-nowrap px-3 font-mono"
         style={band}
       >
         <Segments label={i18nT('nav.prototype_chrome_label')} options={CHROME_LOOKS} value={chrome} onChange={setChromeLook} labelOf={c => i18nT(CHROME_KEY[c])} />
@@ -144,10 +227,12 @@ export function EditOptionSwitcher() {
   return (
     <div
       data-testid="edit-option-switcher"
-      className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 px-3 font-mono"
+      className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 whitespace-nowrap px-3 font-mono"
       style={band}
     >
-      <Segments label={i18nT('nav.layout_option_label')} options={EDIT_OPTIONS} value={option} onChange={requestEditOption} labelOf={o => i18nT(OPTION_KEY[o])} />
+      {/* Note 36: options 1 and 3 here (numbers kept); option 2 is under
+          Older explorations at the band's end. */}
+      <Segments label={i18nT('nav.layout_option_label')} options={MAIN_EDIT_OPTIONS} value={option} onChange={requestEditOption} labelOf={o => i18nT(OPTION_KEY[o])} />
       {/* The second switch belongs to the option under review: the panel
           compares how it reveals its items, drag only compares grids, and
           the preview (its own drawing, no grid) has none. */}
@@ -163,6 +248,7 @@ export function EditOptionSwitcher() {
           shown (the drawing is the only place to move items) with its list. */}
       {option === 'preview' && <Segments label={i18nT('nav.layout_preview_side_label')} options={PREVIEW_SIDES} value={previewSide} onChange={setPreviewSide} labelOf={s => i18nT(PREVIEW_SIDE_KEY[s])} />}
       {option === 'drag' && <Segments label={i18nT('nav.layout_grid_label')} options={GRID_STYLES} value={grid} onChange={setGridStyle} labelOf={g => i18nT(GRID_KEY[g])} />}
+      <OlderExplorations value={option} labelOf={o => i18nT(OPTION_KEY[o as keyof typeof OPTION_KEY])} />
     </div>
   )
 }

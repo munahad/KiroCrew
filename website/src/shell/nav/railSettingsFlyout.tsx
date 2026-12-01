@@ -1,16 +1,17 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeftRight, Bug, ChevronRight, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
+import { ArrowLeftRight, Bug, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
 import { DiscordIcon, GithubIcon } from '../../components/BrandIcon'
 
 import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX } from '../../components/AccountAvatar'
-import type { KiroAccountUsage } from '../../components/KiroAccountModal'
+import { accountIdentityName, type KiroAccountUsage } from '../../components/KiroAccountModal'
 import Modal from '../../components/Modal'
 import { Btn } from '../../components/ui'
 import { Popover, PopoverAnchor, PopoverContent } from '../../components/ui/popover'
 import { i18nT } from '../../i18n/t'
 import { sendFeedback } from '../../lib/shellLayout'
 import { surfaceLabel } from '../../surfaces/registry'
+import { uiLocation } from '../../uiLocations/uiLocation'
 import { NAV_ITEMS } from './navItems'
 import { RemoteCrewList } from '../layout/remoteCrews'
 import type { AppShell } from '../appShell'
@@ -153,9 +154,8 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
             collapsed={collapsed}
             // Clicking the avatar opens the menu.
             onClickOverride={() => setOpen(o => !o)}
-            // A chevron says this row opens a menu to the side, not a page.
-            // Collapsed, the strip has no room, so only the row's badge shows.
-            badge={collapsed ? badge : <span className="inline-flex items-center gap-1">{badge}<ChevronRight size={14} aria-hidden="true" className={`text-muted transition-transform ${open ? 'translate-x-0.5' : ''}`} /></span>}
+            // Note 35: no › arrow, as in Crew today; only the update badge.
+            badge={badge}
           />
           )}
         </div>
@@ -175,7 +175,9 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         <div className="flex items-center gap-2.5 px-2.5 py-2">
           <ProfileAvatar size={32} usage={usage} />
           <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-text">{i18nT('nav.profile_menu_name')}</div>
+            {/* Note 34: the account's email, as Crew today shows it; the
+                row's own name when no account is read. */}
+            <div data-testid="profile-menu-identity" className="truncate text-sm font-medium text-text">{accountIdentityName(usage) || i18nT('nav.account_and_settings')}</div>
             <div className="truncate text-[12px] text-muted">{i18nT('nav.profile_menu_status')}</div>
           </div>
         </div>
@@ -184,7 +186,20 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         <FlyoutRow icon={customize.icon} label={i18nT('nav.profile_customize_agents')} active={isOn(customize.path)} onClick={() => go(customize.path)} />
         <FlyoutRow icon={<Settings2 size={16} />} label={i18nT('nav.rail_customize')} onClick={() => { setOpen(false); openRailCustomize() }} />
         <div aria-hidden="true" className="my-1 h-px bg-border" />
-        {phone && <FlyoutRow icon={<Smartphone size={16} />} label={i18nT('app.connect_your_phone')} onClick={() => { setOpen(false); phone.open() }} />}
+        {/* The guide's target for phone pairing lives here since the drawer's row went (note 28). */}
+        {phone && (
+          <button
+            type="button"
+            role="menuitem"
+            aria-label={i18nT('app.connect_your_phone')}
+            onClick={() => { setOpen(false); phone.open() }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm bg-transparent border-none cursor-pointer text-text hover:bg-bg-hover"
+            {...uiLocation('shell.connect-phone')}
+          >
+            <span className="w-4 h-4 flex items-center justify-center shrink-0 text-muted"><Smartphone size={16} /></span>
+            <span className="flex-1 min-w-0 truncate">{i18nT('app.connect_your_phone')}</span>
+          </button>
+        )}
         <FlyoutRow icon={<ArrowLeftRight size={16} />} label={i18nT('nav.profile_switch_remote')} onClick={() => openMock('remote')} />
         <div aria-hidden="true" className="my-1 h-px bg-border" />
         {/* Help and community: feedback, problem reports and the project's
