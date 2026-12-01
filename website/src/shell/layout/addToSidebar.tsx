@@ -19,8 +19,11 @@ import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { readRailLayout, useRailLayout } from '../../lib/railLayout'
-import { moveItem } from '../../lib/shellLayout'
-import { restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
+import { useIsMobile } from '../../hooks/useIsMobile'
+import { readEditOption } from '../../lib/editOption'
+import { announceLayout, isLayoutEditing, moveItem, readShellPlacement } from '../../lib/shellLayout'
+import { noteMoved, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
+import { spotOf } from './keyboardMove'
 
 /** Whether `id` is a row of the sidebar now. */
 export const isInSidebar = (id: string) => readRailLayout().groups.some(g => g.items.includes(id))
@@ -30,7 +33,7 @@ export function useInSidebar(id: string): boolean {
 }
 
 /* The message after an add: one at a time, newest wins. */
-interface Added { label: string; before: LayoutSnapshot; at: number }
+interface Added { label: string; before: LayoutSnapshot; at: number; moved?: boolean }
 const EVENT = 'mc:sidebar-added'
 let added: Added | null = null
 function setAdded(next: Added | null): void {
@@ -39,12 +42,25 @@ function setAdded(next: Added | null): void {
 }
 export const readSidebarAdded = () => added
 
-/** Put `id` in the sidebar at its default spot. Returns whether it moved. */
+/** Put `id` in the sidebar at its default spot. Returns whether it moved.
+ *  Note 47: while option 1 is open the add joins its Undo, with no separate
+ *  message. Note 51: an item that sat in a bar is said to have moved. */
 export function addToSidebar(id: string, label: string): boolean {
   if (isInSidebar(id)) return false
+  // shortcut: an item that was Not shown has no old spot for option 1's Undo
+  // to put it back to, so it keeps the message and its own Undo.
+  const from = spotOf(id)
+  if (isLayoutEditing() && readEditOption() === 'drag' && from) {
+    moveItem(id, 'sidebar')
+    noteMoved(id, label, from, true)
+    announceLayout(i18nT('nav.layout_moved', { item: label, place: i18nT('nav.layout_zone_sidebar') }))
+    return true
+  }
+  const p = readShellPlacement()
+  const fromBar = p.top.includes(id) || p.bottom.includes(id)
   const before = snapshotLayout()
   moveItem(id, 'sidebar')
-  setAdded({ label, before, at: Date.now() })
+  setAdded({ label, before, at: Date.now(), moved: fromBar })
   return true
 }
 
@@ -67,6 +83,7 @@ export function SidebarAddedNotice() {
   const [a, setA] = useState(added)
   const [said, setSaid] = useState('')
   const [paused, setPaused] = useState(false)
+  const phone = useIsMobile()
   useEffect(() => {
     const sync = () => setA(added)
     window.addEventListener(EVENT, sync)
@@ -80,7 +97,7 @@ export function SidebarAddedNotice() {
   }, [a, paused])
   return (
     <OverlayPortal>
-      <div className="sr-only" role="status" aria-live="polite">{a ? i18nT('nav.added_to_sidebar', { item: a.label }) : said}</div>
+      <div className="sr-only" role="status" aria-live="polite">{a ? i18nT(a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar', { item: a.label }) : said}</div>
       {a && (
         // Pausing the fade on hover and focus (WCAG 2.2.1); the live region above says it.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions
@@ -90,10 +107,12 @@ export function SidebarAddedNotice() {
           onPointerLeave={() => setPaused(false)}
           onFocus={() => setPaused(true)}
           onBlur={() => setPaused(false)}
+          // Note 54: on a phone it sits above the bottom bar and the safe area.
+          style={phone ? { bottom: 'calc(env(safe-area-inset-bottom, 0px) + 72px)' } : undefined}
           className="fixed bottom-6 left-1/2 z-[90] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
         >
           <PanelLeft size={14} aria-hidden="true" className="shrink-0 text-muted" />
-          <span className="min-w-0 truncate">{i18nT('nav.added_to_sidebar', { item: a.label })}</span>
+          <span className="min-w-0 truncate">{i18nT(a.moved ? 'nav.moved_to_sidebar' : 'nav.added_to_sidebar', { item: a.label })}</span>
           <span aria-hidden="true" className="text-muted">·</span>
           <Btn onClick={() => undoSidebarAdd()}>{i18nT('nav.layout_undo')}</Btn>
         </div>

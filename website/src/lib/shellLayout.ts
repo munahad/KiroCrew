@@ -466,6 +466,7 @@ if (!IN_TEST && typeof window !== 'undefined') adoptDefaultLayout()
 
 /** Every customization back to the shipped canvas: default sidebar, empty bars. */
 export function resetShellLayout(): void {
+  window.dispatchEvent(new Event(LAYOUT_RESET_EVENT))
   safeRemoveItem(PLACEMENT_KEY)
   for (const id of WIDGET_ITEMS) safeRemoveItem(PLACE_KEY[id])
   safeRemoveItem(SEARCH_STYLE_KEY)
@@ -478,6 +479,10 @@ export function resetShellLayout(): void {
   window.dispatchEvent(new Event(PLACEMENT_EVENT))
   resetRailLayout()
 }
+
+/** Raised by Reset, before the stores clear (barGroups.ts forgets its last landed item). */
+export const LAYOUT_RESET_EVENT = 'mc:layout-reset'
+export const LAYOUT_EDITING_EVENT = 'mc:layout-editing-changed'
 
 /* ── In-place edit mode ── */
 

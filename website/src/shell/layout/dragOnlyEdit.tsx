@@ -162,10 +162,12 @@ const sameSpot = (a: ItemSpot | null, b: ItemSpot | null) =>
 /** Record a move of `id` in option 1, whose spot was `before` (note 18).
  *  Nothing is recorded outside option 1's edit mode, when the item did not
  *  move, or when it left the window (a removal records itself). */
-export function noteMoved(id: string, label: string, before: ItemSpot | null): void {
+export function noteMoved(id: string, label: string, before: ItemSpot | null, known = false): void {
   if (!isLayoutEditing() || readEditOption() !== 'drag' || !before) return
-  const now = spotOf(id)
-  if (!now || sameSpot(now, before)) return
+  // `known`: the caller knows it moved (Add to sidebar, note 47); the
+  // sidebar column re-registers its rows only on its next draw.
+  const now = known ? null : spotOf(id)
+  if (!known && (!now || sameSpot(now, before))) return
   setRemovedStack([...removedStack, { id, label, spot: before, at: ++changeSeq, kind: 'moved' }])
 }
 

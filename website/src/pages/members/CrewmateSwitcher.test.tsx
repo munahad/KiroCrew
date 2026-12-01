@@ -68,14 +68,14 @@ describe('CrewmateSwitcher closed chip', () => {
     // rest; it slides open on hover, focus or while the list is open. The
     // button is named by aria-label, so the fold changes nothing spoken.
     const label = screen.getByTestId('crewmate-switcher-label')
-    expect(label).toHaveTextContent('Mates')
+    expect(label).toHaveTextContent('Bots')
     expect(label.className).toContain('grid-cols-[0fr]')
     expect(label.className).toContain('group-hover:grid-cols-[1fr]')
     expect(label.className).toContain('group-focus-visible:grid-cols-[1fr]')
     expect(label.className).toContain('group-data-[state=open]:grid-cols-[1fr]')
     expect(label.className).toContain('motion-reduce:transition-none')
     expect((label.firstElementChild as HTMLElement).className).toContain('overflow-hidden')
-    expect(chip()).toHaveAccessibleName('Mates')
+    expect(chip()).toHaveAccessibleName('Bots')
     expect(chip()).toHaveAttribute('title', 'Switch mate')
     expect(chip()).toHaveAttribute('aria-expanded', 'false')
   })
@@ -333,7 +333,7 @@ describe('CrewmateSwitcher live signals', () => {
     setup()
     const list = await open()
     expect(within(options(list)[0]).getByTestId('crewmate-switcher-row-presence-dot')).toBeInTheDocument()
-    expect(chip()).toHaveAccessibleName('Mates')
+    expect(chip()).toHaveAccessibleName('Bots')
     expect(screen.queryByTestId('crewmate-switcher-needs-you')).toBeNull()
   })
 
@@ -343,7 +343,7 @@ describe('CrewmateSwitcher live signals', () => {
     )
     expect(screen.getByTestId('crewmate-switcher-needs-you')).toBeInTheDocument()
     expect(chip()).toHaveAttribute('data-needs-you', 'true')
-    expect(chip()).toHaveAccessibleName('Mates, Needs your approval or answer')
+    expect(chip()).toHaveAccessibleName('Bots, Needs your approval or answer')
     unmount()
 
     // Only the OPEN crewmate needs you: its thread is on screen, so the chip
@@ -353,7 +353,7 @@ describe('CrewmateSwitcher live signals', () => {
     )
     expect(screen.queryByTestId('crewmate-switcher-needs-you')).toBeNull()
     expect(chip()).not.toHaveAttribute('data-needs-you')
-    expect(chip()).toHaveAccessibleName('Mates')
+    expect(chip()).toHaveAccessibleName('Bots')
   })
 
   it('working and unread elsewhere do not light the chip — only needs-you does', () => {
@@ -361,7 +361,7 @@ describe('CrewmateSwitcher live signals', () => {
       <CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} signals={signalsBy({ oncall: { running: true, unread: true } })} />,
     )
     expect(screen.queryByTestId('crewmate-switcher-needs-you')).toBeNull()
-    expect(chip()).toHaveAccessibleName('Mates')
+    expect(chip()).toHaveAccessibleName('Bots')
   })
 })
 

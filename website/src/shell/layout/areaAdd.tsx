@@ -25,6 +25,7 @@ import CrewAvatar from '../../components/CrewAvatar'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { useAppSelector } from '../../store'
 import { groupForAdd, sessionRecency, type AddGroup } from './addGroups'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
@@ -102,7 +103,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   }
   // Note 37: every Bot, and every session (the list cuts them to the recent few).
   for (const b of entities.bots) add(matePinId(b.slug), b.name, <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
-  for (const x of entities.sessions) add(sessionPinId(x.key), x.title || x.key, <MessageSquare size={16} />, 'sessions', { recency: sessionRecency(x), detail: x.key.slice(-6) })
+  // Note 43: an untitled session shows the untitled label, never its key.
+  for (const x of entities.sessions) add(sessionPinId(x.key), sessionDisplayTitle(x), <MessageSquare size={16} />, 'sessions', { recency: sessionRecency(x), detail: x.key.slice(-6) })
   return out
 }
 
@@ -162,6 +164,8 @@ function AddList({ zone, anchor, onAdd, onClose }: {
   const q = query.trim().toLowerCase()
   const sections = groupForAdd(items, query)
   const results = sections.flatMap(x => x.items)
+  // Note 43: names shown more than once get their short tag under them.
+  const repeated = new Set(results.map(x => x.label).filter((l, i, all) => all.indexOf(l) !== i))
   useEffect(() => { setActive(a => Math.min(a, Math.max(0, results.length - 1))) }, [results.length])
   useEffect(() => { setActive(0) }, [q])
 
@@ -287,7 +291,10 @@ function AddList({ zone, anchor, onAdd, onClose }: {
                       className={`flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer ${i === active ? 'bg-bg-hover' : ''}`}
                     >
                       <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted">{x.icon}</span>
-                      <span className="min-w-0 flex-1 truncate text-[13px]">{x.label}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px]">{x.label}</span>
+                        {x.detail && repeated.has(x.label) && <span className="block truncate text-[11px] text-muted">{x.detail}</span>}
+                      </span>
                       <Plus size={13} aria-hidden="true" className={`shrink-0 text-muted ${i === active ? 'opacity-100' : 'opacity-0'}`} />
                     </div>
                   )

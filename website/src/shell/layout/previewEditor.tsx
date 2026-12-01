@@ -653,7 +653,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       // A chip dropped here is removed: a pointer convenience, its ⋯ Remove is the keyboard path.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
       <section
-        className={`flex min-h-0 w-[300px] min-w-[240px] shrink-0 flex-col rounded-lg border-2 border-dashed p-2 transition-colors ${paletteOver ? 'border-accent bg-accent-subtle/40' : 'border-transparent'}`}
+        className={`flex min-h-0 w-[300px] min-w-[240px] shrink-0 flex-col rounded-lg border-2 border-dashed p-2 transition-colors ${paletteOver ? 'border-text/45 bg-text/10' : 'border-transparent'}`}
         aria-labelledby="preview-palette-title"
         data-testid="preview-palette"
         onDragOver={e => {
@@ -704,7 +704,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                       aria-expanded={menu?.id === x.id}
                       title={x.detail && repeated.has(x.meta.label) ? `${x.meta.label} · ${x.detail}` : x.meta.label}
                       className={`flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 pr-6 text-[12px] cursor-grab active:cursor-grabbing ${
-                        menu?.id === x.id ? 'border-accent bg-accent-subtle text-text-strong' : 'border-border bg-bg text-text hover:bg-bg-hover'}`}
+                        menu?.id === x.id ? 'border-text/60 bg-text/10 text-text-strong' : 'border-border bg-bg text-text hover:bg-bg-hover'}`}
                     >
                       <span aria-hidden="true" className="flex h-3.5 w-3.5 shrink-0 items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5">{x.meta.icon}</span>
                       <span className="min-w-0 truncate">{x.meta.label}</span>

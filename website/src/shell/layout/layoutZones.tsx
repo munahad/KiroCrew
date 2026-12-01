@@ -151,7 +151,7 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
       {over && allowed && lineX != null && box && (
         <span
           aria-hidden="true"
-          className="absolute top-1 bottom-1 w-0.5 rounded-full bg-accent pointer-events-none"
+          className="absolute top-1 bottom-1 w-0.5 rounded-full bg-text/70 pointer-events-none"
           style={{ left: lineX - box.left - 3 }}
         />
       )}

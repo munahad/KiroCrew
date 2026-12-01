@@ -337,6 +337,8 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   // outside the bar, under the item (above it in the bottom bar), so they
   // take no room in the bar and never cover an icon. Still each its own Tab
   // stop right after the item.
+  // Note 41: the sidebar logo keeps its in-row controls (it has its own grip).
+  if (inline && !inBar) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
   if (inline) {
     const side = zone === 'top' ? 'top-full pt-1' : 'bottom-full pb-1'
     return (

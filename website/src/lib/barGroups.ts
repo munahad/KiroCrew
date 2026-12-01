@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { arriveInBar, barIds } from './barGrid'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, setLogoPlace, useLogoPlace, useShellPlacement, useWidgetsIn,
+  FOCUS_ITEM, HISTORY_ITEM, LAYOUT_EDITING_EVENT, LAYOUT_RESET_EVENT, LOGO_ITEM, isLayoutEditing, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, setLogoPlace, useLogoPlace, useShellPlacement, useWidgetsIn,
   type BarZone,
 } from './shellLayout'
 
@@ -89,6 +89,7 @@ function writeBarGroups(zone: BarZone, groups: BarGroups): void {
 
 /** Both bars back to their default groups (Reset). */
 export function clearBarGroups(): void {
+  landed = null
   safeRemoveItem(BAR_GROUPS_KEY)
   window.dispatchEvent(new Event(BAR_GROUPS_EVENT))
 }
@@ -138,6 +139,12 @@ export function placeInGroup(zone: BarZone, id: string, group: BarGroup = ADD_GR
 let landed: { zone: BarZone; id: string } | null = null
 /** The item that last landed in `zone`, or null. */
 export function lastLanded(zone: BarZone): string | null { return landed?.zone === zone ? landed.id : null }
+/** Note 46: forget it when edit mode ends and on Reset. */
+export function clearLanded(): void { landed = null }
+if (typeof window !== 'undefined') {
+  window.addEventListener(LAYOUT_RESET_EVENT, clearLanded)
+  window.addEventListener(LAYOUT_EDITING_EVENT, () => { if (!isLayoutEditing()) clearLanded() })
+}
 
 /** One step left (-1) or right (+1) within the bar (note 7): past the next
  *  item in its group, or at the group's edge into the next group's near end.
@@ -149,15 +156,17 @@ export function stepInBar(zone: BarZone, id: string, delta: -1 | 1): boolean {
   const g = readBarGroups(zone)
   const list = g[at.group]
   const j = at.index + delta
-  landed = { zone, id }
-  if (id === LOGO_ITEM) setLogoPlace(zone)
+  // Note 45: only a real move counts as landing (and as a logo choice).
+  const moved = () => { landed = { zone, id }; if (id === LOGO_ITEM) setLogoPlace(zone) }
   if (j >= 0 && j < list.length) {
     ;[list[at.index], list[j]] = [list[j], list[at.index]]
+    moved()
     writeBarGroups(zone, g)
     return true
   }
   const next = BAR_GROUPS[BAR_GROUPS.indexOf(at.group) + delta]
   if (!next) return false
+  moved()
   lastCrossing = { id, zone, group: next }
   list.splice(at.index, 1)
   if (delta > 0) g[next].unshift(id)

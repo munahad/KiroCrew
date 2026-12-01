@@ -161,7 +161,7 @@ export function MemberRow({
           className={cn(
             'w-full flex items-center gap-2.5 text-sm text-left transition-all select-none',
             // Room for the ⋯ menu (checkpoint 66) and the star.
-            ROW_BOX_CLS, 'pr-14',
+            ROW_BOX_CLS, 'pr-16',
             // Grouped-row indent = ROW_BOX_CLS left pad (14) + 14: `pl-7` 28.
             indented && 'pl-7',
             view.name === activeName ? ROW_ACTIVE_CLS : ROW_IDLE_CLS,
@@ -191,7 +191,7 @@ export function MemberRow({
               aria-label={i18nT('nav.bot_actions', { name: view.name })}
               title={i18nT('nav.bot_actions', { name: view.name })}
               data-testid={`member-menu-${view.slug}`}
-              className="absolute right-7 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded text-muted hover:bg-bg-hover md:opacity-0 md:group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 md:focus-visible:opacity-100 aria-expanded:opacity-100"
+              className="absolute right-8 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded text-muted hover:bg-bg-hover md:opacity-0 md:group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 md:focus-visible:opacity-100 aria-expanded:opacity-100"
             >
               <MoreHorizontal size={13} aria-hidden="true" />
             </button>

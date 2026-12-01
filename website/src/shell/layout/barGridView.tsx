@@ -387,6 +387,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
     // Note 20: any other action closes it too: a key pressed outside it (a
     // keyboard move, a menu), a resize, or a scroll.
     const key = (e: KeyboardEvent) => {
+      // Note 52: a modifier pressed alone (say, starting a shortcut) is not an action.
+      if (e.key === 'Shift' || e.key === 'Meta' || e.key === 'Control' || e.key === 'Alt') return
       const t = e.target as Element | null
       if (!t?.closest?.('[data-testid="bar-style-chooser"]')) setFresh(null)
     }
@@ -395,11 +397,14 @@ export function BarGrid({ zone, shell, renderStatus }: {
     window.addEventListener('keydown', key, true)
     window.addEventListener('resize', shut)
     window.addEventListener('wheel', shut, { passive: true })
+    // Note 53: keyboard and touch scrolling too.
+    window.addEventListener('scroll', shut, true)
     return () => {
       window.removeEventListener('pointerdown', away, true)
       window.removeEventListener('keydown', key, true)
       window.removeEventListener('resize', shut)
       window.removeEventListener('wheel', shut)
+      window.removeEventListener('scroll', shut, true)
     }
   }, [fresh])
   const hoverOn = (id: string) => { window.clearTimeout(leaveTimer.current); if (offersStyle(id)) setHovered(id) }
