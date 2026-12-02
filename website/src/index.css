@@ -238,3 +238,7 @@ html[data-browser-live-takeover] [data-pinned-prompt-band] {
    column lines up with the group heading and the other rows' labels. */
 [data-settings-box] table :is(th, td):first-child { padding-left: 0; }
 [data-settings-box] table :is(th, td):last-child { padding-right: 0; }
+
+/* Prototype, checkpoint 72 (note 125): while a sidebar or Sessions list row
+   is dragged outside Edit layout, every element shows the grabbing hand. */
+html.mc-grabbing, html.mc-grabbing * { cursor: grabbing !important; }

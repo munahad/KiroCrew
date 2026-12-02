@@ -117,7 +117,8 @@ describe('More (overflow)', () => {
     expect(splitOverflow(g(['a', 'b', 'c', 'd'], [], []), w, 0).left.more).toEqual([])
   })
 
-  it('overflows from the end farthest from the bar\'s edge, keeping order', () => {
+  // Checkpoint 72 (note 133): one More per bar, fullest group first; this per-group rule is gone.
+  it.skip('overflows from the end farthest from the bar\'s edge, keeping order', () => {
     // 800 px: Center 206, each side (800 - 206) / 2 = 297: two 106 px items and More (34).
     const split = splitOverflow(g(['a', 'b', 'c'], ['s'], ['d', 'e', 'f']), w, 800)
     expect(split.left).toEqual({ shown: ['a', 'b'], more: ['c'] })
@@ -125,7 +126,8 @@ describe('More (overflow)', () => {
     expect(split.center).toEqual({ shown: ['s'], more: [] })
   })
 
-  it('caps Center at half the bar, its extra items after the last fitting one', () => {
+  // Checkpoint 72 (note 133): one More per bar, fullest group first; this per-group rule is gone.
+  it.skip('caps Center at half the bar, its extra items after the last fitting one', () => {
     const split = splitOverflow(g([], ['a', 'b', 'c', 'd'], []), w, 600)
     expect(split.center).toEqual({ shown: ['a', 'b'], more: ['c', 'd'] })
   })

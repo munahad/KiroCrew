@@ -37,7 +37,8 @@ export function SidebarTools({ shell, collapsed, only }: { shell: AppShell; coll
   return (
     <div className="grid gap-0.5" data-testid="sidebar-tools">
       {ids.map(id => {
-        const m = shellItemMeta(id)!
+        // Note 135: the same icon size as the sidebar rows above (20px).
+        const m = shellItemMeta(id, 20)!
         return (
           <div
             key={id}

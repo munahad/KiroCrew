@@ -245,13 +245,17 @@ export function groupSpotIn(root: Element | null, x: number, dragId: string | nu
   return { group, index }
 }
 
-/* ── More: a group's items that do not fit ──
-   A group with no room keeps the items that fit and puts the rest behind a
-   More button (⋯) at its inner end: the right end of Left, the left end of
-   Right, after the last fitting item of Center. Items overflow from the end
-   farthest from the bar's edge, keeping their order. The real bar works this
-   out from measured widths (barGridView.tsx) and publishes it, so option 3's
-   drawing shows the same More buttons. */
+/* ── More: the items that do not fit ──
+   Checkpoint 72 (note 133): one More button (⋯) per bar, at the bar's right
+   end. When the bar is full, items overflow from its fullest group first,
+   from that group's inner end (the end farthest from the bar's edge), and
+   Back/Forward, the logo and Search never overflow (note 137). The More list
+   shows them under small Left / Center / Right headings. The real bar works
+   this out from measured widths (barGridView.tsx) and publishes it, so
+   option 3's drawing shows the same More. */
+
+/** Items that always stay in the bar, never behind More (note 137). */
+export const NEVER_MORE: ReadonlySet<string> = new Set([HISTORY_ITEM, LOGO_ITEM, SEARCH_ITEM])
 
 /** The More button's width in px, gap included. */
 export const MORE_PX = 34
@@ -259,7 +263,9 @@ export const MORE_PX = 34
 export const ITEM_GAP = 6
 
 export interface GroupSplit { shown: string[]; more: string[] }
-export type BarSplit = Record<BarGroup, GroupSplit>
+export type BarSplit = Record<BarGroup, GroupSplit> & { tracks: string }
+/** Equal sides, the middle sized to its items: Center at the true middle. */
+export const EQUAL_TRACKS = 'minmax(0,1fr) auto minmax(0,1fr)'
 
 /** About how wide an item is before it has been measured in a bar. */
 export function guessItemWidth(id: string, iconOnly: boolean): number {
@@ -273,62 +279,68 @@ export function guessItemWidth(id: string, iconOnly: boolean): number {
   return iconOnly ? 36 : 120
 }
 
+/** The grid tracks for a bar's `shown` items (see splitOverflow). */
+export function barTracks(shown: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0, anyMore = false): string {
+  if (total <= 0) return EQUAL_TRACKS
+  const room = Math.max(0, total - 2 * trackGap)
+  const need = (g: BarGroup) => shown[g].reduce((s, id) => s + width(id) + ITEM_GAP, 0) + (extra[g] ?? 0) + (g === 'right' && anyMore ? MORE_PX : 0)
+  const side = (room - need('center')) / 2
+  return need('left') <= side && need('right') <= side
+    ? EQUAL_TRACKS
+    : `${Math.ceil(need('left'))}px minmax(0,1fr) ${Math.ceil(need('right'))}px`
+}
+
 /**
- * Which items of each group fit a bar `total` px wide (the three tracks of
- * barGridView: equal sides, the middle sized to its items). Center may take
- * at most half the bar; each side gets half of what Center leaves. `total`
- * 0 (not laid out yet, tests): everything shows.
+ * Which items of a bar `total` px wide stay in it and which go behind its
+ * one More (checkpoint 72, notes 133 and 137). `total` 0 (not laid out yet,
+ * tests): everything shows.
+ *
+ * While the whole bar fits, nothing moves to More. Otherwise More takes its
+ * place at the bar's right end, and items leave one at a time from the
+ * fullest group, from its inner end, skipping Back/Forward, the logo, Search
+ * and `keep` (the item that just landed, note 15), until the rest fits.
  *
  * `extra`: px each group needs besides its items (its padding while
  * editing, option 1's "+" in the add group); `trackGap`: the gap between
  * the three tracks. Both count, so an item never clips before More shows.
+ *
+ * `tracks` is the grid the bar draws: equal sides (Center at the true
+ * middle) while both sides fit half of what Center leaves; otherwise each
+ * side as wide as it needs, so a full group borrows its neighbour's unused
+ * room before anything overflows (notes 114, 122), and Center sits in the
+ * middle of what is left.
  */
 export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0, keep: string | null = null): BarSplit {
-  const all = (g: BarGroup): GroupSplit => ({ shown: [...groups[g]], more: [] })
-  if (total <= 0) return { left: all('left'), center: all('center'), right: all('right') }
-  const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + ITEM_GAP, 0)
-  /** Keep items from the bar's edge inward (`fromStart`: Left and Center
-   *  keep their first items) while they and the More button fit `room`. */
-  const fit = (ids: readonly string[], room: number, fromStart: boolean): GroupSplit => {
-    if (sum(ids) <= room) return { shown: [...ids], more: [] }
-    const order = fromStart ? [...ids] : [...ids].reverse()
-    // `keep` (note 15) is shown whatever its place: its room is set aside
-    // first, and the others fill from the bar's edge as before.
-    const pinned = keep !== null && ids.includes(keep) ? keep : null
-    const kept = new Set<string>(pinned ? [pinned] : [])
-    let used = MORE_PX + (pinned ? width(pinned) + ITEM_GAP : 0)
-    for (const id of order) {
-      if (id === pinned) continue
-      if (used + width(id) + ITEM_GAP > room) break
-      kept.add(id)
-      used += width(id) + ITEM_GAP
-    }
-    const shown = ids.filter(id => kept.has(id))
-    return { shown, more: ids.filter(id => !kept.has(id)) }
-  }
-  const room = Math.max(0, total - 2 * trackGap)
   const ex = (g: BarGroup) => extra[g] ?? 0
-  // Centre keeps to its half of the bar, so it can stay centred.
-  const center = fit(groups.center, room / 2 - ex('center'), true)
-  const used = sum(center.shown) + (center.more.length ? MORE_PX : 0) + ex('center')
-  const sides = Math.max(0, room - used)
-  // Note 114: Left and Right share what the centre leaves, but a side that
-  // needs less than its half lends the surplus to the other, so More appears
-  // on a side only when the two together overrun the bar. Before, each side
-  // was capped at half even when its neighbour sat nearly empty, which pushed
-  // Left's items (and the Crew tabs) into More while Right had room.
-  const leftNeed = sum(groups.left) + ex('left')
-  const rightNeed = sum(groups.right) + ex('right')
-  let leftRoom: number
-  if (leftNeed + rightNeed <= sides) leftRoom = leftNeed
-  else if (leftNeed <= sides / 2) leftRoom = leftNeed
-  else if (rightNeed <= sides / 2) leftRoom = sides - rightNeed
-  else leftRoom = sides / 2
-  return {
-    left: fit(groups.left, leftRoom - ex('left'), true),
-    center,
-    right: fit(groups.right, (sides - leftRoom) - ex('right'), false),
+  const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + ITEM_GAP, 0)
+  const shown: BarGroups = { left: [...groups.left], center: [...groups.center], right: [...groups.right] }
+  const done = (anyMore: boolean): BarSplit => {
+    const out = {} as BarSplit
+    for (const g of BAR_GROUPS) out[g] = { shown: shown[g], more: groups[g].filter(id => !shown[g].includes(id)) }
+    out.tracks = barTracks(shown, width, total, extra, trackGap, anyMore)
+    return out
   }
+  if (total <= 0) return done(false)
+  const room = Math.max(0, total - 2 * trackGap)
+  const used = () => BAR_GROUPS.reduce((s, g) => s + sum(shown[g]) + ex(g), 0)
+  if (used() <= room) return done(false)
+  const movable = (id: string) => !NEVER_MORE.has(id) && id !== keep
+  while (used() + MORE_PX > room) {
+    // The fullest group that still has an item that may go.
+    const order = [...BAR_GROUPS].sort((a, b) => sum(shown[b]) - sum(shown[a]))
+    let moved = false
+    for (const g of order) {
+      const list = shown[g]
+      // Inner end: the last of Left and Center, the first of Right.
+      const pick = g === 'right' ? list.find(movable) : [...list].reverse().find(movable)
+      if (pick === undefined) continue
+      shown[g] = list.filter(id => id !== pick)
+      moved = true
+      break
+    }
+    if (!moved) break
+  }
+  return done(BAR_GROUPS.some(g => shown[g].length < groups[g].length))
 }
 
 const SPLIT_EVENT = 'mc:bar-split-changed'

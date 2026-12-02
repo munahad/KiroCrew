@@ -79,13 +79,35 @@ export function useSnackbarSpot(on: boolean, el: React.RefObject<HTMLElement | n
   useLayoutEffect(() => {
     if (!on) return
     const measure = () => {
-      const nav = document.querySelector('[data-layout-zone="sidebar"]')?.closest('nav')?.getBoundingClientRect()
-      const sideRight = !phone && nav && nav.width > 0 && nav.left < 40 ? nav.right : 0
-      const left = Math.round(sideRight + 16)
+      // Checkpoint 72 (notes 120, 124): one spot on every page and mode:
+      // inside the page area (<main>), bottom-left, 16px in from its left and
+      // bottom edges. So never over the sidebar, the bottom bar or its drop
+      // area. On a chat page the Sessions list is inside <main>, so the spot
+      // starts right of it (never over its footer), and lifts above the
+      // composer below.
+      const main = phone ? null : document.getElementById('main-content')?.getBoundingClientRect()
+      let left: number
+      let bottom: number
+      if (main && main.width > 0 && main.height > 0) {
+        left = main.left + 16
+        const list = document.querySelector('[data-ui-location="sessions.list"]')?.getBoundingClientRect()
+        if (list && list.width > 0 && list.left <= main.left + 8 && list.right + 16 > left && list.right < main.right - 200) left = list.right + 16
+        left = Math.round(left)
+        bottom = Math.round(window.innerHeight - main.bottom + 16)
+      } else {
+        const nav = document.querySelector('[data-layout-zone="sidebar"]')?.closest('nav')?.getBoundingClientRect()
+        const sideRight = !phone && nav && nav.width > 0 && nav.left < 40 ? nav.right : 0
+        left = Math.round(sideRight + 16)
+        // On a phone, above the bottom bar and the safe area (note 54).
+        bottom = phone ? 72 : 24
+      }
+      // Note 118: on a phone with the drawer open, beside its rail, clear of
+      // Account & Settings at the rail's foot.
+      const rail = phone ? document.querySelector('[data-testid="mobile-nav-rail"]')?.getBoundingClientRect() : undefined
+      const phoneLeft = rail && rail.width > 0 && rail.right > 0 && rail.right < window.innerWidth - 120 ? Math.round(rail.right + 8) : 12
+      if (phone) left = phoneLeft
       const width = el.current?.getBoundingClientRect().width ?? 320
-      const span = phone ? [12, window.innerWidth - 12] : [left, left + width]
-      // On a phone, above the bottom bar and the safe area (note 54).
-      let bottom = phone ? 72 : 24
+      const span = phone ? [phoneLeft, window.innerWidth - 12] : [left, left + width]
       for (const o of document.querySelectorAll<HTMLElement>(OBSTACLES)) {
         const r = o.getBoundingClientRect()
         if (r.height <= 0 || r.top >= window.innerHeight || r.right <= span[0] || r.left >= span[1]) continue
@@ -93,7 +115,7 @@ export function useSnackbarSpot(on: boolean, el: React.RefObject<HTMLElement | n
         if (o.hasAttribute('data-you-row') && !phone) continue
         bottom = Math.max(bottom, Math.round(window.innerHeight - r.top + 8))
       }
-      setSpot(s => (s.left === left && s.bottom === bottom && (s.right !== undefined) === phone ? s : { left: phone ? 12 : left, bottom, right: phone ? 12 : undefined }))
+      setSpot(s => (s.left === left && s.bottom === bottom && (s.right !== undefined) === phone ? s : { left, bottom, right: phone ? 12 : undefined }))
     }
     measure()
     window.addEventListener('resize', measure)

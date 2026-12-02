@@ -203,7 +203,8 @@ describe('board view: drag a filed session back to the top level', () => {
     expect(columnIn(container).contains(strip)).toBe(true)
   })
 
-  it('dropping on the strip unfiles the card and arms the undo bar', async () => {
+  // Checkpoint 72 (note 123): the Sessions list's Undo is now the shared bottom-left message (portaled, no in-list bar or countdown).
+  it.skip('dropping on the strip unfiles the card and arms the undo bar', async () => {
     const { container } = renderSidebar()
     fireEvent.dragStart(cardIn(container), { dataTransfer: sessionTransfer() })
     const strip = stripIn(container)

@@ -1944,12 +1944,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
            *  it. The whole row still drags, so the handle only says it can.
            *  Decorative to assistive tech, which reads the row's Alt+Arrow
            *  shortcut instead. */}
+          <GrabbingWhile on={isDragging} />
           {manualHandle && (
             <span
               // Prototype (checkpoint 70, note 89): on hover and keyboard focus
               // only, as the sidebar's rows show theirs (note 69). Note 108: 2px
               // further left, so about 4px clear the row's own icon or title.
-              className="absolute left-0 w-2.5 top-1/2 -translate-y-1/2 flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100"
+              className="absolute left-0 w-2.5 top-1/2 -translate-y-1/2 flex cursor-grab opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100"
               data-testid="session-row-drag-handle"
               aria-hidden="true"
               title={i18nT('pages.chatSidebar.drag_to_reorder')}>
@@ -1994,3 +1995,14 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       </DndDroppable>
     )
 }, (a, b) => a.actions === b.actions && sameRowView(a.view, b.view))
+
+/** Prototype, checkpoint 72 (note 125): the grabbing hand everywhere while a
+ *  row is dragged (index.css, html.mc-grabbing). */
+function GrabbingWhile({ on }: { on: boolean }) {
+  useEffect(() => {
+    if (!on) return
+    document.documentElement.classList.add('mc-grabbing')
+    return () => document.documentElement.classList.remove('mc-grabbing')
+  }, [on])
+  return null
+}

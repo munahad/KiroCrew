@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, createContext, lazy, memo, Suspense, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { Fragment, useEffect, useState, useCallback, useRef, createContext, lazy, memo, Suspense, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from './store'
 import { setUpdateProgress } from './store/dashboardSlice'
@@ -118,7 +118,11 @@ import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
-import { useAreaHasContent, useBarHasContent, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing } from './lib/shellLayout'
+import { useAreaHasContent, useBarHasContent, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
+import { isFootItem, isHeaderId } from './lib/sidebarGrid'
+import { readPhoneDrawerOrder } from './shell/layout/phoneDrawerOrder'
+import { useBarItemMeta } from './shell/layout/shellItems'
+import { switchSlot } from './store/chatSlice'
 import { LayoutZoneOutlines } from './shell/layout/layoutZones'
 import { EditOptionSwitcher } from './shell/layout/editOptionSwitcher'
 import { SidebarAddedNotice } from './shell/layout/addToSidebar'
@@ -489,6 +493,9 @@ export default function App() {
     setUpdateError, reportProblemOpen, setReportProblemOpen, effectiveCollapsed, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
   } = shell
+  // Note 118: the phone drawer names every item the desktop sidebar can hold.
+  const drawerMeta = useBarItemMeta(shell.allAppGroup)
+  const drawerDispatch = useAppDispatch()
   // A relay Crew pane whose desktop app did not ask for a header: an older app,
   // whose own top bar is the only one in the window.
   const paneWithoutHeader = relayCrewPane && !relayPaneHeader
@@ -622,6 +629,67 @@ export default function App() {
       const searchLabel = quickSearchLauncher
         ? i18nT('app.open_command_bar')
         : i18nT('app.search_sessions_files_and_commands')
+      const discoverRow = discoverInRail ? (
+        <NavItem
+          key="apps"
+          navId="apps"
+          path="/apps"
+          label={i18nT('nav.discover')}
+          icon={<Compass size={16} />}
+          active={discoverNavActive}
+          collapsed
+          touch
+          replace
+          onClickOverride={discoverNavActive ? onActivate : undefined}
+          badge={<NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
+        />
+      ) : null
+      const libraryRow = (
+        <NavItem
+          key="apps-library"
+          navId="apps-library"
+          path="/apps/library"
+          label={i18nT('nav.library')}
+          icon={<LayoutGrid size={16} />}
+          active={libraryNavActive}
+          collapsed
+          touch
+          replace
+          onClickOverride={libraryNavActive ? onActivate : undefined}
+          badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
+        />
+      )
+      // Note 118: the desktop sidebar's rows, in its order (removed items
+      // gone, added Bots and sessions shown). Sessions is always there;
+      // Search and Account & Settings sit in the drawer's foot. Bars,
+      // widgets, the logo and the terminal row are left out (the terminal
+      // keeps its own row below).
+      const order = readPhoneDrawerOrder()
+      const drawerIds = order ? order.filter(id => !isHeaderId(id) && !isWidgetItem(id) && !isWindowToggle(id) && id !== LOGO_ITEM && id !== PROFILE_ITEM && !isFootItem(id)) : null
+      if (drawerIds && !drawerIds.includes('chat')) drawerIds.unshift('chat')
+      const drawerRow = (id: string): ReactNode => {
+        if (id === 'apps') return discoverRow
+        if (id === 'apps-library') return libraryRow
+        const nav = advertisedNavItems.find(n => n.id === id) ?? sortedAppGroup.find(n => n.id === id)
+        if (nav) return railRow(nav)
+        const m = drawerMeta(id, 16)
+        if (!m) return null
+        const key = m.sessionKey
+        if (key) return (
+          <NavItem
+            key={id}
+            path="/chat"
+            label={m.label}
+            icon={m.icon}
+            active={false}
+            collapsed
+            touch
+            replace
+            onClickOverride={() => { drawerDispatch(switchSlot({ key, announceOnMissing: true, gesture: true })); onActivate(); if (activePath !== '/chat') navigate('/chat', { replace: true }) }}
+          />
+        )
+        return railRow({ id, path: m.path ?? '/apps', label: m.label, icon: m.icon })
+      }
       return (
         <AdaptiveMobileRail
           data-testid="mobile-nav-rail"
@@ -652,37 +720,13 @@ export default function App() {
             >
               <RailHeaderGlyph avatar={avatar} boxClass={branding?.logoClass ?? 'w-7 h-7'} iconSize={18} />
             </button>
-            {advertisedNavItems.filter(n => n.group === 'Main').map(railRow)}
-            {/* Off in Settings > Display > View, Discover leaves this rail too
-                and its updates badge rides Library (see shell/nav/navRail.tsx). */}
-            {discoverInRail && (
-              <NavItem
-                navId="apps"
-                path="/apps"
-                label={i18nT('nav.discover')}
-                icon={<Compass size={16} />}
-                active={discoverNavActive}
-                collapsed
-                touch
-                replace
-                onClickOverride={discoverNavActive ? onActivate : undefined}
-                badge={<NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
-              />
-            )}
-            <NavItem
-              navId="apps-library"
-              path="/apps/library"
-              label={i18nT('nav.library')}
-              icon={<LayoutGrid size={16} />}
-              active={libraryNavActive}
-              collapsed
-              touch
-              replace
-              onClickOverride={libraryNavActive ? onActivate : undefined}
-              badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
-            />
+            {drawerIds ? drawerIds.map(id => <Fragment key={id}>{drawerRow(id)}</Fragment>) : <>
+              {advertisedNavItems.filter(n => n.group === 'Main').map(railRow)}
+              {discoverRow}
+              {libraryRow}
+            </>}
           </>}
-          apps={<>
+          apps={drawerIds ? <DockMatesTiles onActivate={onActivate} /> : <>
             {/* Note 94: the phone drawer shows the sample apps the desktop sidebar has. */}
             {[{ id: 'demo-app:release-notes', path: '/apps', label: i18nT('nav.demo_app_release_notes'), icon: <Megaphone size={16} /> },
               { id: 'demo-app:standup-bot', path: '/apps', label: i18nT('nav.demo_app_standup_bot'), icon: <CalendarCheck size={16} /> }].map(railRow)}

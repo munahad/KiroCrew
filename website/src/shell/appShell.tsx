@@ -49,7 +49,8 @@ import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
-import { Package } from 'lucide-react'
+import { ClipboardCheck, Package } from 'lucide-react'
+import { rememberBrand } from './layout/brandStore'
 import { useFirstRunChapters } from './boot/firstRun'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
@@ -533,6 +534,7 @@ export function useAppShell() {
   // policy provider governs this install's updates, so the feed lane stands down.
   usePolicyGovernedNotification()
   const { branding, botName, avatar, instanceLabel } = useShellBranding({ colorTheme, themeVersion, brandName, brandLogo, brandFavicon })
+  rememberBrand(avatar, botName)
   useRumPageView()
   useFocusRouteRelay()
   // iPad/iPhone Safari: put the page back at scroll 0 after the on-screen
@@ -811,9 +813,12 @@ export function useAppShell() {
             // Prototype, checkpoint 65 (note 27): Task Runner draws its page
             // glyph (the clipboard) everywhere, as the bars and the phone
             // drawer already do, instead of its App Store rocket.
-            const glyphFirst = a.name === 'projects' && !!builtinIcon
+            // Note 134: always the clipboard, never the rocket (its builtin
+            // icon name can be the rocket too).
+            const glyphFirst = a.name === 'projects'
             const customIconUrl = glyphFirst ? undefined : target.iconUrl
-            const baseIcon = !glyphFirst && (customIconUrl || target.iconUrlDark)
+            const baseIcon = glyphFirst ? <ClipboardCheck size={20} />
+              : (customIconUrl || target.iconUrlDark)
               ? <AppIcon iconUrl={customIconUrl} iconUrlDark={target.iconUrlDark} icon={iconName} size={20} />
               : target.pageIconUrl
                 ? <img src={'/apps/' + a.name + '/ui/' + target.pageIconUrl} alt="" className="w-5 h-5 rounded-sm object-contain" />

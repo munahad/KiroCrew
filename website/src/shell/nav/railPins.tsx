@@ -72,7 +72,8 @@ export function PinnedRailGroups({ available, meta, renderItem, collapsed, onNav
 
   const pinMeta = useCallback((id: string): RailItemMeta | null => {
     const s = slotOf(id)
-    if (s) return { label: s.title || s.key, icon: <MessageSquare size={16} /> }
+    // Note 119: the name the row shows ("Untitled session"), for its accessible name too.
+    if (s) return { label: sessionDisplayTitle(s), icon: <MessageSquare size={16} /> }
     const m = mateOf(id)
     if (m) return { label: crewDisplayName(m as never), icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> }
     return meta(id)

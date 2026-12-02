@@ -23,6 +23,9 @@ import { ArrowLeftRight, ArrowLeftToLine, Bell, Check, ChevronDown, ChevronLeft,
 
 import CrewAvatar from '../../components/CrewAvatar'
 import { sessionRecency } from './addGroups'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { readBrand } from './brandStore'
+import { RailHeaderGlyph } from '../nav/railChrome'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -65,10 +68,8 @@ import './layoutLock.css'
 /** The Crew's logo as the sidebar header draws it (its image), or the
  *  header's own fallback glyph before the image loads. */
 function LogoGlyph() {
-  const [src] = useState(() => document.querySelector<HTMLImageElement>('[data-layout-logo] img, button[aria-expanded] img[aria-hidden="true"]')?.getAttribute('src') ?? null)
-  return src
-    ? <img src={src} alt="" aria-hidden="true" className="h-6 w-6 rounded-md object-contain" />
-    : <PanelLeft size={16} />
+  // Note 131: the real logo (the shell's avatar), never a stand-in icon.
+  return <RailHeaderGlyph avatar={readBrand().avatar} boxClass="w-4 h-4" iconSize={14} />
 }
 const LOCKED: { key: string; icon: JSX.Element; zone: 'sidebar' | 'top' }[] = [
   // Round 1: the logo is optional (a candidate below). Checkpoint 54: the
@@ -304,7 +305,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
       if (!isEntityPin(id) && !isWindowToggle(id) && !IN_YOU_MENU.includes(id)) add(id, meta(id))
     }
     for (const m of roster ?? []) add(matePinId(m.slug), { label: crewDisplayName(m as never), icon: <CrewAvatar seed={m.name} avatar={m.avatar} size={18} /> })
-    for (const s of slots) add(sessionPinId(s.key), { label: s.title || s.key, icon: <MessageSquare size={16} /> }, s.key.slice(-6), sessionRecency(s))
+    for (const s of slots) add(sessionPinId(s.key), { label: sessionDisplayTitle(s), icon: <MessageSquare size={16} /> }, s.key.slice(-6), sessionRecency(s))
     return out
   }, [groups, hidden, meta, placement.top, placement.bottom, roster, slots, terminalEnabled, phone, phoneLayout.extra])
 

@@ -337,7 +337,8 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     >
     {/* Drop host: sessions dragged from the chat sidebar land on the zone the
         sidebar portals in here; Mates drag natively and drop on this element. */}
-    <div id={RAIL_PIN_DROP_HOST_ID} data-layout-zone="sidebar" className="relative pb-6" {...nativeDrop.handlers}>
+    {/* Note 135: the 24px drop room below the rows only while editing, so outside it Terminal and Account & Settings sit at the sidebar's bottom. */}
+    <div id={RAIL_PIN_DROP_HOST_ID} data-layout-zone="sidebar" className={`relative ${editing ? 'pb-6' : 'pb-1'}`} {...nativeDrop.handlers}>
     {/* Outside Edit layout the column draws one grey line instead (note 63). */}
     {nativeDrop.over && editing && <div aria-hidden="true" className="absolute inset-0 pointer-events-none rounded-lg border-2 border-dashed border-text/70 bg-text/5 z-10" />}
     {/* Design exploration: the desktop sidebar is a column of rows where every

@@ -33,6 +33,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange, type SidebarChange } from '../layout/addToSidebar'
 import { registerSidebarDropper, useSidebarDropPreview } from './sidebarLightDrop'
+import { writePhoneDrawerOrder } from '../layout/phoneDrawerOrder'
 
 /** Checkpoint 70 (note 62): how far a press must move before it picks a row
  *  up outside Edit layout, so a plain click still opens the row (as Crew's
@@ -91,7 +92,9 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
         {/* Collapsed, the row's arrows take its left edge, so no grip there. */}
         {editing && !collapsed && <GripVertical size={13} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/edit:opacity-100 pointer-events-none" />}
         {/* Note 69: the Sessions list's grip (⠿), on hover and keyboard focus only. */}
-        {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute -left-px top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 pointer-events-none" />}
+        {/* Note 125: the grip shows the open hand (grab) under the pointer;
+            the rest of the row keeps its own pointer; a drag shows grabbing. */}
+        {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute -left-px top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 cursor-grab" />}
         {/* While editing, the content moves right of the drag grip, so the grip
             never touches the row's icon (the controls matter in edit mode). */}
         <div data-column-row-content className={`w-full ${editing && !collapsed ? 'pl-3' : ''} ${live ? '[&_*]:pointer-events-none' : ''}`} {...(live ? { inert: '' } : {})}>
@@ -198,6 +201,22 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     const same = Object.keys(next).length === Object.keys(extra).length && Object.entries(next).every(([k, v]) => extra[k] === v)
     if (!same) setExtra(next)
   })
+  // Note 116: a row whose content changes height without a render here (the
+  // starred Bots list folding or unfolding, which animates) is measured again
+  // when it settles, so the rows below never overlap it or keep a stale gap,
+  // and no false "N more" appears.
+  const [, setResized] = useState(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let raf = 0
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setResized(t => t + 1)) })
+    const watch = () => { ro.disconnect(); for (const c of el.querySelectorAll('[data-column-row-content]')) ro.observe(c) }
+    watch()
+    const mo = new MutationObserver(watch)
+    mo.observe(el, { childList: true, subtree: true })
+    return () => { ro.disconnect(); mo.disconnect(); cancelAnimationFrame(raf) }
+  }, [])
   useEffect(() => { setSidebarRowCount(n) }, [n])
 
   // The drag hovering this column: the row it would land on, and its id
@@ -239,7 +258,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // scrolls) so each one can still be dragged.
   // The rows that fit below the drop host's 24px bottom padding.
   const extraSum = Object.values(extra).reduce((a, b) => a + b, 0)
-  const fit = Math.max(1, Math.floor((frame - 24 - extraSum) / pitch))
+  // Note 135: the drop host keeps 24px below the rows only while editing.
+  const bottomPad = live ? 24 : 4
+  const fit = Math.max(1, Math.floor((frame - bottomPad - extraSum) / pitch))
   // Only the body rows count: the foot rows ("You", the terminal) follow the
   // column's end, so on their own they never push a row into More. (They
   // did before checkpoint 56, which hid the last Apps rows with room to spare.)
@@ -258,11 +279,19 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     foot.forEach((id, i) => { if (at[id] >= fit - foot.length + i) at[id] = Math.max(bodyEnd + i, fit - foot.length + i) })
   }
   const shown = (id: string) => !more.includes(id) && !skipped.includes(id)
+  // Note 118: the phone drawer follows these rows, in this order.
+  const drawerKey = order.filter(id => !isHeaderId(id) && !skipped.includes(id)).join('\n')
+  useEffect(() => { if (!phone && !live) writePhoneDrawerOrder(drawerKey ? drawerKey.split('\n') : []) }, [drawerKey, phone, live])
   const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...drawIds.map(id => at[id] ?? 0)) : Math.max(n - 1, ...drawIds.map(id => at[id] ?? 0))
   /** The top of row `r`, with the extra height of the taller rows above it. */
   const yOf = (r: number) => r * pitch + drawIds.reduce((sum, x) => (extra[x] && at[x] < r ? sum + extra[x] : sum), 0)
   const rowH = (id: string) => pitch + (extra[id] ?? 0)
-  const height = yOf(last + 1)
+  // Note 135: outside Edit layout the foot rows (Terminal, Account &
+  // Settings) sit at the very bottom of the sidebar, with no empty rows below.
+  const anchorFoot = !live && frame > 0
+  const footTop = (id: string) => frame - bottomPad - (foot.length - foot.indexOf(id)) * pitch
+  const topOfRow = (id: string) => (anchorFoot && foot.includes(id) ? Math.max(yOf(at[id]), footTop(id)) : yOf(at[id]))
+  const height = anchorFoot ? Math.max(yOf(last + 1), frame - bottomPad) : yOf(last + 1)
 
   /** Note 28: whether app `id` would land at or below the foot's top row. */
   const appBelowFoot = (id: string, row: number) => {
@@ -343,6 +372,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       window.removeEventListener('keydown', key, true)
       document.body.style.removeProperty('user-select')
       document.body.style.removeProperty('cursor')
+      document.documentElement.classList.remove('mc-grabbing')
       setLight(null)
     }
     const move = (ev: PointerEvent) => {
@@ -352,6 +382,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         on = true
         document.body.style.userSelect = 'none'
         document.body.style.cursor = 'grabbing'
+        document.documentElement.classList.add('mc-grabbing')
         window.getSelection()?.removeAllRanges()
       }
       setLight({ id, x: ev.clientX, y: ev.clientY })
@@ -372,6 +403,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       cancelled = true
       setLight(null)
       document.body.style.removeProperty('cursor')
+      document.documentElement.classList.remove('mc-grabbing')
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
@@ -493,7 +525,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         // Option 1: each row an outlined chip, like option 3's drawing.
         chip={dragOnly && !header && !CHIPLESS.has(id)}
         faded={hover?.id === id || light?.id === id}
-        top={yOf(at[id])}
+        top={topOfRow(id)}
         height={rowH(id) - 2}
         onDragStart={e => (header ? startHeaderDrag(e, id) : startItemDrag(e, id))}
         light={!live && !phone && isLightMovable(id)}
@@ -510,7 +542,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     <div
       ref={ref}
       data-sidebar-column
-      className={`relative ${gridVars}`}
+      // Note 126: titles and row names cannot be text-selected.
+      className={`relative select-none ${gridVars}`}
       style={{ height }}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -548,7 +581,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         </OverlayPortal>
       )}
       {ordered.map(g => (
-        <div key={g.id} role="group" aria-label={groupTitle(g)} data-rail-group={g.id} className="contents">
+        // Note 127: a real box, not display:contents (Safari and VoiceOver
+        // can drop a role from a display:contents element), laid over the
+        // column so the rows inside keep their absolute spots.
+        <div key={g.id} role="group" aria-label={groupTitle(g)} data-rail-group={g.id} className="pointer-events-none absolute inset-0 [&>*]:pointer-events-auto">
           {[...columnIdsOf([g])].filter(shown).sort((a, b) => at[a] - at[b]).map(row)}
         </div>
       ))}

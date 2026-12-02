@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, Bug, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
 import { DiscordIcon, GithubIcon } from '../../components/BrandIcon'
 
-import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX } from '../../components/AccountAvatar'
+import { AccountAvatar } from '../../components/AccountAvatar'
 import { accountIdentityName, type KiroAccountUsage } from '../../components/KiroAccountModal'
 import Modal from '../../components/Modal'
 import { Btn } from '../../components/ui'
@@ -152,7 +152,8 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
             // initials, drawn past the row's 20px icon slot as main does. It
             // still opens the You menu.
             label={i18nT('nav.account_and_settings')}
-            icon={<AccountAvatar usage={usage} size={ACCOUNT_AVATAR_RAIL_PX} />}
+            // Note 135: the initials badge matches the rows' icons above it.
+            icon={<ProfileAvatar usage={usage} size={collapsed ? 24 : 22} />}
             active={open || isOn(settings.path) || isOn(customize.path)}
             collapsed={collapsed}
             // Clicking the avatar opens the menu.

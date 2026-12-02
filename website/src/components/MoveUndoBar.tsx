@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { motion } from 'framer-motion'
-import { ArrowUpDown, CornerDownRight } from 'lucide-react'
+import { OverlayPortal } from './overlayRoot'
+import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot } from '../shell/layout/undoSnackbar'
 
 import FolderGlyph from './FolderGlyph'
 import { i18nT } from '../i18n/t'
@@ -183,86 +183,45 @@ export default function MoveUndoBar({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onUndo])
 
+  // Prototype, checkpoint 72 (note 123): the same message as the sidebar's
+  // light edits (shell/layout/undoSnackbar.tsx): same surface, same spot
+  // (bottom-left of the page area), no purple bar. The offer's clock, hold
+  // and ⌘Z stay as they were.
+  const text = !moved ? message
+    : moved.toFolderName === null
+      ? i18nT('components.sessionMoveUndoBar.removed_from_folder')
+      : `${compact ? '' : `${i18nT('components.sessionMoveUndoBar.moved_to')} `}${moved.toFolderName}`
   return (
-    <motion.div
-      initial={{ height: 0, opacity: 0 }}
-      animate={{ height: 'auto', opacity: 1 }}
-      exit={{ height: 0, opacity: 0 }}
-      transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-      className="shrink-0 overflow-hidden"
-      data-testid={testId}
-      onMouseEnter={() => { hovered.current = true; reportHold() }}
-      onMouseLeave={() => { hovered.current = false; reportHold() }}
-      onFocusCapture={() => { focused.current = true; reportHold() }}
-      onBlurCapture={() => { focused.current = false; reportHold() }}
-    >
-      {/* role=status: the whole row is the announcement, so the destination and
-          the undo affordance are read together without a duplicate sr-only copy. */}
-      <div className="flex items-center gap-1.5 border-t border-border bg-accent-subtle px-2.5 py-1.5" role="status" aria-live="polite">
-        {moved ? <CornerDownRight size={12} className="shrink-0 text-accent" /> : <ArrowUpDown size={12} className="shrink-0 text-accent" />}
-        {/* title carries the full sentence, so the compact row is still readable
-            on hover when the prefix and the shortcut are dropped. */}
-        <span
-          className="flex min-w-0 flex-1 items-center gap-1 text-[12px] text-text"
-          title={!moved ? message
-            : moved.toFolderName === null
-              ? `${i18nT('components.sessionMoveUndoBar.removed_from_folder')} — ${moved.itemTitle}`
-              : `${i18nT('components.sessionMoveUndoBar.moved_to')} ${moved.toFolderName} — ${moved.itemTitle}`}
+    <OverlayPortal>
+      <SnackbarSpot>
+        <div
+          data-testid={testId}
+          className={SNACKBAR_CLS}
+          role="status"
+          aria-live="polite"
+          onMouseEnter={() => { hovered.current = true; reportHold() }}
+          onMouseLeave={() => { hovered.current = false; reportHold() }}
+          onFocusCapture={() => { focused.current = true; reportHold() }}
+          onBlurCapture={() => { focused.current = false; reportHold() }}
+          title={moved ? `${text} — ${moved.itemTitle}` : message}
         >
-          {/* The root case is its own sentence, not "Moved to <noun>": the sidebar
-              calls this "remove from folder" on its own drop zone, and "Unfiled"
-              is Artifacts vocabulary this surface never shows. */}
-          {!moved ? (
-            <span className="truncate font-medium text-text-strong">{message}</span>
-          ) : moved.toFolderName === null ? (
-            <span className="truncate font-medium text-text-strong">{i18nT('components.sessionMoveUndoBar.removed_from_folder')}</span>
-          ) : (
-            <>
-              {!compact && <span className="shrink-0">{i18nT('components.sessionMoveUndoBar.moved_to')}</span>}
-              <FolderGlyph color={moved.toFolderColor} size={12} className="shrink-0" />
-              <span className="truncate font-medium text-text-strong">{moved.toFolderName}</span>
-            </>
-          )}
-          {/* Same " — <item>" composition the tooltip uses, promoted into the
-              visible row for surfaces where the moved item disappears on drop
-              (the library card leaves the current view; a sidebar row merely
-              relocates). Punctuation-joined, so no new catalog string. */}
-          {showItemTitle && moved && (
-            <span className="truncate text-muted" data-testid="session-move-undo-item">— {moved.itemTitle}</span>
-          )}
-        </span>
-        {/* Face reads "Undo" and nothing else — the chord is a power shortcut, not
-            part of the label. It stays discoverable in the tooltip and declared to
-            assistive tech via aria-keyshortcuts, so dropping the visible hint
-            costs no capability. */}
-        <button
-          type="button"
-          data-testid={`${testId}-button`}
-          onClick={onUndo}
-          title={`${i18nT('components.sessionMoveUndoBar.undo')} ${platformShortcut('Cmd+Z')}`}
-          aria-keyshortcuts={isMac ? 'Meta+Z' : 'Control+Z'}
-          className="shrink-0 cursor-pointer rounded-[5px] border border-border-strong bg-transparent px-1.5 py-px text-[11px] text-accent hover:bg-bg-hover focus-ring"
-        >
-          {i18nT('components.sessionMoveUndoBar.undo')}
-        </button>
-      </div>
-      {/* Time left, as motion rather than a CSS animation: the global
-          prefers-reduced-motion rule clamps every CSS animation to 0.01ms,
-          which would empty this bar instantly and read as "already expired".
-
-          Driven by the owner's remainder, so scaleX is always
-          `remaining / MOVE_UNDO_MS`: a linear run from that fraction over
-          exactly that remainder keeps the identity true at every instant, and a
-          hold freezes the width where it stands instead of draining under a
-          deadline that has stopped. */}
-      <motion.div
-        aria-hidden
-        data-testid={`${testId}-countdown`}
-        className="h-[2px] origin-left bg-accent"
-        initial={{ scaleX: 1 }}
-        animate={{ scaleX: paused ? remainingMs / MOVE_UNDO_MS : 0 }}
-        transition={paused ? { duration: 0 } : { duration: remainingMs / 1000, ease: 'linear' }}
-      />
-    </motion.div>
+          {moved && <FolderGlyph color={moved.toFolderColor} size={12} className="shrink-0" />}
+          <span className="min-w-0 truncate">{text}</span>
+          {showItemTitle && moved && <span className="min-w-0 truncate opacity-70" data-testid="session-move-undo-item">— {moved.itemTitle}</span>}
+          <button
+            type="button"
+            data-testid={`${testId}-button`}
+            onClick={onUndo}
+            title={`${i18nT('components.sessionMoveUndoBar.undo')} ${platformShortcut('Cmd+Z')}`}
+            aria-keyshortcuts={isMac ? 'Meta+Z' : 'Control+Z'}
+            className={SNACKBAR_ACTION_CLS}
+          >
+            {i18nT('components.sessionMoveUndoBar.undo')}
+          </button>
+          {/* The remaining time, kept for the owner's clock; not drawn. */}
+          <span hidden data-testid={`${testId}-countdown`} data-remaining={paused ? remainingMs : undefined} />
+        </div>
+      </SnackbarSpot>
+    </OverlayPortal>
   )
 }

@@ -182,9 +182,11 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
 }
 
 /** The bot name as the header draws it: the last word in the accent. */
-function BrandText({ botName }: { botName: string }) {
+function BrandText({ botName, fit = false }: { botName: string; fit?: boolean }) {
   return (
-    <span className="text-[13px] font-bold tracking-[.14em] uppercase whitespace-nowrap truncate min-w-0">
+    // Note 117: in option 1's edit mode the wordmark never truncates; it
+    // takes its own width with tighter tracking, beside the logo's ⋯.
+    <span className={`text-[13px] font-bold uppercase whitespace-nowrap ${fit ? 'tracking-[.06em] shrink-0' : 'tracking-[.14em] truncate min-w-0'}`}>
       {botName.includes(' ') ? (
         <>
           <span className="text-muted">{botName.slice(0, botName.lastIndexOf(' ') + 1)}</span>
@@ -218,7 +220,8 @@ function EditableLogo({ collapsed, onExpand, children }: { collapsed: boolean; o
         onClick={collapsed ? onExpand : undefined}
         className="flex min-w-0 flex-1 items-center gap-1 rounded-md outline-none cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent"
       >
-        {!collapsed && <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100" />}
+        {/* Note 117: the grip sits in the sidebar's margin, taking no room from the wordmark. */}
+        {!collapsed && <GripVertical size={12} aria-hidden="true" className="absolute -left-3 top-1/2 -translate-y-1/2 text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100" />}
         {children}
       </div>
       <ItemMoreButton id={LOGO_ITEM} zone="sidebar" label={label} inline />
@@ -269,9 +272,9 @@ export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, bo
     </OverlayPortal>
   )
   const glyph = (
-    <span data-layout-logo className={`flex items-center gap-2.5 min-w-0 ${effectiveCollapsed ? '' : 'flex-1 pl-0.5'}`}>
+    <span data-layout-logo className={`flex items-center ${dragEditing ? 'gap-1.5' : 'gap-2.5'} min-w-0 ${effectiveCollapsed ? '' : 'flex-1 pl-0.5'}`}>
       <RailHeaderGlyph avatar={avatar} boxClass={branding?.logoClass ?? (effectiveCollapsed ? 'w-9 h-9' : 'w-7 h-7')} iconSize={effectiveCollapsed ? 24 : 18} />
-      {!effectiveCollapsed && <BrandText botName={botName} />}
+      {!effectiveCollapsed && <BrandText botName={botName} fit={dragEditing} />}
     </span>
   )
   return (

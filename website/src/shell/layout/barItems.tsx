@@ -95,7 +95,7 @@ export function useBarItemActions(shell: AppShell) {
  *  user just pressed hides with the chrome and Tab cannot bring it back.
  *  (`detail === 0` is how a keyboard-synthesised click differs from a pointer
  *  click.) `showLabel`: icon and label, as dropped, or the icon only. */
-export function FocusModeButton({ shell, zone, showLabel }: {
+export function FocusModeButton({ shell, showLabel }: {
   shell: Pick<AppShell, 'focusMode' | 'toggleFocusMode' | 'focusModeChord' | 'focusModeExitMsgVisible' | 'dispatch'>
   zone: BarZone
   showLabel: boolean
@@ -117,7 +117,7 @@ export function FocusModeButton({ shell, zone, showLabel }: {
       aria-keyshortcuts={focusModeChord ?? undefined}
       {...uiLocation('shell.focus-mode')}
       title={i18nT(IS_MAC ? 'app.focus_mode_title_mac' : 'app.focus_mode_title')}
-      className={`inline-flex items-center gap-1.5 shrink-0 rounded-md border-none text-[12px] whitespace-nowrap ${zone === 'top' ? 'h-7 px-2' : 'h-[22px] px-1.5'} ${editing ? 'pointer-events-none bg-transparent text-text' : `cursor-pointer hover:bg-bg-hover transition-colors bg-transparent ${focusMode ? 'text-accent' : 'text-muted hover:text-text'}`}`}
+      className={`inline-flex items-center gap-1.5 shrink-0 rounded-md border-none text-[12px] whitespace-nowrap h-7 px-2 ${editing ? 'pointer-events-none bg-transparent text-text' : `cursor-pointer hover:bg-bg-hover transition-colors bg-transparent ${focusMode ? 'text-accent' : 'text-muted hover:text-text'}`}`}
     >
       <Fullscreen size={14} aria-hidden="true" />
       {showLabel && <span>{i18nT('app.focus_mode')}</span>}
@@ -145,7 +145,7 @@ export function BarItemButton({ id, zone, shell }: { id: string; zone: BarZone; 
       aria-describedby={id === FEEDBACK_ITEM ? `bar-feedback-desc-${zone}` : undefined}
       aria-pressed={id === TERMINAL_ITEM || id === PHONE_ITEM ? on : undefined}
       aria-current={!isWindowToggle(id) && on ? 'page' : undefined}
-      className={`inline-flex items-center gap-1.5 shrink-0 rounded-md border-none text-[12px] whitespace-nowrap ${zone === 'top' ? 'h-7 px-2' : 'h-[22px] px-1.5'} ${editing ? 'pointer-events-none bg-transparent text-text' : `cursor-pointer ${on ? 'text-text bg-bg-hover' : 'bg-transparent text-muted hover:text-text hover:bg-bg-hover'}`}`}
+      className={`inline-flex items-center gap-1.5 shrink-0 rounded-md border-none text-[12px] whitespace-nowrap h-7 px-2 ${editing ? 'pointer-events-none bg-transparent text-text' : `cursor-pointer ${on ? 'text-text bg-bg-hover' : 'bg-transparent text-muted hover:text-text hover:bg-bg-hover'}`}`}
     >
       <span className="w-3.5 h-3.5 flex items-center justify-center">{m.icon}</span>
       {/* Icon and label wherever it is dropped, unless switched to the icon

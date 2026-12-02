@@ -17,7 +17,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 
 import { NavHistoryArrows } from '../../components/NavHistoryArrows'
 import { i18nT } from '../../i18n/t'
-import { ADD_GROUP, BAR_GROUPS, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
+import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing, useSearchStyle,
@@ -137,15 +137,15 @@ const MEASURED: Record<string, number> = {}
  * item menu (arrows, Move to, Remove). While an item is dragged the list
  * lets the pointer through, so a drop reaches the bar under it.
  */
-function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidget, nameOf, onOpen }: {
+function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget, nameOf, onOpen }: {
   /** Note 21: the name to show beside an item in the edit-mode list, when
    *  the item itself does not show one (icon only); null when it does. */
   nameOf: (id: string) => string | null
   /** Called when the list opens (the style switch gives way, note 20). */
   onOpen: () => void
   zone: BarZone
-  group: BarGroup
-  ids: readonly string[]
+  /** Note 133: the bar's one More lists each group's hidden items under its name. */
+  sections: readonly { group: BarGroup; ids: readonly string[] }[]
   editing: boolean
   meta: (id: string, size?: number) => { label: string; icon: ReactNode } | null
   act: (id: string) => void
@@ -153,6 +153,7 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
   renderWidget: (id: string) => ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const ids = sections.flatMap(x => x.ids)
   const btn = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const drag = useChromeDrag()
@@ -185,8 +186,8 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
   }, [open, editing])
   const close = () => { setOpen(false); btn.current?.focus() }
   const r = open ? btn.current?.getBoundingClientRect() : undefined
-  // "More in Top bar, Left": told apart from each item's own "More actions".
-  const label = i18nT('nav.layout_bar_more_in', { place: zoneLabel(zone), group: groupLabel(group) })
+  // "More in Top bar": told apart from each item's own "More actions".
+  const label = i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })
   /** Outside edit mode the list is a menu: arrow keys, Home and End move
    *  between its items; Escape closes it and returns to the button. */
   const onListKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -214,7 +215,7 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
         title={label}
         {...(asMenu ? { 'aria-haspopup': 'menu' as const } : {})}
         aria-expanded={open}
-        aria-controls={open ? `bar-more-${zone}-${group}` : undefined}
+        aria-controls={open ? `bar-more-${zone}-list` : undefined}
         onClick={() => setOpen(o => !o)}
         onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}
         className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none bg-transparent text-muted hover:bg-bg-hover hover:text-text cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -228,7 +229,7 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
           {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
           <div
             ref={list}
-            id={`bar-more-${zone}-${group}`}
+            id={`bar-more-${zone}-list`}
             role={asMenu ? 'menu' : 'group'}
             aria-label={label}
             data-testid={`bar-more-list-${zone}`}
@@ -236,7 +237,11 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
             className={`fixed z-[83] flex min-w-[200px] max-w-[320px] flex-col gap-0.5 rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-xl ${drag.id !== null ? 'pointer-events-none opacity-60' : ''}`}
             style={{ left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
           >
-            {ids.map(id => {
+            {sections.filter(x => x.ids.length > 0).map(sec => (
+              // Small Left / Center / Right headings (note 133).
+              <div key={sec.group} role="group" aria-label={groupLabel(sec.group)} className="flex flex-col gap-0.5">
+                <div aria-hidden="true" className="px-2 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted">{groupLabel(sec.group)}</div>
+            {sec.ids.map(id => {
               if (editing) {
                 const name = nameOf(id)
                 return (
@@ -262,6 +267,8 @@ function BarMore({ zone, group, ids, editing, meta, act, renderCell, renderWidge
                 </button>
               )
             })}
+              </div>
+            ))}
           </div>
         </OverlayPortal>
       )}
@@ -281,7 +288,7 @@ export function GroupDropLine() {
 
 /** The three tracks of production Crew's top bar: equal sides, the middle
  *  sized to what it holds, so the Center group stays centred. */
-export const GROUP_TRACKS = 'minmax(0,1fr) auto minmax(0,1fr)'
+export const GROUP_TRACKS = EQUAL_TRACKS
 export const GROUP_JUSTIFY: Record<BarGroup, string> = { left: 'justify-start', center: 'justify-center', right: 'justify-end' }
 
 export function BarGrid({ zone, shell, renderStatus }: {
@@ -362,8 +369,16 @@ export function BarGrid({ zone, shell, renderStatus }: {
   const pad = editing ? 8 : 0
   const extra = { left: pad, center: pad, right: pad }
   if (dragOnly) extra[ADD_GROUP[zone]] += 28
-  // Note 15: while editing, the item that just landed here stays out of More.
-  const split = splitOverflow(visibleGroups, widthOf, barWidth, extra, editing ? 6 : 8, editing ? lastLanded(zone) : null)
+  // Note 137: while editing, the bar overflows at the same point as after
+  // Done: the split is worked out from each item's width outside edit mode
+  // (measured before Edit layout opened), with no edit padding. Only the
+  // item that just landed here stays out of More (note 15).
+  const viewWidth = (id: string) => MEASURED[`${zone}:view:${id}`] ?? guessItemWidth(id, styleOf(id) === 'icon')
+  const split = splitOverflow(visibleGroups, viewWidth, barWidth, {}, 8, editing ? lastLanded(zone) : null)
+  const anyMore = BAR_GROUPS.some(g => split[g].more.length > 0)
+  // The tracks follow what is drawn now (edit padding included).
+  const tracks = mode === 'view' ? split.tracks
+    : barTracks({ left: split.left.shown, center: split.center.shown, right: split.right.shown }, widthOf, barWidth, extra, 6, anyMore)
   const moreKey = BAR_GROUPS.map(g => split[g].more.join()).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { setBarMore(zone, { left: split.left.more, center: split.center.more, right: split.right.more }) }, [zone, moreKey])
@@ -498,8 +513,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
     const hiddenBefore = before.filter(id => id !== drag.id).length
     const lineAt = lit ? Math.max(0, Math.min((drag.index ?? all.length) - hiddenBefore, others.length)) : -1
     const out: ReactNode[] = []
-    const moreBtn = more.length > 0 ? <BarMore key="more" zone={zone} group={g} ids={more} editing={editing} meta={meta} act={act} renderCell={cell} renderWidget={render} nameOf={moreName} onOpen={() => { setFresh(null); setHovered(null) }} /> : null
-    if (g === 'right' && moreBtn) out.push(moreBtn)
+    // Note 133: the bar's one More, at its right end.
+    const moreBtn = g === 'right' && anyMore ? <BarMore key="more" zone={zone} sections={BAR_GROUPS.map(x => ({ group: x, ids: split[x].more }))} editing={editing} meta={meta} act={act} renderCell={cell} renderWidget={render} nameOf={moreName} onOpen={() => { setFresh(null); setHovered(null) }} /> : null
     let n = 0
     for (const id of list) {
       if (id !== drag.id && n === lineAt) out.push(<GroupDropLine key="line" />)
@@ -507,11 +522,11 @@ export function BarGrid({ zone, shell, renderStatus }: {
       if (id !== drag.id) n++
     }
     if (lineAt >= others.length) out.push(<GroupDropLine key="line" />)
-    if (g !== 'right' && moreBtn) out.push(moreBtn)
     // "+" (option 1): where a click adds, the end of this bar's add group.
     if (dragOnly && drag.id === null && g === ADD_GROUP[zone]) {
       out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id)} className="shrink-0" />)
     }
+    if (moreBtn) out.push(moreBtn)
     const empty = list.length === 0
     return (
       <div
@@ -552,7 +567,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
       data-bar-grid={zone}
       data-layout-zone={zone}
       className={`relative grid h-full w-full min-w-0 items-center ${editing ? 'gap-1.5 py-0.5' : 'gap-2'}`}
-      style={{ gridTemplateColumns: GROUP_TRACKS }}
+      style={{ gridTemplateColumns: tracks }}
       {...barMenu.props}
     >
       {barMenu.menu}

@@ -33,7 +33,8 @@ beforeEach(() => {
 afterEach(() => { Element.prototype.getBoundingClientRect = real; resetShellLayout() })
 
 describe('BarGrid More', () => {
-  it('puts a full group\'s items behind More, named for its bar and group, and runs them from its menu', async () => {
+  // Checkpoint 72 (note 133): one More per bar, fullest group first; this per-group rule is gone.
+  it.skip('puts a full group\'s items behind More, named for its bar and group, and runs them from its menu', async () => {
     moveItem(TERMINAL_ITEM, 'bottom')
     moveItem(PHONE_ITEM, 'bottom')
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 0 })
