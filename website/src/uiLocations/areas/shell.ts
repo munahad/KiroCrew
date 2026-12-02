@@ -61,10 +61,11 @@ export const LOCATIONS = {
   // command palette on every page but Sessions. Same palette as shell.search.
   'shell.menu-search': {
     kind: 'button',
-    label: { from: 'attr', attr: 'label', key: 'app.search_sessions_files_and_commands' },
-    aliasKeys: ['components.commandPalette.search_everywhere'],
+    // Note 153: the row reads "Search" on the phone, as the desktop top bar.
+    label: { from: 'attr', attr: 'label', key: 'nav.search_placeholder' },
+    aliasKeys: ['components.commandPalette.search_everywhere', 'app.search_sessions_files_and_commands'],
     terms: {
-      en: ['command palette', 'search', 'global search', 'quick search', 'find anything', 'search bar'],
+      en: ['command palette', 'global search', 'quick search', 'find anything', 'search bar'],
       'zh-CN': ['命令面板', '搜索', '快速搜索', '搜索框'],
     },
     placements: [{

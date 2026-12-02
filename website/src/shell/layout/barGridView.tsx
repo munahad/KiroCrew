@@ -554,6 +554,11 @@ export function BarGrid({ zone, shell, renderStatus }: {
                 : 'outline-dashed outline-1 outline-text/25 -outline-offset-1'}` : ''}`}
       >
         {out}
+        {/* Note 152: option 1, like option 3's drawing: an empty group says
+            "Drop here" inside its own box (beside "+" in the add group). */}
+        {editing && dragOnly && empty && !moreBtn && lineAt < 0 && (
+          <span aria-hidden="true" className="pointer-events-none min-w-0 flex-1 truncate text-center text-[10px] text-muted">{i18nT('nav.layout_preview_drop_here')}</span>
+        )}
         {/* The group's name, only while something is being dragged. */}
         {dragging && (
           <span

@@ -778,6 +778,33 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
 
   // The drawing keeps the window's own proportions.
   const ratio = typeof window !== 'undefined' ? Math.min(1.9, Math.max(1.2, window.innerWidth / window.innerHeight)) : 1.6
+  // Note 150: side by side with the list, the drawing is no wider than its
+  // box's height allows, so the whole drawing (bottom bar included) shows
+  // without scrolling; stacked (below 820px of dialog) it keeps its width.
+  // Note 151: the sidebar column keeps 172px for its rows, plus the width of
+  // its scrollbar when the rows overflow, so the logo is never cut.
+  const drawingRef = useRef<HTMLElement>(null)
+  const sideScrollRef = useRef<HTMLDivElement>(null)
+  const [fit, setFit] = useState<{ maxW: number | null; bar: number }>({ maxW: null, bar: 0 })
+  useLayoutEffect(() => {
+    const sec = drawingRef.current
+    if (!sec) return
+    const measure = () => {
+      const row = sec.parentElement ? getComputedStyle(sec.parentElement).flexDirection === 'row' : false
+      const hint = sec.querySelector<HTMLElement>('[data-drawing-hint]')
+      const room = sec.clientHeight - (hint ? hint.offsetHeight + 12 : 0)
+      const maxW = row && room > 0 ? Math.floor(Math.max(380, room) * ratio) : null
+      const s = sideScrollRef.current
+      const bar = s ? s.offsetWidth - s.clientWidth : 0
+      setFit(f => (f.maxW === maxW && f.bar === bar ? f : { maxW, bar }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(sec)
+    if (sideScrollRef.current) ro.observe(sideScrollRef.current)
+    if (sideScrollRef.current?.firstElementChild) ro.observe(sideScrollRef.current.firstElementChild)
+    return () => ro.disconnect()
+  }, [ratio])
   const menuItem = menu ? byId.get(menu.id) : undefined
   const menuAt = menu ? where(menu.id) : 'none'
 
@@ -949,15 +976,15 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             </section>}
 
             {/* The drawing of the window. */}
-            <section className="flex min-w-0 shrink-0 flex-col @[820px]:min-h-0 @[820px]:min-w-[540px] @[820px]:flex-[1_1_720px] @[820px]:overflow-y-auto" aria-label={i18nT('nav.layout_preview_drawing')}>
+            <section ref={drawingRef} className="flex min-w-0 shrink-0 flex-col @[820px]:min-h-0 @[820px]:min-w-[540px] @[820px]:flex-[1_1_720px] @[820px]:overflow-y-auto" aria-label={i18nT('nav.layout_preview_drawing')}>
               {/* Note 1: the drawing keeps its proportions and a minimum
                   height instead of shrinking to fit, so this section scrolls
                   when the window is short; the sidebar inside scrolls too. */}
-              <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: `${ratio}`, minHeight: 380 }}>
-                <div data-chrome-drawing={chromeLook === 'current' ? undefined : chromeLook} className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: 'minmax(172px, 24%) 1fr', gridTemplateRows: '40px 1fr 40px' }}>
+              <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: `${ratio}`, minHeight: 380, maxWidth: fit.maxW ?? undefined }}>
+                <div data-chrome-drawing={chromeLook === 'current' ? undefined : chromeLook} className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: `minmax(${172 + fit.bar}px, 24%) 1fr`, gridTemplateRows: '40px 1fr 40px' }}>
                   <div style={{ gridColumn: '1 / 3', gridRow: '1' }}>{zoneBody('top')}</div>
                   {/* Note 129: the bottom bar runs the full width under the sidebar, as in the window; Account & Settings ends the sidebar just above it. */}
-                  <div style={{ gridColumn: '1', gridRow: '2' }} className="min-h-0 overflow-y-auto overscroll-contain" data-testid="preview-sidebar-scroll">{zoneBody('sidebar')}</div>
+                  <div ref={sideScrollRef} style={{ gridColumn: '1', gridRow: '2' }} className="min-h-0 overflow-y-auto overscroll-contain" data-testid="preview-sidebar-scroll">{zoneBody('sidebar')}</div>
                   {/* The page: a plain area (removing an item is a menu choice). */}
                   <div style={{ gridColumn: '2', gridRow: '2' }} data-drawing-page="" className="flex items-center justify-center rounded-lg bg-text/5">
                     <span className="pointer-events-none text-[11px] text-muted">{i18nT('nav.layout_preview_page')}</span>
@@ -966,7 +993,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                 </div>
               </div>
 
-              <p className="m-0 mt-3 text-[12px] text-muted">{i18nT(side === 'palette' ? 'nav.layout_preview_palette_hint_drawing' : 'nav.layout_preview_menu_hint')}</p>
+              <p data-drawing-hint="" className="m-0 mt-3 text-[12px] text-muted">{i18nT(side === 'palette' ? 'nav.layout_preview_palette_hint_drawing' : 'nav.layout_preview_menu_hint')}</p>
             </section>
           </div>
           </div>

@@ -26,7 +26,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { Ban } from 'lucide-react'
 
-import { i18nT } from '../../i18n/t'
 import {
   SHELL_ITEM_MIME, readChromeDrag, setChromeDrag, useChromeDrag, useLayoutEditing, useShellPlacement, useWidgetsIn,
   type BarZone, type ShellZone,
@@ -64,7 +63,7 @@ export function useNativeDragging(): boolean {
   return on
 }
 
-function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, flat, count }: {
+function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, flat }: {
   /** Option 1 (drag only): a flat dashed area like option 3's drawing, not raised. */
   flat: boolean
   /** How many items the area holds (empty areas say so). */
@@ -118,7 +117,6 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
   // drags use the minimal, gridless look.
   const tiles = useTilesPanel()
   const minimal = useGridStyle() === 'minimal' && !tiles
-  const bars = zone !== 'sidebar'
   const box = ref.current?.getBoundingClientRect()
   return (
     <div
@@ -155,11 +153,8 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
           style={{ left: lineX - box.left - 3 }}
         />
       )}
-      {flat && bars && count === 0 && !dragging && (
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] text-muted">
-          {i18nT('nav.layout_preview_empty_area')}
-        </span>
-      )}
+      {/* Note 152: an empty bar no longer says "Drag items here" across its
+          group boxes; each empty group says "Drop here" inside it (barGridView). */}
       {/* Remove all is in the bar's right-click menu on empty space (checkpoint 56). */}
       <span
         aria-hidden="true"

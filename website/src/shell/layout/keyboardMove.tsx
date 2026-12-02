@@ -344,8 +344,19 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   if (inRow) return <span className={`${fade} right-1 top-1/2 -translate-y-1/2 z-10 items-center gap-0.5 rounded-md bg-bg-elevated pl-1`} data-testid="layout-item-controls">{arrows}{more}</span>
   // Note 41: the sidebar logo keeps its in-row controls (it has its own grip).
   if (inline && !inBar) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
+  // Note 154: the bottom bar has no room above (the sidebar's frame) or
+  // below (the window's edge), so its strip sits inside the bar, right of
+  // the item, in room kept for it: it never covers an icon or the sidebar.
+  // shortcut: this widens each bottom bar item in edit mode, so a nearly full
+  // bottom bar can put one item into ⋯ sooner than after Done.
+  if (inline && zone === 'bottom') return (
+    <span className={`${fade.replace('absolute ', 'relative ')} ml-0.5 shrink-0 items-center gap-0.5`} data-testid="layout-item-controls">
+      <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
+      {arrows}{more}
+    </span>
+  )
   if (inline) {
-    const side = zone === 'top' ? 'top-full pt-1' : 'bottom-full pb-1'
+    const side = 'top-full pt-1'
     return (
       <span className={`${fade} ${side} left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
         <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />

@@ -486,7 +486,7 @@ export default function App() {
     topReservePx, focusActive, topPeek, railPeek, topPeekTrigger, railPeekTrigger, topChromeShown,
     gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineCoverKind, focusModeExitMsg, focusChromeInert,
     localHeaderDragGaps, shellEntered, setShellEntered, shellRef, setMembersBar, advertisedNavItems,
-    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, shortcutsOpen,
+    sortedAppGroup, slotOwners, commandBarOn, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, kiroSignInPrompt, metrics, subscribeLogs, subscribeSubagents, forceReconnect,
     updateFlow, updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError,
@@ -626,9 +626,8 @@ export default function App() {
         )
       }
       const settingsSurface = NAV_ITEMS.find(n => n.id === 'settings')!
-      const searchLabel = quickSearchLauncher
-        ? i18nT('app.open_command_bar')
-        : i18nT('app.search_sessions_files_and_commands')
+      // Note 153: "Search" in both phone navs, as the desktop top bar says.
+      const searchLabel = i18nT('nav.search_placeholder')
       const discoverRow = discoverInRail ? (
         <NavItem
           key="apps"
@@ -720,13 +719,15 @@ export default function App() {
             >
               <RailHeaderGlyph avatar={avatar} boxClass={branding?.logoClass ?? 'w-7 h-7'} iconSize={18} />
             </button>
-            {drawerIds ? drawerIds.map(id => <Fragment key={id}>{drawerRow(id)}</Fragment>) : <>
+            {/* Note 153: the starred Bots sit right under the Bots row, as in
+                the "Open menu" drawer and the desktop sidebar. */}
+            {drawerIds ? drawerIds.map(id => <Fragment key={id}>{drawerRow(id)}{id === 'members' && <DockMatesTiles onActivate={onActivate} />}</Fragment>) : <>
               {advertisedNavItems.filter(n => n.group === 'Main').map(railRow)}
               {discoverRow}
               {libraryRow}
             </>}
           </>}
-          apps={drawerIds ? <DockMatesTiles onActivate={onActivate} /> : <>
+          apps={drawerIds ? (drawerIds.includes('members') ? null : <DockMatesTiles onActivate={onActivate} />) : <>
             {/* Note 94: the phone drawer shows the sample apps the desktop sidebar has. */}
             {[{ id: 'demo-app:release-notes', path: '/apps', label: i18nT('nav.demo_app_release_notes'), icon: <Megaphone size={16} /> },
               { id: 'demo-app:standup-bot', path: '/apps', label: i18nT('nav.demo_app_standup_bot'), icon: <CalendarCheck size={16} /> }].map(railRow)}
@@ -793,7 +794,7 @@ export default function App() {
               title={searchLabel}
             >
               <SearchIcon size={18} />
-              <span aria-hidden="true" className="max-w-full whitespace-normal text-center text-[10px] leading-[1.1] font-medium tracking-tight line-clamp-2">{i18nT('nav.search_short')}</span>
+              <span aria-hidden="true" className="max-w-full whitespace-normal text-center text-[10px] leading-[1.1] font-medium tracking-tight line-clamp-2">{searchLabel}</span>
             </button>
           </>}
         />

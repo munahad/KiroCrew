@@ -68,7 +68,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     terminalEnabled, terminalPoppedOut, bottomTerminalOpen, getActiveSlotProject, navigate, branding, botName, avatar,
     isMobile, focusActive, focusChromeInert, railPeek, railPeekSurface, mobileNavMounted, mobileNavOpen, mobileNavX, mobileNavPanelRef,
     mobileNavScrimRef, mobileNavScrim, closeMobileNavDrawer, advertisedNavItems, sortedAppGroup, allAppGroup,
-    quickSearchLauncher, appBadges, discoverBadges, railAppBadges, railAppRunStates,
+    appBadges, discoverBadges, railAppBadges, railAppRunStates,
     commandPalette, kiroSignInPrompt, openKiroSignIn, discoverInRail,
     toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
     discoverNavActive, isChat, navRowActive,
@@ -383,7 +383,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               {isMobile && (
                 <NavItem
                   path="#"
-                  label={quickSearchLauncher ? i18nT('app.open_command_bar') : i18nT('app.search_sessions_files_and_commands')}
+                  // Note 153: "Search", as the desktop top bar and the Bots page rail.
+                  label={i18nT('nav.search_placeholder')}
                   icon={<SearchIcon size={20} />}
                   active={false}
                   collapsed={effectiveCollapsed}
