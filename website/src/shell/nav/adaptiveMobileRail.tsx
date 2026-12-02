@@ -3,7 +3,7 @@ import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 
 /** Prototype, checkpoint 72 (note 138): a soft fade over the list's last
  *  36px while more sits below, so a cut-off row reads as "scroll for more". */
-const DRAWER_MORE_BELOW_MASK =
+export const DRAWER_MORE_BELOW_MASK =
   '[mask-image:linear-gradient(to_bottom,black_calc(100%-36px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-36px),transparent)]'
 
 /**

@@ -16,6 +16,7 @@ import { membersRosterQuery } from '../../api/membersQuery'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { switchSlot } from '../../store/chatSlice'
 import { MATE_PIN_PREFIX, SESSION_PIN_PREFIX, useRailLayout } from '../../lib/railLayout'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { NavItem } from './navRow'
 import { RailGroups } from './railGroups'
@@ -65,9 +66,13 @@ export function PinnedRailGroups({ available, meta, renderItem, collapsed, onNav
   const slotOf = useCallback((id: string) => slots.find(s => s.key === id.slice(SESSION_PIN_PREFIX.length)), [slots])
   const mateOf = useCallback((id: string) => roster?.find(m => m.slug === id.slice(MATE_PIN_PREFIX.length)), [roster])
 
+  // Note 146: in the phone drawer a starred Bot already shows in the starred
+  // list under Bots, so its sidebar row is left out there: each Bot once.
+  const phone = useIsMobile()
+  const starredListShown = phone && pinned.includes('members')
   const live = useMemo(
-    () => [...sessionKeys.filter(id => slotOf(id)), ...mateIds.filter(id => mateOf(id))],
-    [sessionKeys, mateIds, slotOf, mateOf],
+    () => [...sessionKeys.filter(id => slotOf(id)), ...mateIds.filter(id => { const m = mateOf(id); return !!m && !(starredListShown && m.starred) })],
+    [sessionKeys, mateIds, slotOf, mateOf, starredListShown],
   )
 
   const pinMeta = useCallback((id: string): RailItemMeta | null => {

@@ -310,9 +310,12 @@ export function barTracks(shown: BarGroups, width: (id: string) => number, total
  * room before anything overflows (notes 114, 122), and Center sits in the
  * middle of what is left.
  */
-export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0, keep: string | null = null): BarSplit {
+export function splitOverflow(groups: BarGroups, width: (id: string) => number, total: number, extra: Partial<Record<BarGroup, number>> = {}, trackGap = 0, keep: string | null = null, sizes: { gap?: number; more?: number } = {}): BarSplit {
+  // Note 143: option 3's drawing passes its own gap and More size (4px, 28px).
+  const gap = sizes.gap ?? ITEM_GAP
+  const morePx = sizes.more ?? MORE_PX
   const ex = (g: BarGroup) => extra[g] ?? 0
-  const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + ITEM_GAP, 0)
+  const sum = (ids: readonly string[]) => ids.reduce((s, id) => s + width(id) + gap, 0)
   const shown: BarGroups = { left: [...groups.left], center: [...groups.center], right: [...groups.right] }
   const done = (anyMore: boolean): BarSplit => {
     const out = {} as BarSplit
@@ -325,7 +328,7 @@ export function splitOverflow(groups: BarGroups, width: (id: string) => number, 
   const used = () => BAR_GROUPS.reduce((s, g) => s + sum(shown[g]) + ex(g), 0)
   if (used() <= room) return done(false)
   const movable = (id: string) => !NEVER_MORE.has(id) && id !== keep
-  while (used() + MORE_PX > room) {
+  while (used() + morePx > room) {
     // The fullest group that still has an item that may go.
     const order = [...BAR_GROUPS].sort((a, b) => sum(shown[b]) - sum(shown[a]))
     let moved = false

@@ -161,6 +161,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // How many rows fit in the sidebar's scroll frame, and how tall one is.
   const [pitch, setPitch] = useState(DEFAULT_PITCH)
   const [frame, setFrame] = useState(0)
+  const measureRef = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const el = ref.current
     const parent = el?.closest<HTMLElement>('[data-sidebar-scroll]')
@@ -171,17 +172,27 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       // adds as each row's first child (13px). The first row is often a short
       // widget (Back/Forward), and spacing every row by it leaves the taller
       // ones (the Crews chip, search, pages) touching.
+      // Note 139: only each row's own first box counts. The Bots row also
+      // holds its starred Bots list below it; counting that gave every row
+      // the Bots row's height after any re-measure (a resize, collapse, band
+      // switch), which spread the rows out and pushed them into "N more".
       const heights = [...el.querySelectorAll<HTMLElement>('[data-column-row] [data-rail-item]')]
-        .map(r => r.getBoundingClientRect().height)
+        .map(r => (r.firstElementChild ?? r).getBoundingClientRect().height)
+        .filter(h => h > 0)
       const content = el.querySelector<HTMLElement>('[data-column-row] [data-column-row-content]')
       const h = heights.length ? Math.max(...heights) : content?.getBoundingClientRect().height
       if (h && h > 0) setPitch(Math.round(h) + 2)
     }
+    measureRef.current = measure
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(measure)
     ro.observe(parent)
-    return () => ro.disconnect()
+    // Note 139: the window resizing does not always resize the scroll frame
+    // in a way the observer sees (it can settle a frame later), so measure on
+    // it too.
+    window.addEventListener('resize', measure)
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
   }, [collapsed])
   const n = frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
   // Note 90: a row taller than the pitch (Bots with its starred Bots under it)
@@ -210,7 +221,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return
     let raf = 0
-    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setResized(t => t + 1)) })
+    // Note 139: content that arrives late (the starred Bots list) or changes
+    // size (a band switch restyles the rows) measures the pitch and frame again.
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { measureRef.current(); setResized(t => t + 1) }) })
     const watch = () => { ro.disconnect(); for (const c of el.querySelectorAll('[data-column-row-content]')) ro.observe(c) }
     watch()
     const mo = new MutationObserver(watch)

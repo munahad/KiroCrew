@@ -26,14 +26,20 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
   // bar's left padding is measured from the sidebar's first row icon.
   const ref = useRef<HTMLDivElement>(null)
   const [padLeft, setPadLeft] = useState(8)
+  const padRef = useRef(8)
   useLayoutEffect(() => {
     const measure = () => {
-      const bar = ref.current?.getBoundingClientRect()
-      const icon = document.querySelector('[data-sidebar-column] [data-column-row] svg')?.getBoundingClientRect()
-      if (!bar || !icon || icon.width === 0) return
-      // An icon-only item is 30px wide (px-2 around a 14px icon); edit mode adds the group's 4px padding.
-      const next = Math.max(4, Math.round(icon.left + icon.width / 2 - bar.left - 15 - (editing ? 4 : 0)))
-      setPadLeft(p => (p === next ? p : next))
+      // Note 144: the target is a page row's icon (a nav row), not the first
+      // svg in the column, which can be a widget's (the logo, Back/Forward)
+      // and sat 16px left of the icon column with the sidebar expanded.
+      const col = document.querySelector('[data-sidebar-column]')
+      const icon = (col?.querySelector('[data-column-row] .nav-item svg') ?? col?.querySelector('[data-column-row] svg'))?.getBoundingClientRect()
+      // The bar's own first icon, measured, so its item's width and the
+      // group padding need no guess.
+      const own = ref.current?.querySelector('[data-bar-group="left"] [data-bar-item] svg')?.getBoundingClientRect()
+      if (!icon || icon.width === 0 || !own || own.width === 0) return
+      const next = Math.max(4, Math.round(padRef.current + (icon.left + icon.width / 2) - (own.left + own.width / 2)))
+      if (next !== padRef.current) { padRef.current = next; setPadLeft(next) }
     }
     measure()
     // shortcut: a light poll follows the sidebar collapsing or resizing; cheap for one rect read.

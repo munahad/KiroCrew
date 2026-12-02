@@ -17,7 +17,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 
 import { NavHistoryArrows } from '../../components/NavHistoryArrows'
 import { i18nT } from '../../i18n/t'
-import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
+import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, MORE_PX, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing, useSearchStyle,
@@ -235,7 +235,9 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
             data-testid={`bar-more-list-${zone}`}
             onKeyDown={onListKey}
             className={`fixed z-[83] flex min-w-[200px] max-w-[320px] flex-col gap-0.5 rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-xl ${drag.id !== null ? 'pointer-events-none opacity-60' : ''}`}
-            style={{ left: Math.max(8, Math.min(r.left, window.innerWidth - 328)), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
+            // Note 149: under the ⋯ button, its right edge on the button's
+            // (the menu's usual spot for a trigger at the window's end).
+            style={{ right: Math.max(8, window.innerWidth - r.right), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
           >
             {sections.filter(x => x.ids.length > 0).map(sec => (
               // Small Left / Center / Right headings (note 133).
@@ -374,7 +376,17 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // (measured before Edit layout opened), with no edit padding. Only the
   // item that just landed here stays out of More (note 15).
   const viewWidth = (id: string) => MEASURED[`${zone}:view:${id}`] ?? guessItemWidth(id, styleOf(id) === 'icon')
-  const split = splitOverflow(visibleGroups, viewWidth, barWidth, {}, 8, editing ? lastLanded(zone) : null)
+  const viewSplit = splitOverflow(visibleGroups, viewWidth, barWidth, {}, 8, editing ? lastLanded(zone) : null)
+  // Note 141: edit mode's chips are wider (option 1's arrows and ⋯, the
+  // groups' padding). When what Done shows does not fit at those widths, a
+  // few more items go into More, so chips never draw on top of each other
+  // and Search stays inside Center. When it fits, the split is Done's.
+  const split = mode === 'view' ? viewSplit : (() => {
+    const viewMore = BAR_GROUPS.some(g => viewSplit[g].more.length > 0)
+    const s = splitOverflow({ left: viewSplit.left.shown, center: viewSplit.center.shown, right: viewSplit.right.shown }, widthOf, barWidth, viewMore ? { ...extra, right: extra.right + MORE_PX } : extra, 8, lastLanded(zone))
+    for (const g of BAR_GROUPS) s[g] = { shown: s[g].shown, more: visibleGroups[g].filter(id => !s[g].shown.includes(id)) }
+    return s
+  })()
   const anyMore = BAR_GROUPS.some(g => split[g].more.length > 0)
   // The tracks follow what is drawn now (edit padding included).
   const tracks = mode === 'view' ? split.tracks

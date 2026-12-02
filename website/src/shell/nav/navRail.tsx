@@ -1,6 +1,5 @@
 import { surfaceLabel } from '../../surfaces/registry'
 import { ShellProfileMenu } from './railSettingsFlyout'
-import { useBarGroups } from '../../lib/barGroups'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
 import { Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
@@ -12,19 +11,17 @@ import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
 import { isChatRoute } from './routeActive'
-import { RailBrandToggle, RailCommunityLinks, RailHeader } from './railChrome'
+import { RailBrandToggle, RailHeader } from './railChrome'
 import { PinnedRailGroups } from './railPins'
 import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useShellPlacement, useWidgetsIn,
+  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useWidgetsIn,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
 import { DragOwnedByParent } from '../layout/dragOwner'
 import { SidebarTools } from '../layout/sidebarTools'
 import { CrewBoardNavRow, shellItemMeta } from '../layout/shellItems'
-import { PhoneBarRows } from '../layout/phoneBarRows'
-import { phoneBarIds } from '../../lib/phoneLayout'
 
 /** Sidebar-wide drop while editing: the groups' own drop host handles drops over
  *  them (and marks the event handled); this catches the rest of the sidebar. */
@@ -49,6 +46,8 @@ import { AppRowPopoutAction } from './appRowPopoutAction'
 import { DockMatesSection, useDockMates, useDockMatesSectionOpen } from './matesDock'
 import { hiddenChromeProps } from '../focus/focusChrome'
 import { coversPaneProps } from '../../hooks/paneVisibility'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import { DRAWER_MORE_BELOW_MASK } from './adaptiveMobileRail'
 
 /** Built-ins keep their shipped group; anything else (an installed app) joins Apps. */
 // The Crew Board shortcut (checkpoint 66) joins the pages, not Apps.
@@ -71,7 +70,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     mobileNavScrimRef, mobileNavScrim, closeMobileNavDrawer, advertisedNavItems, sortedAppGroup, allAppGroup,
     quickSearchLauncher, appBadges, discoverBadges, railAppBadges, railAppRunStates,
     commandPalette, kiroSignInPrompt, openKiroSignIn, discoverInRail,
-    setReportProblemOpen, toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
+    toggleNav, effectiveCollapsed, closeMobileNav, activePath, libraryNavActive,
     discoverNavActive, isChat, navRowActive,
   } = shell
   // Note 55 (checkpoint 68): main's starred Bots show under the Bots row. A
@@ -83,16 +82,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // Design exploration: the widgets placed in the sidebar, drawn as rows.
   const sidebarWidgets: string[] = useWidgetsIn('sidebar')
   const layoutEditing = useLayoutEditing()
-  const placement = useShellPlacement()
   const logoShown = useLogoShown()
-  // The phone's column: the desktop's items in one list, in the desktop's
-  // order. The phone layout is not editable (round 1), so its own store
-  // (lib/phoneLayout.ts) is kept but no longer applied.
-  // Note 11: each bar's Left, Center and Right items as one list, no group labels.
-  const topGroups = useBarGroups('top')
-  const bottomGroups = useBarGroups('bottom')
-  const phoneTop = phoneBarIds([...topGroups.left, ...topGroups.center, ...topGroups.right]).filter(id => placement.top.includes(id))
-  const phoneBottom = phoneBarIds([...bottomGroups.left, ...bottomGroups.center, ...bottomGroups.right]).filter(id => placement.bottom.includes(id))
+  const [attachDrawerScroller, drawerEdges, , attachDrawerContent] = useScrollEdgesY<HTMLDivElement>()
 
   // Render one standard nav row (used by the top-fixed mains, the Apps list,
   // and the bottom-fixed section). Active-state, mobile close, chat pin
@@ -220,8 +211,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             edge. overscroll-y-none kills the macOS rubber-band bounce;
             scrollbar-none + scrollbarWidth hide the scrollbar across
             Firefox, modern WebKit, and older Safari (<16). */}
-        <div data-sidebar-scroll className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none px-2" style={{ scrollbarWidth: 'none' }}>
-          <div className="grid gap-0.5">
+        {/* Note 145: the phone drawer's list fades at the bottom while more
+            sits below, as the chat page's rail does (AdaptiveMobileRail). */}
+        <div ref={isMobile ? attachDrawerScroller : undefined} data-sidebar-scroll className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none px-2${isMobile && drawerEdges.bottom ? ` ${DRAWER_MORE_BELOW_MASK}` : ''}`} style={{ scrollbarWidth: 'none' }}>
+          <div ref={isMobile ? attachDrawerContent : undefined} className="grid gap-0.5">
             {/* Layout-driven groups: the user's rail layout (lib/railLayout.ts),
                 starting from the shipped default. Static routes, Discover,
                 Library and the installed apps are all ordinary items. Apps
@@ -229,9 +222,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 with Library-unpinned ones already filtered out, so a user with
                 no stored layout sees their apps exactly as before, in the Apps
                 group, and a newly installed app joins that group. */}
-            {/* Design exploration: the phone has no bars, so what the desktop
-                put in the top bar opens the column (the shell review's decision). */}
-            {isMobile && <PhoneBarRows ids={phoneTop} shell={shell} onNavigate={closeMobileNav} label={i18nT('nav.layout_zone_top')} />}
+            {/* Note 146: the phone drawer holds the sidebar's items only, as
+                the Bots page's rail does; what the desktop put in the top or
+                bottom bar stays out (Search, Sessions and Account & Settings
+                are always in the drawer). */}
             <PinnedRailGroups
               onNavigate={closeMobileNav}
               available={[
@@ -252,6 +246,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={20} /> }
                 if (isDemoApp(id) || isSampleExtra(id)) return demoAppMeta(id)
                 if (isWindowToggle(id)) return shellItemMeta(id)
+                // Note 140: Task Runner's clipboard in option 3's palette and drawing too.
+                if (id === 'projects') { const m = shellItemMeta(id, 20); if (m) return { label: m.label, icon: m.icon } }
                 const n = advertisedNavItems.find(x => x.id === id) ?? allAppGroup.find(x => x.id === id)
                 return n ? { label: surfaceLabel(n), icon: n.icon } : null
               }}
@@ -333,10 +329,6 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 return renderNavRow(n, label, covered, expanded)
               }}
             />
-            {/* Design exploration: the phone has no bars, so what the desktop
-                put in the bottom bar (and what the phone alone shows) closes
-                the column. */}
-            {isMobile && <PhoneBarRows ids={phoneBottom} shell={shell} onNavigate={closeMobileNav} label={i18nT('nav.layout_zone_bottom')} />}
           </div>
         </div>
 
@@ -417,7 +409,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 />
               )}
               <ShellProfileMenu shell={shell} collapsed={effectiveCollapsed} />
-              <RailCommunityLinks effectiveCollapsed={effectiveCollapsed} setReportProblemOpen={setReportProblemOpen} />
+              {/* Note 146: Star us, Report issue and Discord are in the You
+                  menu (Account & Settings), so the drawer's foot leaves them out. */}
             </div>
           )
         })()}
