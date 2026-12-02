@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, Bug, ExternalLink, Lightbulb, LogOut, Settings2, Smartphone } from 'lucide-react'
 import { DiscordIcon, GithubIcon } from '../../components/BrandIcon'
@@ -123,12 +124,14 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
 
   const isOn = (path: string) => activePath === path || activePath.startsWith(path + '/')
   const go = (path: string) => { setOpen(false); onNavigate?.(); navigate(path) }
+  const narrow = useIsMobile()
   const openMock = (which: 'sign-out' | 'remote') => { setOpen(false); setMock(which) }
 
   return (<>
     <Popover open={open} onOpenChange={setOpen} modal={false}>
       <PopoverAnchor asChild>
-        <div ref={anchor}>
+        {/* Note 96: the phone's Undo message sits above this row (undoSnackbar.tsx). */}
+        <div ref={anchor} data-you-row="">
           {compact ? (
             <button
               type="button"
@@ -184,7 +187,8 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         <div aria-hidden="true" className="my-1 h-px bg-border" />
         <FlyoutRow icon={settings.icon} label={settings.label} active={isOn(settings.path)} onClick={() => go(settings.path)} />
         <FlyoutRow icon={customize.icon} label={i18nT('nav.profile_customize_agents')} active={isOn(customize.path)} onClick={() => go(customize.path)} />
-        <FlyoutRow icon={<Settings2 size={16} />} label={i18nT('nav.rail_customize')} onClick={() => { setOpen(false); openRailCustomize() }} />
+        {/* Note 71: Edit layout does nothing at phone width, so the phone's menu leaves it out. */}
+        {!narrow && <FlyoutRow icon={<Settings2 size={16} />} label={i18nT('nav.rail_customize')} onClick={() => { setOpen(false); openRailCustomize() }} />}
         <div aria-hidden="true" className="my-1 h-px bg-border" />
         {/* The guide's target for phone pairing lives here since the drawer's row went (note 28). */}
         {phone && (

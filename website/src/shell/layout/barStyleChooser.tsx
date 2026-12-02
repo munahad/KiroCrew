@@ -50,8 +50,12 @@ export function BarStyleChooser({ id, label, zone, anchor, onPointerEnter, onPoi
   }, [anchor])
   if (!rect) return null
   // Note 20: centred on the item, but kept 8px inside the window's edges.
+  // Note 99: and never over the sidebar (its logo), so its left edge stays
+  // right of the sidebar's right edge when a sidebar is on screen.
   const half = (box.current?.offsetWidth ?? 220) / 2
-  const centre = Math.max(8 + half, Math.min(rect.left + rect.width / 2, window.innerWidth - 8 - half))
+  const navRight = document.querySelector('[data-layout-zone="sidebar"]')?.closest('nav')?.getBoundingClientRect().right ?? 0
+  const minCentre = Math.max(8, navRight > 0 && navRight < 400 ? navRight + 8 : 0) + half
+  const centre = Math.max(minCentre, Math.min(rect.left + rect.width / 2, window.innerWidth - 8 - half))
 
   const choose = (icon: boolean) => {
     if (icon === iconOnly) return

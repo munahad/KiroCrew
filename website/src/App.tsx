@@ -17,7 +17,7 @@ import { isFullScreenExitHint } from './utils/agentSwitchFeedback'
 import { ZoomProvider } from './hooks/ZoomProvider'
 import { api } from './api/client'
 import { MetricsCard } from './shell/topbar/metricsReadout'
-import { Rocket, RefreshCw, Package, Download, Hammer, XCircle, Check, Circle, AlertTriangle, Compass, KeyRound, LayoutGrid, Settings2, SquareTerminal, Search as SearchIcon } from 'lucide-react'
+import { Megaphone, CalendarCheck, Rocket, RefreshCw, Package, Download, Hammer, XCircle, Check, Circle, AlertTriangle, Compass, KeyRound, LayoutGrid,  SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { FirstRunChapters } from './shell/boot/firstRun'
 import { useFirstRunSignInHeld } from './components/FirstRunSignInHold'
 import ErrorNotice from './components/ErrorNotice'
@@ -37,6 +37,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import AskAgentButton from './components/AskAgentButton'
 import { Lightbox } from './components/MarkdownRenderer'
+const RemoteCrewsWindow = lazy(() => import('./components/remoteCrewsWindow'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -618,7 +619,6 @@ export default function App() {
         )
       }
       const settingsSurface = NAV_ITEMS.find(n => n.id === 'settings')!
-      const capabilitiesSurface = NAV_ITEMS.find(n => n.id === 'capabilities')!
       const searchLabel = quickSearchLauncher
         ? i18nT('app.open_command_bar')
         : i18nT('app.search_sessions_files_and_commands')
@@ -682,7 +682,11 @@ export default function App() {
               badge={discoverInRail ? undefined : <NavBadge navId="apps" collapsed appBadges={discoverBadges} />}
             />
           </>}
-          apps={<>{sortedAppGroup.map(railRow)}<DockMatesTiles onActivate={onActivate} /></>}
+          apps={<>
+            {/* Note 94: the phone drawer shows the sample apps the desktop sidebar has. */}
+            {[{ id: 'demo-app:release-notes', path: '/apps', label: i18nT('nav.demo_app_release_notes'), icon: <Megaphone size={16} /> },
+              { id: 'demo-app:standup-bot', path: '/apps', label: i18nT('nav.demo_app_standup_bot'), icon: <CalendarCheck size={16} /> }].map(railRow)}
+            {sortedAppGroup.map(railRow)}<DockMatesTiles onActivate={onActivate} /></>}
           // After the apps, behind a divider, in the rail's one scroll region;
           // only `bottom` is pinned (shell/nav/adaptiveMobileRail.tsx).
           secondary={<>
@@ -700,21 +704,10 @@ export default function App() {
                 onClickOverride={() => { onActivate(); if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(getActiveSlotProject()) }}
               />
             )}
-            {railRow(capabilitiesSurface)}
-            {/* Design exploration: the chat page's drawer is this icon rail,
-                not the nav drawer, so it needs its own way into Edit layout.
-                It closes this drawer and opens the nav drawer, where the
-                sidebar being edited lives, with the editor on top. */}
-            <NavItem
-              navId="edit-layout"
-              path="#"
-              label={i18nT('nav.rail_customize')}
-              icon={<Settings2 size={16} />}
-              active={false}
-              collapsed
-              touch
-              onClickOverride={() => { onActivate(); shell.toggleNav(); setLayoutEditing(true) }}
-            />
+            {/* Note 94: Agent Capabilities ("Customize") and Edit layout are
+                both in the Account & Settings menu, so the phone drawer leaves
+                them out. Editing happens on a computer; the phone shows the
+                result (note 70B). */}
             {/* The capsule's quiet "Sign in to Kiro" segment, for the phone. A
                 plain guarded route with `replace`, like Settings below: closing
                 the drawer first would pop history after this push lands. */}
@@ -1016,6 +1009,9 @@ export default function App() {
         // gateway state; with no header, this one speaks it instead.
         <span role="status" className="sr-only" data-testid="relay-pane-gateway-status">{gatewayStatusAnnounce}</span>
       ) : !hideTop && <ShellHeader shell={shell} />}
+      {/* Note 92: the crew switcher's Remote Crews window, mounted even when the
+          top bar is hidden, so its menu's "Add remote crew" and Settings open it. */}
+      {!isPopout && !isEmbed && <Suspense fallback={null}><RemoteCrewsWindow /></Suspense>}
 
       {agentSwitchNotice && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
 

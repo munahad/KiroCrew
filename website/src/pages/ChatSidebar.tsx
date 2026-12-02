@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
+import { hideUndo, useUndoSnackbar } from '../shell/layout/undoSnackbar'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -848,6 +849,15 @@ function ChatSidebarBody({
   useEffect(() => { if (manualSortOfferId !== undefined) dismissMoves() }, [manualSortOfferId, dismissMoves])
   const moveOfferId = dragMove?.id ?? folderMove?.id
   useEffect(() => { if (moveOfferId !== undefined) dismissManualSort() }, [moveOfferId, dismissManualSort])
+  // Prototype (checkpoint 71, note 104): the window shows ONE Undo message.
+  // The sidebar's light-edit Undo (shell/layout/undoSnackbar.tsx) and the
+  // Sessions list's bars never show at once: whichever arms last clears the
+  // other. (Relocating the Sessions bars into that one spot — note 106 — was
+  // left for a follow-up, as it regresses the Sessions undo tests.)
+  const snackId = useUndoSnackbar()?.id ?? null
+  const sessionsOfferId = manualSortOfferId ?? moveOfferId ?? pinnedMove?.id
+  useEffect(() => { if (sessionsOfferId !== undefined && sessionsOfferId !== null) hideUndo() }, [sessionsOfferId])
+  useEffect(() => { if (snackId !== null) { dismissMoves(); dismissManualSort() } }, [snackId, dismissMoves, dismissManualSort])
   // Surface-agnostic session actions (duplicate/read/pin/copy/move/close) shared
   // by all three row menus AND the row's non-menu buttons (Duplicate/Close) so
   // each behaviour has one definition. Rename + Tags stay local (they drive this

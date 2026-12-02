@@ -40,7 +40,6 @@ import { SAMPLE_BADGES, SEND_FEEDBACK_EVENT, useStatusPlace } from '../../lib/sh
 // so its code rides the on-demand chunk instead of the app core.
 const UpdatePill = lazy(() => import('../../components/UpdatePill'))
 // The crew switcher's Remote Crews window: lazy, since it is closed almost always.
-const RemoteCrewsWindow = lazy(() => import('../../components/remoteCrewsWindow'))
 // The switcher with its Team Crews group, lazy so the relay list's code stays
 // out of the app core. The group renders nothing while the relay viewer is off.
 const TeamCrewsSwitcher = lazy(() => import('../../components/TeamCrewsGroup'))
@@ -360,8 +359,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   return (
     <>
       {explore && <MilestonesSheet />}
-      {/* The crew switcher's Remote Crews window; a pane asks this window for it. */}
-      {!isEmbeddedPane() && <Suspense fallback={null}><RemoteCrewsWindow /></Suspense>}
+      {/* Note 92 (checkpoint 71): the Remote Crews window host moved to App, so
+          the crew switcher's menu opens it even on pages with no top bar. */}
       {/* Topbar */}
       {/* stable theming hook — see website/docs/theming-contract.md */}
       <header

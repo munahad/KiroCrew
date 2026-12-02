@@ -140,8 +140,10 @@ function GroupHeader({ group, first, collapsed, renaming = false, onRenamed }: {
  * with its rows drag-reorderable within a group and across groups. `available`
  * is every id the rail can currently draw; `renderItem` draws one of them.
  */
-export function RailGroups({ available, renderItem, collapsed, defaultGroup, meta, unpinnedApps = [], isApp = () => false, setAppPinned }: {
+export function RailGroups({ available, renderItem, collapsed, defaultGroup, meta, unpinnedApps = [], isApp = () => false, setAppPinned, skip }: {
   available: readonly string[]
+  /** Rows a setting hides for now (note 91). */
+  skip?: (id: string) => boolean
   /** Draw one row. `label` is the user's rail-only name for it, when set.
    *  `expanded`: draw it with its label even in a collapsed sidebar (the
    *  More panel). */
@@ -344,6 +346,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     {!phone && (
       <SidebarColumn
         groups={groups}
+        skip={skip}
         collapsed={collapsed}
         // Checkpoint 65 (note 16): a widget's visible name, never its id.
         labelOf={id => labelOf(id) ?? meta(id)?.label ?? layoutItemLabel(id)}

@@ -752,10 +752,10 @@ describe('the Manual sort', () => {
     expect(column.contains(handle)).toBe(false)
     const meta = row.querySelector('.session-agent-label')!
     expect(meta.firstElementChild!.textContent).toBe('default')
-    // Inside the row's 14px left pad: 4px in, 10px wide, so it ends where the
-    // content column starts.
+    // Checkpoint 71 (note 108): at the row's left edge, 10px wide, ending ~4px
+    // before the 14px content column so the grip never touches the row's glyph.
     expect(classes(row)).toContain('pl-3.5')
-    expect(classes(handle)).toEqual(expect.arrayContaining(['left-1', 'w-2.5']))
+    expect(classes(handle)).toEqual(expect.arrayContaining(['left-0', 'w-2.5']))
     // Apart from the right end, which the ⋮ menu and the time group hold.
     const menu = within(row).getByLabelText('More options').parentElement!
     expect(menu.contains(handle)).toBe(false)

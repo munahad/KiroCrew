@@ -188,8 +188,8 @@ export function MemberRow({
             <button
               type="button"
               onClick={e => e.stopPropagation()}
-              aria-label={i18nT('nav.bot_actions', { name: view.name })}
-              title={i18nT('nav.bot_actions', { name: view.name })}
+              aria-label={i18nT('nav.bot_actions', { name: crewDisplayName(view as never) })}
+              title={i18nT('nav.bot_actions', { name: crewDisplayName(view as never) })}
               data-testid={`member-menu-${view.slug}`}
               className="absolute right-8 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded text-muted hover:bg-bg-hover md:opacity-0 md:group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 md:focus-visible:opacity-100 aria-expanded:opacity-100"
             >

@@ -15,17 +15,15 @@
 import { useEffect, useState } from 'react'
 import { PanelLeft } from 'lucide-react'
 
-import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { readRailLayout, useRailLayout } from '../../lib/railLayout'
-import { useIsMobile } from '../../hooks/useIsMobile'
 import { readEditOption } from '../../lib/editOption'
 import { announceLayout, isLayoutEditing, moveItem, readShellPlacement } from '../../lib/shellLayout'
 import { noteMoved, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
 import { spotOf } from './keyboardMove'
 import { groupOf } from '../../lib/barGroups'
-import { useAboveComposer } from './aboveComposer'
+import { UndoSnackbar, hideUndo, showUndo } from './undoSnackbar'
 
 
 /** Whether `id` is a row of the sidebar now. */
@@ -44,6 +42,8 @@ let added: Added | null = null
 function setAdded(next: Added | null): void {
   added = next
   window.dispatchEvent(new Event(EVENT))
+  // Note 104: the one Undo message for the window (undoSnackbar.tsx).
+  if (next) showUndo({ text: noticeText(next), undo: () => { undoSidebarAdd() }, onGone: () => { if (added === next) setAdded(null) } })
 }
 export const readSidebarAdded = () => added
 
@@ -88,56 +88,26 @@ export function undoSidebarAdd(): boolean {
   restoreLayout(added.before)
   const { label, kind } = added
   setAdded(null)
+  hideUndo()
   announce(i18nT(kind === 'moved' || kind === 'removed' ? 'nav.sidebar_change_undone' : 'nav.added_to_sidebar_undone', { item: label }))
   return true
 }
 
 let announce = (_: string) => {}
 
-const SHOW_MS = 8_000
-
-/** The message and its Undo. Render once in the shell. */
+/** The message and its Undo (now the shared snackbar, notes 104-106), and
+ *  the line read out after Undo. Render once in the shell. */
 export function SidebarAddedNotice() {
-  const [a, setA] = useState(added)
   const [said, setSaid] = useState('')
-  const [paused, setPaused] = useState(false)
-  const phone = useIsMobile()
-  const bottom = useAboveComposer(phone ? 'calc(env(safe-area-inset-bottom, 0px) + 72px)' : '24px', !!a)
   useEffect(() => {
-    const sync = () => setA(added)
-    window.addEventListener(EVENT, sync)
     announce = setSaid
-    return () => { window.removeEventListener(EVENT, sync); announce = () => {} }
+    return () => { announce = () => {} }
   }, [])
-  useEffect(() => {
-    if (!a || paused) return
-    const t = window.setTimeout(() => { if (added === a) setAdded(null) }, SHOW_MS)
-    return () => window.clearTimeout(t)
-  }, [a, paused])
   return (
-    <OverlayPortal>
-      <div className="sr-only" role="status" aria-live="polite">{a ? noticeText(a) : said}</div>
-      {a && (
-        // Pausing the fade on hover and focus (WCAG 2.2.1); the live region above says it.
-        // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-        <div
-          data-testid="sidebar-added-notice"
-          onPointerEnter={() => setPaused(true)}
-          onPointerLeave={() => setPaused(false)}
-          onFocus={() => setPaused(true)}
-          onBlur={() => setPaused(false)}
-          // Note 54: on a phone it sits above the bottom bar and the safe area.
-          // Note 85: and always above the chat composer.
-          style={{ bottom }}
-          className="fixed left-1/2 z-[90] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
-        >
-          <PanelLeft size={14} aria-hidden="true" className="shrink-0 text-muted" />
-          <span className="min-w-0 truncate">{noticeText(a)}</span>
-          <span aria-hidden="true" className="text-muted">·</span>
-          <Btn onClick={() => undoSidebarAdd()}>{i18nT('nav.layout_undo')}</Btn>
-        </div>
-      )}
-    </OverlayPortal>
+    <>
+      <UndoSnackbar />
+      <OverlayPortal><div className="sr-only" role="status" aria-live="polite">{said}</div></OverlayPortal>
+    </>
   )
 }
 

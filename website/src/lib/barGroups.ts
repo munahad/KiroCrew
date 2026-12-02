@@ -308,10 +308,27 @@ export function splitOverflow(groups: BarGroups, width: (id: string) => number, 
   }
   const room = Math.max(0, total - 2 * trackGap)
   const ex = (g: BarGroup) => extra[g] ?? 0
+  // Centre keeps to its half of the bar, so it can stay centred.
   const center = fit(groups.center, room / 2 - ex('center'), true)
   const used = sum(center.shown) + (center.more.length ? MORE_PX : 0) + ex('center')
-  const side = Math.max(0, (room - used) / 2)
-  return { left: fit(groups.left, side - ex('left'), true), center, right: fit(groups.right, side - ex('right'), false) }
+  const sides = Math.max(0, room - used)
+  // Note 114: Left and Right share what the centre leaves, but a side that
+  // needs less than its half lends the surplus to the other, so More appears
+  // on a side only when the two together overrun the bar. Before, each side
+  // was capped at half even when its neighbour sat nearly empty, which pushed
+  // Left's items (and the Crew tabs) into More while Right had room.
+  const leftNeed = sum(groups.left) + ex('left')
+  const rightNeed = sum(groups.right) + ex('right')
+  let leftRoom: number
+  if (leftNeed + rightNeed <= sides) leftRoom = leftNeed
+  else if (leftNeed <= sides / 2) leftRoom = leftNeed
+  else if (rightNeed <= sides / 2) leftRoom = sides - rightNeed
+  else leftRoom = sides / 2
+  return {
+    left: fit(groups.left, leftRoom - ex('left'), true),
+    center,
+    right: fit(groups.right, (sides - leftRoom) - ex('right'), false),
+  }
 }
 
 const SPLIT_EVENT = 'mc:bar-split-changed'

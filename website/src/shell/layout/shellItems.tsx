@@ -8,7 +8,7 @@
 import { crewDisplayName } from '../../components/AgentSelector'
 import { useCallback, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Boxes, CalendarCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal } from 'lucide-react'
+import { Boxes, CalendarCheck, ClipboardCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal } from 'lucide-react'
 
 import CrewAvatar from '../../components/CrewAvatar'
 import { membersRosterQuery } from '../../api/membersQuery'
@@ -17,6 +17,7 @@ import { getBuiltinSurface, surfaceLabel } from '../../surfaces/registry'
 import { useAppSelector } from '../../store'
 import { CREW_BOARD_ITEM, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
 import { MATE_PIN_PREFIX, SESSION_PIN_PREFIX } from '../../lib/railLayout'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NavItem } from '../nav/navRow'
 
 export interface ShellItemMeta {
@@ -46,6 +47,9 @@ export function shellItemMeta(id: string, size = 16): ShellItemMeta | null {
   if (id === 'demo-app:design-critique') return { label: i18nT('nav.demo_app_design_critique'), icon: <Palette size={size} />, path: '/apps' }
   if (id === 'demo-app:dev-fleet') return { label: i18nT('nav.demo_app_dev_fleet'), icon: <Boxes size={size} />, path: '/apps' }
   if (id === FEATURE2_ITEM) return { label: i18nT('nav.demo_tool_feature_2'), icon: <Square size={size} /> }
+  // Note 101: Task Runner draws the clipboard glyph everywhere (the option 3
+  // palette and the phone drawer read this), not the App Store rocket SVG.
+  if (id === 'projects') { const s = getBuiltinSurface(id); return s ? { label: surfaceLabel(s), icon: <ClipboardCheck size={size} />, path: s.route } : null }
   const s = getBuiltinSurface(id)
   return s ? { label: surfaceLabel(s), icon: s.icon, path: s.route } : null
 }
@@ -63,7 +67,8 @@ export function useBarItemMeta(apps: readonly { id: string; label: string; icon:
     }
     if (id.startsWith(SESSION_PIN_PREFIX)) {
       const s = slots.find(x => x.key === id.slice(SESSION_PIN_PREFIX.length))
-      return s ? { label: s.title || s.key, icon: <MessageSquare size={size} />, path: '/chat', sessionKey: s.key } : null
+      // Note 103: the name the row shows ("Untitled session"), never a placeholder title.
+      return s ? { label: sessionDisplayTitle(s), icon: <MessageSquare size={size} />, path: '/chat', sessionKey: s.key } : null
     }
     const a = apps.find(x => x.id === id)
     return a ? { label: a.label, icon: a.icon, path: a.path } : null

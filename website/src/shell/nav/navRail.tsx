@@ -3,7 +3,7 @@ import { ShellProfileMenu } from './railSettingsFlyout'
 import { useBarGroups } from '../../lib/barGroups'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
-import { Compass, KeyRound, LayoutGrid, Pin, SquareTerminal, Search as SearchIcon } from 'lucide-react'
+import { Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
@@ -244,6 +244,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 ...sortedAppGroup.map(n => n.id),
               ]}
               defaultGroup={railDefaultGroup}
+              // Note 91: Discover switched off in Settings closes up, no hole.
+              skip={discoverInRail ? undefined : (id => id === 'apps')}
               collapsed={effectiveCollapsed}
               meta={id => {
                 if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={20} /> }
@@ -296,10 +298,11 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   const m = demoAppMeta(id)
                   const feature = id === FEATURE2_ITEM
                   return (
-                    <div className="group/pin relative">
+                    // Note 93: main's pop-out button on hover, as installed apps have, not a pin glyph.
+                    <div className={`relative group/approw ${!feature && !narrow && !layoutEditing && !isMobile ? '[&>.nav-item]:pr-9' : ''}`}>
                       <NavItem navId={id} path={feature ? '#' : '/apps'} label={label ?? m.label} icon={m.icon} active={false} collapsed={narrow} onClick={closeMobileNav} {...(feature ? { onClickOverride: () => {} } : {})} />
-                      {!feature && !narrow && !layoutEditing && (
-                        <Pin size={12} aria-hidden="true" data-testid="sidebar-pin-mark" className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rotate-45 text-muted opacity-0 group-hover/pin:opacity-100 group-focus-within/pin:opacity-100" />
+                      {!feature && !narrow && !layoutEditing && !isMobile && (
+                        <AppRowPopoutAction route="/apps" label={label ?? m.label} active={false} />
                       )}
                     </div>
                   )

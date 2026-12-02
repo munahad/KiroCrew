@@ -169,7 +169,7 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
   const [heldMove, setHeldMove] = useState(false)
   const { remainingMs: moveRemainingMs, paused: movePaused } = useHeldWindow(moveOffer?.id ?? null, MOVE_UNDO_MS, heldMove, dismissMove)
   return {
-    pinnedMove: moveOffer ? { id: moveOffer.id, undo: undoMove, bar: { remainingMs: moveRemainingMs, paused: movePaused, onHoldChange: setHeldMove } } : null,
+    pinnedMove: moveOffer ? { id: moveOffer.id, undo: undoMove, dismiss: dismissMove, bar: { remainingMs: moveRemainingMs, paused: movePaused, onHoldChange: setHeldMove } } : null,
     pinned, pinnedOrder, pinnedRank, reorderPinned, pinnedOrderError, setPinnedOrderError,
     orderState: { storedPinnedOrder, naturalPinnedOrder, savePinnedOrder, applyAnswer, setPinnedOrderError },
   }

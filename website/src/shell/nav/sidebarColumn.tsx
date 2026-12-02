@@ -91,7 +91,7 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
         {/* Collapsed, the row's arrows take its left edge, so no grip there. */}
         {editing && !collapsed && <GripVertical size={13} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/edit:opacity-100 pointer-events-none" />}
         {/* Note 69: the Sessions list's grip (⠿), on hover and keyboard focus only. */}
-        {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute left-0.5 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 pointer-events-none" />}
+        {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute -left-px top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 pointer-events-none" />}
         {/* While editing, the content moves right of the drag grip, so the grip
             never touches the row's icon (the controls matter in edit mode). */}
         <div data-column-row-content className={`w-full ${editing && !collapsed ? 'pl-3' : ''} ${live ? '[&_*]:pointer-events-none' : ''}`} {...(live ? { inert: '' } : {})}>
@@ -103,8 +103,11 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
   )
 }
 
-export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow }: {
+export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow, skip }: {
   groups: readonly RailGroup[]
+  /** Note 91: rows a setting hides for now (Discover). The rows below close up
+   *  on screen; nothing is saved, so the row comes back to its place. */
+  skip?: (id: string) => boolean
   /** One page, app, Mate, session or widget row. */
   renderRow: (id: string) => ReactNode
   /** A group's title row. */
@@ -178,6 +181,23 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     return () => ro.disconnect()
   }, [collapsed])
   const n = frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
+  // Note 90: a row taller than the pitch (Bots with its starred Bots under it)
+  // takes the extra height, and the rows below move down by it, so nothing
+  // overlaps. Measured each render, set only when it changed.
+  const [extra, setExtra] = useState<Record<string, number>>({})
+  // Runs after every render (like the pitch measure below): it only sets state
+  // when a row's extra height changed, so it settles after one extra render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    const next: Record<string, number> = {}
+    if (!live) for (const el of ref.current?.querySelectorAll<HTMLElement>('[data-column-row]') ?? []) {
+      const h = el.querySelector<HTMLElement>('[data-column-row-content]')?.getBoundingClientRect().height ?? 0
+      const more = Math.ceil(h) - (pitch - 2)
+      if (more > 1) next[el.dataset.columnRow ?? ''] = more
+    }
+    const same = Object.keys(next).length === Object.keys(extra).length && Object.entries(next).every(([k, v]) => extra[k] === v)
+    if (!same) setExtra(next)
+  })
   useEffect(() => { setSidebarRowCount(n) }, [n])
 
   // The drag hovering this column: the row it would land on, and its id
@@ -206,13 +226,20 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const at = hover?.id && !tools.includes(hover.id)
     ? { ...resolveColumn(drawIds, rows, n), ...pushAsideInColumn(ids.includes(hover.id) ? ids : [...ids, hover.id], rows, n, hover.id, hover.row) }
     : resolveColumn(drawIds, rows, n)
+  const skipped = skip ? drawIds.filter(skip) : []
+  for (const g of [...skipped].sort((a, b) => at[b] - at[a])) {
+    const byRow = new Map(drawIds.filter(x => !skipped.includes(x)).map(x => [at[x], x]))
+    for (let r = at[g] + 1; byRow.has(r); r++) at[byRow.get(r)!] = r - 1
+    at[g] = -1
+  }
   // Round 1 (Slack's narrow bar): outside edit mode, rows that do not fit the
   // sidebar's height go into a "More" control at the end of the column, which
   // opens a panel beside the sidebar. The foot rows (status, the bell, "You")
   // stay on screen below it. While editing, every row is drawn (the frame
   // scrolls) so each one can still be dragged.
   // The rows that fit below the drop host's 24px bottom padding.
-  const fit = Math.max(1, Math.floor((frame - 24) / pitch))
+  const extraSum = Object.values(extra).reduce((a, b) => a + b, 0)
+  const fit = Math.max(1, Math.floor((frame - 24 - extraSum) / pitch))
   // Only the body rows count: the foot rows ("You", the terminal) follow the
   // column's end, so on their own they never push a row into More. (They
   // did before checkpoint 56, which hid the last Apps rows with room to spare.)
@@ -230,9 +257,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // Everything fits: the foot rows sit at the bottom of what is on screen.
     foot.forEach((id, i) => { if (at[id] >= fit - foot.length + i) at[id] = Math.max(bodyEnd + i, fit - foot.length + i) })
   }
-  const shown = (id: string) => !more.includes(id)
+  const shown = (id: string) => !more.includes(id) && !skipped.includes(id)
   const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...drawIds.map(id => at[id] ?? 0)) : Math.max(n - 1, ...drawIds.map(id => at[id] ?? 0))
-  const height = (last + 1) * pitch
+  /** The top of row `r`, with the extra height of the taller rows above it. */
+  const yOf = (r: number) => r * pitch + drawIds.reduce((sum, x) => (extra[x] && at[x] < r ? sum + extra[x] : sum), 0)
+  const rowH = (id: string) => pitch + (extra[id] ?? 0)
+  const height = yOf(last + 1)
 
   /** Note 28: whether app `id` would land at or below the foot's top row. */
   const appBelowFoot = (id: string, row: number) => {
@@ -243,7 +273,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   }
   const rowAt = (y: number) => {
     const r = ref.current?.getBoundingClientRect()
-    return r ? Math.max(0, Math.floor((y - r.top) / pitch)) : 0
+    if (!r) return 0
+    let row = 0
+    while (row < last + 1 && yOf(row + 1) <= y - r.top) row++
+    return row
   }
   /** Note 62/63: where a drop at pointer height `y` lands outside Edit layout:
    *  under `after` (null: the top), with the grey line's top. Null for no
@@ -253,13 +286,13 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     if (!r) return null
     const list = lightOrder(groups).filter(x => x !== id && shown(x) && at[x] !== undefined)
     if (list.length === 0) return { after: null, line: 0 }
-    const before = list.find(x => r.top + at[x] * pitch + pitch / 2 > y)
+    const before = list.find(x => r.top + yOf(at[x]) + rowH(x) / 2 > y)
     const after = before ? list[list.indexOf(before) - 1] ?? null : list[list.length - 1]
     if (id && ids.includes(id)) {
       const all = lightOrder(groups)
       if ((all[all.indexOf(id) - 1] ?? null) === after) return null
     }
-    const line = before ? at[before] * pitch - 1 : at[after!] * pitch + pitch - 1
+    const line = before ? yOf(at[before]) - 1 : yOf(at[after!]) + rowH(after!) - 1
     return { after, line: Math.max(0, line) }
   }
   /** Put `id` under `after` and say so with Undo (note 65). New to the
@@ -295,6 +328,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     if (e.button !== 0 || e.pointerType === 'touch' || e.metaKey || e.ctrlKey || e.shiftKey) return
     // Not from a field (renaming) or a list that drags by itself (starred Bots).
     if ((e.target as Element).closest('input, textarea, select, [contenteditable="true"], [data-dock-mate-row]')) return
+    // Note 102: only the row's own movable item, never a section title (or a
+    // title's text that a neighbouring row's box reaches under).
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-column-row]')?.getAttribute('data-column-row')
+    if (!isLightMovable(id) || (hit && hit !== id) || (e.target as Element).closest('[data-column-row]')?.getAttribute('data-column-row') !== id) return
     const sx = e.clientX
     const sy = e.clientY
     let on = false
@@ -350,6 +387,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     if (lightStep(groups, id, e.key === 'ArrowUp' ? -1 : 1)) {
       noteSidebarChange(labelOf(id), before, 'moved')
       announceLayout(i18nT('nav.sidebar_item_moved', { item: labelOf(id) }))
+      // Note 107: across a section the row is drawn anew; keep focus on it.
+      const back = () => {
+        const row = ref.current?.querySelector(`[data-column-row="${CSS.escape(id)}"]`)
+        if (row && !row.contains(document.activeElement)) row.querySelector<HTMLElement>('a[href], button, [tabindex="0"]')?.focus()
+      }
+      requestAnimationFrame(() => requestAnimationFrame(back))
     }
   }
 
@@ -450,8 +493,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         // Option 1: each row an outlined chip, like option 3's drawing.
         chip={dragOnly && !header && !CHIPLESS.has(id)}
         faded={hover?.id === id || light?.id === id}
-        top={at[id] * pitch}
-        height={pitch - 2}
+        top={yOf(at[id])}
+        height={rowH(id) - 2}
         onDragStart={e => (header ? startHeaderDrag(e, id) : startItemDrag(e, id))}
         light={!live && !phone && isLightMovable(id)}
         onLightPointerDown={e => startLight(e, id)}
@@ -511,12 +554,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       ))}
       {tools.filter(id => !ids.includes(id)).map(row)}
       {addRow >= 0 && (
-        <div className={`absolute inset-x-0 flex items-center ${collapsed ? 'justify-center' : 'pl-3'}`} style={{ top: addRow * pitch, height: pitch - 2 }}>
+        <div className={`absolute inset-x-0 flex items-center ${collapsed ? 'justify-center' : 'pl-3'}`} style={{ top: yOf(addRow), height: pitch - 2 }}>
           <AreaAddButton zone="sidebar" onAdd={id => moveInto(id, 'sidebar', addRow)} />
         </div>
       )}
       {more.length > 0 && (
-        <SidebarMore ids={more} top={moreRow * pitch} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
+        <SidebarMore ids={more} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
       )}
     </div>
   )

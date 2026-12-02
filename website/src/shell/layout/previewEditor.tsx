@@ -592,11 +592,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1' : 'outline-dashed outline-1 outline-text/20 -outline-offset-1'}`}
         >
           {out}
-          {dragging && (
-            <span aria-hidden="true" data-testid={`preview-group-name-${zone}-${name}`} className={`pointer-events-none absolute ${zone === 'top' ? 'top-px' : 'bottom-px'} left-1 z-10 rounded-sm bg-bg-elevated/80 px-0.5 text-[9px] font-medium uppercase leading-none tracking-wide ${lit ? 'text-text' : 'text-muted'}`}>
-              {groupLabel(name)}
-            </span>
-          )}
+          {/* Note 110: the Left/Center/Right names are read by screen readers
+              (role="group" aria-label above), not drawn as words on the bar. */}
         </div>
       )
     }
@@ -621,7 +618,8 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           </div>
         )}
         {/* After the Right group, like the real bar's fixed controls. */}
-        {removable.length >= 2 && (
+        {/* Note 111: Remove all only when this bar holds more than 3 items. */}
+        {removable.length >= 2 && ids.length > 3 && (
           <button
             type="button"
             onClick={() => { for (const id of removable) place(id, 'none', labelOf(id)) }}

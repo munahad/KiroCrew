@@ -446,9 +446,12 @@ export function BarGrid({ zone, shell, renderStatus }: {
       case PROFILE_ITEM:
         return <ShellProfileMenu shell={shell} compact={zone} />
       case LOGO_ITEM:
+        // Note 113: the logo honours its Icon and label switch, showing the
+        // wordmark beside the glyph unless set to icon only.
         return (
-          <span data-layout-logo role="img" aria-label={i18nT('nav.layout_locked_logo')} className="flex h-7 items-center px-1">
+          <span data-layout-logo role="img" aria-label={i18nT('nav.layout_locked_logo')} className="flex h-7 items-center gap-2 px-1">
             <RailHeaderGlyph avatar={shell.avatar} boxClass="w-6 h-6" iconSize={16} />
+            {styleOf(LOGO_ITEM) !== 'icon' && <span className="text-[13px] font-bold tracking-[.08em] uppercase whitespace-nowrap"><span className="text-muted">{shell.botName.includes(' ') ? shell.botName.slice(0, shell.botName.lastIndexOf(' ') + 1) : shell.botName}</span>{shell.botName.includes(' ') && <span className="text-accent/90">{shell.botName.slice(shell.botName.lastIndexOf(' ') + 1)}</span>}</span>}
           </span>
         )
       default:

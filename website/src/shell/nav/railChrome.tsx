@@ -125,7 +125,8 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -6, transition: { duration: 0.12, ease: 'easeIn' } }}
                 transition={{ duration: 0.2, ease: 'easeOut' }}
-                className="text-[13px] font-bold tracking-[.14em] uppercase whitespace-nowrap truncate min-w-0"
+                // Note 100: tighter tracking so "KIRO CREW" fits the head in edit mode instead of clipping to "KIRO CRE…".
+                className="text-[13px] font-bold tracking-[.08em] uppercase whitespace-nowrap truncate min-w-0"
               >
                 {/* Last word of the bot name carries the accent (KIRO
                     CREW: muted brand, accent product); single-word names

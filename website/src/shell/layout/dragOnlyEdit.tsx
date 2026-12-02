@@ -34,7 +34,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { shellItemMeta } from './shellItems'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
-import { useAboveComposer } from './aboveComposer'
+import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 
 /** True while Edit layout is on and option 1 (on the window) is the one shown. */
 export function useDragOnlyEditing(): boolean {
@@ -290,7 +290,8 @@ export function DragOnlyBar() {
   const [shownAt, setShownAt] = useState<number | null>(null)
   const [paused, setPaused] = useState(false)
   useEffect(() => { setShownAt(last ? Date.now() : null) }, [last])
-  const aboveComposer = useAboveComposer(`${STATUS_BAR_EDIT_HEIGHT + 36}px`, on)
+  // Note 104: option 1's Undo replaces any other Undo message.
+  useEffect(() => { if (last) hideUndo() }, [last])
   useEffect(() => {
     if (shownAt === null || paused) return
     const t = window.setTimeout(() => setShownAt(null), UNDO_MS)
@@ -307,16 +308,17 @@ export function DragOnlyBar() {
     <OverlayPortal>
       {/* Read out every change (no panel, so this is option 1's own). */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
+      {/* Note 106: the window's one Undo spot, above this bar, in the snackbar's look. */}
+      {last && shownAt !== null && <SnackbarSpot><UndoMessage stack={stack} onPause={setPaused} /></SnackbarSpot>}
       <div
         className="pointer-events-none fixed right-0 z-[60] flex flex-col items-center gap-2 px-4"
         // Above the bottom bar (drawn while editing, 42px), with room between for
         // the bottom-bar items' arrows and "⋯", which show just above them.
-        // Note 85: and above the chat composer, so Undo never covers it.
-        style={{ left: railWidth, bottom: aboveComposer }}
+        style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}
       >
-        {last && shownAt !== null && <UndoMessage stack={stack} onPause={setPaused} />}
         <div
           ref={barRef}
+          data-edit-layout-bar=""
           tabIndex={-1}
           role="region"
           aria-label={i18nT('nav.rail_customize_title')}
@@ -397,14 +399,13 @@ function UndoMessage({ stack, onPause }: { stack: readonly Removed[]; onPause: (
       onPointerLeave={() => { if (!open) onPause(false) }}
       onFocus={() => onPause(true)}
       onBlur={() => { if (!open) onPause(false) }}
-      className="pointer-events-auto relative flex max-w-full items-center gap-2 rounded-xl border border-border bg-bg-elevated py-1.5 pl-3 pr-1.5 text-[13px] text-text shadow-xl"
+      className={`relative ${SNACKBAR_CLS}`}
     >
       <span className="min-w-0 truncate">{many
         ? i18nT(stack.every(h => h.kind === 'removed') ? 'nav.layout_removed_count' : 'nav.layout_changes_count', { count: stack.length })
         : i18nT(last.kind === 'moved' ? 'nav.layout_moved_short' : 'nav.layout_removed_short', { item: last.label })}</span>
-      <span aria-hidden="true" className="text-muted">·</span>
       <span className="flex items-center gap-0.5">
-        <Btn onClick={() => undoRemove()} aria-keyshortcuts={IS_MAC ? 'Meta+Z' : 'Control+Z'}>{i18nT('nav.layout_undo')}</Btn>
+        <button type="button" className={SNACKBAR_ACTION_CLS} onClick={() => undoRemove()} aria-keyshortcuts={IS_MAC ? 'Meta+Z' : 'Control+Z'}>{i18nT('nav.layout_undo')}</button>
         {many && (
           <button
             ref={toggleRef}
@@ -416,7 +417,7 @@ function UndoMessage({ stack, onPause }: { stack: readonly Removed[]; onPause: (
             title={i18nT('nav.layout_removed_list')}
             data-testid="drag-only-undo-list"
             onClick={() => setOpen(o => !o)}
-            className="flex h-[26px] w-[22px] items-center justify-center rounded-md border-none bg-transparent p-0 text-muted hover:bg-text/10 hover:text-text aria-expanded:bg-text/10 aria-expanded:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+            className="flex h-[26px] w-[22px] items-center justify-center rounded-md border-none bg-transparent p-0 text-bg/75 hover:bg-bg/15 hover:text-bg aria-expanded:bg-bg/15 aria-expanded:text-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bg/70 cursor-pointer"
           >
             <ChevronDown size={14} aria-hidden="true" />
           </button>
