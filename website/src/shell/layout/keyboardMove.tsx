@@ -269,21 +269,65 @@ function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
  * and while the pointer is on one chip, a focused neighbour's strip hides,
  * so two strips never draw over each other.
  */
+/**
+ * Note 167: the strip gets a fill in the colour of the surface behind it, so
+ * the sidebar's dashed edit outline stops behind it and the icons still read
+ * as bare icons (no border, no pill). The fill covers only the strip's rows
+ * between the sidebar's body (when the strip is over the sidebar) and the
+ * bottom bar's top edge, which is where the dashed line runs, so it never
+ * cuts into the sidebar's body or the bar's top border. The colour is read
+ * from the page under the strip's centre, so it follows the band look
+ * (Current, A · Lighter frame, A · Darker frame) and light or dark mode.
+ * The strip sits at z 71, one above the sidebar's dashed outline (z 70, later
+ * in the page), so the fill is drawn over the line.
+ */
+function fillBehind(el: HTMLElement, cell: HTMLElement) {
+  const s = el.getBoundingClientRect()
+  const barTop = cell.closest('[data-shell-bottom-bar]')?.getBoundingClientRect().top ?? s.bottom
+  const nav = document.querySelector('nav.focus-chrome-rail')?.getBoundingClientRect()
+  const overNav = nav && nav.width > 0 && nav.right > s.left && nav.left < s.right && nav.bottom > s.top && nav.bottom < barTop
+  const from = Math.max(s.top, overNav ? nav.bottom : s.top)
+  const to = Math.min(s.bottom, barTop)
+  let color = ''
+  if (to > from) {
+    const hit = document.elementsFromPoint(s.left + s.width / 2, (from + to) / 2).find(e => !el.contains(e))
+    for (let e: Element | null = hit ?? null; e; e = e.parentElement) {
+      const c = getComputedStyle(e).backgroundColor
+      if (c && c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c)) { color = c; break }
+    }
+  }
+  const image = color ? `linear-gradient(${color}, ${color})` : ''
+  const size = `100% ${Math.round(to - from)}px`
+  const position = `0 ${Math.round(from - s.top)}px`
+  if (el.style.backgroundImage !== image) el.style.backgroundImage = image
+  if (el.style.backgroundSize !== size) el.style.backgroundSize = size
+  if (el.style.backgroundPosition !== position) el.style.backgroundPosition = position
+  el.style.backgroundRepeat = 'no-repeat'
+}
+
 function useStripAbove(enabled: boolean) {
   const ref = useRef<HTMLSpanElement>(null)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  // Note 166: the place is written straight onto the strip's own style, never
+  // into React state. Checkpoint 77 kept it in state and called setState from
+  // a layout effect with no dependency list, once per bottom bar chip. In a
+  // development build the three strips kept re-placing themselves at the same
+  // place, pass after pass in one commit, until React stopped the page at
+  // its nested update limit (error #185, thrown from that setState). Writing
+  // the style re-renders nothing, so it cannot feed a render loop.
   const place = () => {
     const el = ref.current
     const cell = el?.parentElement
     if (!el || !cell) return
     const r = cell.getBoundingClientRect()
     const w = el.offsetWidth
-    const left = Math.round(Math.max(4, Math.min(window.innerWidth - w - 4, r.left + r.width / 2 - w / 2)))
-    const top = Math.round(r.top)
-    setPos(p => (p && p.left === left && p.top === top ? p : { left, top }))
+    const left = `${Math.round(Math.max(4, Math.min(window.innerWidth - w - 4, r.left + r.width / 2 - w / 2)))}px`
+    const top = `${Math.round(r.top)}px`
+    if (el.style.left !== left) el.style.left = left
+    if (el.style.top !== top) el.style.top = top
+    fillBehind(el, cell)
   }
   // After every render on purpose: a step, a drop or a resize can move the
-  // chip. It only sets state when the place changed, so it settles at once.
+  // chip. It writes only the strip's own style, so it causes no render.
   useLayoutEffect(() => { if (enabled) place() })
   useEffect(() => {
     const cell = ref.current?.parentElement
@@ -297,7 +341,7 @@ function useStripAbove(enabled: boolean) {
       window.removeEventListener('resize', place)
     }
   }, [enabled])
-  return { ref, style: pos ? { left: pos.left, top: pos.top } : undefined }
+  return { ref }
 }
 
 export function ItemMoreButton({ id, zone, label, narrow = false, inline = false, inRow = false }: {
@@ -393,7 +437,7 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   // the chip, centred on it, mirroring the top bar's strip below its chips.
   // It takes no room in the bar, so the chips keep their after-Done spacing.
   if (inline && zone === 'bottom') return (
-    <span ref={above.ref} style={above.style} className={`${fade.replace('absolute ', 'fixed ')} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!opacity-0 -translate-y-full pb-1 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
+    <span ref={above.ref} className={`${fade.replace('absolute ', 'fixed ')} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!opacity-0 -translate-y-full pb-1 z-[71] items-center gap-0.5`} data-testid="layout-item-controls">
       <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
       {arrows}{more}
     </span>
