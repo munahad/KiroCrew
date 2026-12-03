@@ -256,6 +256,50 @@ function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
  * collapsed sidebar, the arrows stacked on the row's left edge and "⋯" on its
  * right, either side of the centred icon.
  */
+/**
+ * Note 165: the bottom bar's strip sits just above its chip, over the page.
+ * The bar's groups clip sideways (`overflow-x: clip`, which in practice clips
+ * the strip above too) and the shell hides overflow, so the strip is placed
+ * `fixed`, from the chip's box: centred on the chip, kept 4 px inside the
+ * window at either end. It stays a DOM child of the chip's `group/edit`
+ * wrapper, so hover, focus-within and the Tab order work as before, and its
+ * bottom padding meets the chip, so the pointer can move up onto it. A
+ * hidden strip lets the pointer through, so a neighbour's hidden strip (the
+ * strip is wider than a chip) never takes the hover from the one showing,
+ * and while the pointer is on one chip, a focused neighbour's strip hides,
+ * so two strips never draw over each other.
+ */
+function useStripAbove(enabled: boolean) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const place = () => {
+    const el = ref.current
+    const cell = el?.parentElement
+    if (!el || !cell) return
+    const r = cell.getBoundingClientRect()
+    const w = el.offsetWidth
+    const left = Math.round(Math.max(4, Math.min(window.innerWidth - w - 4, r.left + r.width / 2 - w / 2)))
+    const top = Math.round(r.top)
+    setPos(p => (p && p.left === left && p.top === top ? p : { left, top }))
+  }
+  // After every render on purpose: a step, a drop or a resize can move the
+  // chip. It only sets state when the place changed, so it settles at once.
+  useLayoutEffect(() => { if (enabled) place() })
+  useEffect(() => {
+    const cell = ref.current?.parentElement
+    if (!enabled || !cell) return
+    cell.addEventListener('pointerenter', place)
+    cell.addEventListener('focusin', place)
+    window.addEventListener('resize', place)
+    return () => {
+      cell.removeEventListener('pointerenter', place)
+      cell.removeEventListener('focusin', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [enabled])
+  return { ref, style: pos ? { left: pos.left, top: pos.top } : undefined }
+}
+
 export function ItemMoreButton({ id, zone, label, narrow = false, inline = false, inRow = false }: {
   id: string; zone: ShellZone; label: string; narrow?: boolean
   /** Note 82: inside a More list, the controls sit in the item's own row (its
@@ -268,6 +312,7 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   const option = useEditOption()
   const phone = useIsMobile()
   const heldId = useHeldItem()
+  const above = useStripAbove(editing && option === 'drag' && !phone && inline && !inRow && zone === 'bottom' && !isHeaderId(id))
   if (!editing || option !== 'drag' || phone || isHeaderId(id)) return null
   const inBar = zone === 'top' || zone === 'bottom'
   const keys = inBar ? (['ArrowLeft', 'ArrowRight'] as const) : (['ArrowUp', 'ArrowDown'] as const)
@@ -344,13 +389,11 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   if (inRow) return <span className={`${fade} right-1 top-1/2 -translate-y-1/2 z-10 items-center gap-0.5 rounded-md bg-bg-elevated pl-1`} data-testid="layout-item-controls">{arrows}{more}</span>
   // Note 41: the sidebar logo keeps its in-row controls (it has its own grip).
   if (inline && !inBar) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
-  // Note 154: the bottom bar has no room above (the sidebar's frame) or
-  // below (the window's edge), so its strip sits inside the bar, right of
-  // the item, in room kept for it: it never covers an icon or the sidebar.
-  // shortcut: this widens each bottom bar item in edit mode, so a nearly full
-  // bottom bar can put one item into ⋯ sooner than after Done.
+  // Note 165 (replaces note 154): the bottom bar's strip sits just above
+  // the chip, centred on it, mirroring the top bar's strip below its chips.
+  // It takes no room in the bar, so the chips keep their after-Done spacing.
   if (inline && zone === 'bottom') return (
-    <span className={`${fade.replace('absolute ', 'relative ')} ml-0.5 shrink-0 items-center gap-0.5`} data-testid="layout-item-controls">
+    <span ref={above.ref} style={above.style} className={`${fade.replace('absolute ', 'fixed ')} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!opacity-0 -translate-y-full pb-1 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
       <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
       {arrows}{more}
     </span>

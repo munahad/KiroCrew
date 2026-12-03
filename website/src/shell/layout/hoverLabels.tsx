@@ -69,7 +69,13 @@ export function HoverLabels() {
         return
       }
       const below = box.top < 36
-      timer = window.setTimeout(() => setTip({ text, x: box.left + box.width / 2, y: below ? box.bottom + 6 : box.top - 6, side: below ? 'below' : 'above' }), 250)
+      // Note 165: a bottom bar item's controls sit above it, so its name
+      // goes above them rather than over them.
+      const strip = cell.closest('[data-bar-grid="bottom"]') ? cell.querySelector('[data-testid="layout-item-controls"]') : null
+      timer = window.setTimeout(() => {
+        const top = strip ? Math.min(box.top, strip.getBoundingClientRect().top) : box.top
+        setTip({ text, x: box.left + box.width / 2, y: below ? box.bottom + 6 : top - 6, side: below ? 'below' : 'above' })
+      }, 250)
     }
     const over = (e: PointerEvent) => { if (e.target instanceof Element) show(e.target) }
     const focus = (e: FocusEvent) => { if (e.target instanceof Element && (e.target as HTMLElement).matches(':focus-visible')) show(e.target) }
