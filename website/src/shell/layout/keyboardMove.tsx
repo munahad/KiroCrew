@@ -272,37 +272,46 @@ function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
 /**
  * Note 167: the strip gets a fill in the colour of the surface behind it, so
  * the sidebar's dashed edit outline stops behind it and the icons still read
- * as bare icons (no border, no pill). The fill covers only the strip's rows
- * between the sidebar's body (when the strip is over the sidebar) and the
- * bottom bar's top edge, which is where the dashed line runs, so it never
- * cuts into the sidebar's body or the bar's top border. The colour is read
- * from the page under the strip's centre, so it follows the band look
- * (Current, A · Lighter frame, A · Darker frame) and light or dark mode.
- * The strip sits at z 71, one above the sidebar's dashed outline (z 70, later
- * in the page), so the fill is drawn over the line.
+ * as bare icons (no border, no pill). The strip sits at z 71, one above the
+ * sidebar's dashed outline (z 70, later in the page), so the fill is drawn
+ * over the line.
+ *
+ * Note 168: the fill is drawn ONLY where the strip is over the sidebar's
+ * bottom edge, the one place the dashed outline runs behind it. It covers the
+ * rows below the sidebar's body (and below the page panel, if the strip also
+ * reaches over it) down to the bottom bar's top edge. Any other strip
+ * (Center, Right, the far right end) has no fill at all, as in checkpoint 77,
+ * so it never notches the page panel's bottom edge or its rounded corner.
+ *
+ * Note 169: the colour is the frame's own theme token, not a sample of the
+ * page, so it can never be stale. The browser resolves the variable live:
+ * --proto-frame in A · Lighter frame and A · Darker frame (chromeA.css), else
+ * the shell's --bg in Current, and both follow light, dark and system mode
+ * the moment they change. The rows it covers are worked out again each time
+ * the strip is shown (pointerenter, focusin), after each render, on resize
+ * and on a theme or band change (see useStripAbove).
  */
+const FILL = 'linear-gradient(var(--proto-frame, var(--bg)), var(--proto-frame, var(--bg)))'
 function fillBehind(el: HTMLElement, cell: HTMLElement) {
   const s = el.getBoundingClientRect()
   const barTop = cell.closest('[data-shell-bottom-bar]')?.getBoundingClientRect().top ?? s.bottom
   const nav = document.querySelector('nav.focus-chrome-rail')?.getBoundingClientRect()
-  const overNav = nav && nav.width > 0 && nav.right > s.left && nav.left < s.right && nav.bottom > s.top && nav.bottom < barTop
-  const from = Math.max(s.top, overNav ? nav.bottom : s.top)
-  const to = Math.min(s.bottom, barTop)
-  let color = ''
-  if (to > from) {
-    const hit = document.elementsFromPoint(s.left + s.width / 2, (from + to) / 2).find(e => !el.contains(e))
-    for (let e: Element | null = hit ?? null; e; e = e.parentElement) {
-      const c = getComputedStyle(e).backgroundColor
-      if (c && c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c)) { color = c; break }
-    }
+  const overNav = !!nav && nav.width > 0 && nav.right > s.left && nav.left < s.right && nav.bottom > s.top && nav.bottom < barTop
+  let from = s.top
+  if (overNav) {
+    from = Math.max(from, nav.bottom)
+    const page = document.querySelector('[data-chrome-page]')?.getBoundingClientRect()
+    if (page && page.width > 0 && page.right > s.left && page.left < s.right && page.bottom > from) from = page.bottom
   }
-  const image = color ? `linear-gradient(${color}, ${color})` : ''
-  const size = `100% ${Math.round(to - from)}px`
-  const position = `0 ${Math.round(from - s.top)}px`
+  const to = Math.min(s.bottom, barTop)
+  const on = overNav && to > from
+  const image = on ? FILL : ''
+  const size = on ? `100% ${Math.round(to - from)}px` : ''
+  const position = on ? `0 ${Math.round(from - s.top)}px` : ''
   if (el.style.backgroundImage !== image) el.style.backgroundImage = image
   if (el.style.backgroundSize !== size) el.style.backgroundSize = size
   if (el.style.backgroundPosition !== position) el.style.backgroundPosition = position
-  el.style.backgroundRepeat = 'no-repeat'
+  if (el.style.backgroundRepeat !== 'no-repeat') el.style.backgroundRepeat = 'no-repeat'
 }
 
 function useStripAbove(enabled: boolean) {
@@ -335,10 +344,18 @@ function useStripAbove(enabled: boolean) {
     cell.addEventListener('pointerenter', place)
     cell.addEventListener('focusin', place)
     window.addEventListener('resize', place)
+    // Note 169: a theme (data-mode / data-theme on <html>) or band look
+    // (data-chrome on the shell) change re-places the strip too. The
+    // observer writes only the strip's style, so it cannot loop.
+    const shell = cell.closest('[data-testid="dashboard-shell"]')
+    const watch = new MutationObserver(() => place())
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode', 'data-theme', 'class'] })
+    if (shell) watch.observe(shell, { attributes: true, attributeFilter: ['data-chrome', 'data-chrome-no-nav', 'data-chrome-no-bottom'] })
     return () => {
       cell.removeEventListener('pointerenter', place)
       cell.removeEventListener('focusin', place)
       window.removeEventListener('resize', place)
+      watch.disconnect()
     }
   }, [enabled])
   return { ref }
