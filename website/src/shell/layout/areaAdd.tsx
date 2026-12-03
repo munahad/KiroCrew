@@ -95,7 +95,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
     const m = shellItemMeta(id)
     if (m) add(id, m.label, m.icon, isDemoApp(id) || isSampleExtra(id) ? (id === FEATURE2_ITEM ? 'tools' : id === CREW_BOARD_ITEM ? 'pages' : 'apps') : 'pages')
   }
-  for (const a of shellApps) add(a.id, a.label, a.icon, 'apps')
+  // Note 156: Task Runner's clipboard here too, as in the bars and option 3.
+  for (const a of shellApps) add(a.id, a.label, a.id === 'projects' ? (shellItemMeta(a.id)?.icon ?? a.icon) : a.icon, 'apps')
   // Made-up apps (prototype only), not pinned to start with. A real
   // installed app of the same name is listed instead.
   for (const id of SAMPLE_EXTRA_APPS) {

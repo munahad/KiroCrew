@@ -47,6 +47,7 @@ import { offersStyle } from './barStyleChooser'
 import { layoutItemLabel, restoreLayout, snapshotLayout } from './dragOnlyEdit'
 import { FixedLock, FixedLockLabel } from './fixedLock'
 import { safeGetItem } from '../../utils/safeStorage'
+import { MOBILE_BREAKPOINT } from '../../hooks/useIsMobile'
 import { announceMoved, announceStep, canStepInList, groupMoves, moveInto, spotOf, stepItem } from './keyboardMove'
 import { GROUP_JUSTIFY, GroupDropLine, groupLabel } from './barGridView'
 import { readBrand } from './brandStore'
@@ -132,6 +133,9 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
     return () => {
       setEditOptionGuard(null)
       if (!settled.current && dirty()) revert()
+      // Note 155: the window going phone-narrow is a Cancel, so the dialog
+      // does not come back by itself, with a fresh draft, on widen (note 72).
+      if (!settled.current && window.matchMedia?.(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`).matches) setLayoutEditing(false)
     }
     // Reads refs and the stores only, so the first render's closures hold.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -723,8 +727,9 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
           <input
             value={paletteQuery}
             onChange={e => setPaletteQuery(e.target.value)}
-            placeholder={i18nT('nav.layout_add_item_search')}
-            aria-label={i18nT('nav.layout_add_item_search')}
+            // Note 161b: shorter, so it is not cut at 1024 px.
+            placeholder={i18nT('nav.layout_preview_search_items')}
+            aria-label={i18nT('nav.layout_preview_search_items')}
             data-testid="preview-palette-search"
             className="min-w-0 flex-1 border-none bg-transparent text-[13px] text-text outline-none placeholder:text-muted"
           />
@@ -785,7 +790,10 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
   // its scrollbar when the rows overflow, so the logo is never cut.
   const drawingRef = useRef<HTMLElement>(null)
   const sideScrollRef = useRef<HTMLDivElement>(null)
-  const [fit, setFit] = useState<{ maxW: number | null; bar: number }>({ maxW: null, bar: 0 })
+  // Note 159: side by side it also takes the box's full height, so a wide
+  // dialog (1440 x 900) leaves no empty space below and its sidebar scrolls
+  // only when the rows really do not fit.
+  const [fit, setFit] = useState<{ maxW: number | null; h: number | null; bar: number }>({ maxW: null, h: null, bar: 0 })
   useLayoutEffect(() => {
     const sec = drawingRef.current
     if (!sec) return
@@ -794,9 +802,10 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       const hint = sec.querySelector<HTMLElement>('[data-drawing-hint]')
       const room = sec.clientHeight - (hint ? hint.offsetHeight + 12 : 0)
       const maxW = row && room > 0 ? Math.floor(Math.max(380, room) * ratio) : null
+      const h = row && room > 0 ? Math.max(380, Math.floor(room)) : null
       const s = sideScrollRef.current
       const bar = s ? s.offsetWidth - s.clientWidth : 0
-      setFit(f => (f.maxW === maxW && f.bar === bar ? f : { maxW, bar }))
+      setFit(f => (f.maxW === maxW && f.h === h && f.bar === bar ? f : { maxW, h, bar }))
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -980,7 +989,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
               {/* Note 1: the drawing keeps its proportions and a minimum
                   height instead of shrinking to fit, so this section scrolls
                   when the window is short; the sidebar inside scrolls too. */}
-              <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: `${ratio}`, minHeight: 380, maxWidth: fit.maxW ?? undefined }}>
+              <div className="relative mx-auto w-full shrink-0" style={{ aspectRatio: fit.h ? undefined : `${ratio}`, height: fit.h ?? undefined, minHeight: 380, maxWidth: fit.maxW ?? undefined }}>
                 <div data-chrome-drawing={chromeLook === 'current' ? undefined : chromeLook} className="absolute inset-0 grid gap-1.5 rounded-xl border border-border bg-bg p-1.5" style={{ gridTemplateColumns: `minmax(${172 + fit.bar}px, 24%) 1fr`, gridTemplateRows: '40px 1fr 40px' }}>
                   <div style={{ gridColumn: '1 / 3', gridRow: '1' }}>{zoneBody('top')}</div>
                   {/* Note 129: the bottom bar runs the full width under the sidebar, as in the window; Account & Settings ends the sidebar just above it. */}

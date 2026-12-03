@@ -114,7 +114,6 @@ import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
-import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
@@ -749,6 +748,18 @@ export default function App() {
                 onClickOverride={() => { onActivate(); if (terminalPoppedOut) focusTerminalPopout(); else toggleBottomTerminal(getActiveSlotProject()) }}
               />
             )}
+            {/* Note 158: Search right after Terminal, as a plain row, the same
+                spot and look as in the "Open menu" drawer (not a bordered card). */}
+            <NavItem
+              navId="search"
+              path="#"
+              label={searchLabel}
+              icon={<SearchIcon size={16} />}
+              active={false}
+              collapsed
+              touch
+              onClickOverride={() => { onActivate(); commandPalette.openPalette() }}
+            />
             {/* Note 94: Agent Capabilities ("Customize") and Edit layout are
                 both in the Account & Settings menu, so the phone drawer leaves
                 them out. Editing happens on a computer; the phone shows the
@@ -781,21 +792,6 @@ export default function App() {
               onClickOverride={navRowActive(settingsSurface.path) ? onActivate : undefined}
               badge={settingsDotLabel ? <span title={settingsDotLabel.title} role="status" aria-label={settingsDotLabel.label} className="absolute top-1 right-1 w-2 h-2 bg-accent rounded-full z-10" /> : undefined}
             />
-            <button
-              type="button"
-              data-testid="mobile-nav-rail-search"
-              // The same palette as the top bar's Search, under its id for a
-              // guide (`guide/trustRoot.ts`): its label is a variable, so it
-              // is not a registered site of its own.
-              {...guideTarget('shell.search')}
-              onClick={() => { onActivate(); commandPalette.openPalette() }}
-              className="mt-1 w-16 h-14 px-0.5 rounded-xl border border-border bg-card text-text flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
-              aria-label={searchLabel}
-              title={searchLabel}
-            >
-              <SearchIcon size={18} />
-              <span aria-hidden="true" className="max-w-full whitespace-normal text-center text-[10px] leading-[1.1] font-medium tracking-tight line-clamp-2">{searchLabel}</span>
-            </button>
           </>}
         />
       )

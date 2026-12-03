@@ -5532,6 +5532,7 @@
     "layout_disclosure_gradual": "Gradual",
     "layout_add_item": "Add an item",
     "layout_add_item_search": "Search items to add",
+    "layout_preview_search_items": "Search items",
     "layout_recently_removed": "Recently removed",
     "layout_all_items": "All items",
     "layout_preview_hint": "Preview of your changes. Press Done to keep them, or Cancel.",

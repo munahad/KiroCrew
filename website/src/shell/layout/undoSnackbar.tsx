@@ -69,6 +69,8 @@ const OBSTACLES = [
   '[data-testid="composer-memory-chip"]',
   '[data-testid="composer-question-card"]',
   '[data-edit-layout-bar]',
+  // Note 160: the "Icon and label | Icon only" switch after a Move to a bar.
+  '[data-testid="bar-style-chooser"]',
   '[data-you-row]',
 ].join(', ')
 
