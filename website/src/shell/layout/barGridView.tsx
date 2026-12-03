@@ -372,8 +372,10 @@ export function BarGrid({ zone, shell, renderStatus }: {
   const extra = { left: pad, center: pad, right: pad }
   if (dragOnly) extra[ADD_GROUP[zone]] += 28
   // Note 161a: option 1's bottom bar Left group keeps more room inside its
-  // dashed edge (pl-2.5 below), so the edge does not run close beside a chip.
-  if (dragOnly && zone === 'bottom' && editing) extra.left += 6
+  // dashed edge (pl-[11px] below), so the edge does not run close beside a chip.
+  // Note 163: 11 px plus the chip's 5 px inset puts the first chip's button
+  // 16 px from the edge, on the 4/8 px grid.
+  if (dragOnly && zone === 'bottom' && editing) extra.left += 7
   // Note 137: while editing, the bar overflows at the same point as after
   // Done: the split is worked out from each item's width outside edit mode
   // (measured before Edit layout opened), with no edit padding. Only the
@@ -551,7 +553,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
         data-bar-hidden-before={before.join(',')}
         data-testid={`bar-group-${zone}-${g}`}
         className={`relative flex h-full min-w-0 items-center gap-1.5 ${GROUP_JUSTIFY[g]} ${g === 'center' ? '' : '[overflow-x:clip]'} ${
-          editing ? `rounded-md ${dragOnly && zone === 'bottom' && g === 'left' ? 'pl-2.5 pr-1' : 'px-1'} transition-colors ${empty ? 'min-w-[48px]' : ''} ${
+          editing ? `rounded-md ${dragOnly && zone === 'bottom' && g === 'left' ? 'pl-[11px] pr-1' : 'px-1'} transition-colors ${empty ? 'min-w-[48px]' : ''} ${
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1'
               : minimal ? (empty ? 'bg-text/5' : '')
                 : 'outline-dashed outline-1 outline-text/25 -outline-offset-1'}` : ''}`}
