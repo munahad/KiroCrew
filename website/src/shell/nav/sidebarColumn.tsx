@@ -699,7 +699,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         </div>
       )}
       {more.length > 0 && (
-        <SidebarMore ids={more} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
+        // Checkpoint 82 (note 215): a hidden app with a badge puts the dot on
+        // "⋯ More" too, and the panel names the apps it lists.
+        <SidebarMore ids={more} appIds={more.filter(id => appsItems.includes(id))} dot={more.some(id => appsItems.includes(id) && hasBadge(id))} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
       )}
     </div>
   )
@@ -712,8 +714,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
  * stays open until a row is opened, Escape, or a press outside. The control
  * is the Apps list's own "N more" toggle (appRail.tsx).
  */
-function SidebarMore({ ids, top, height, collapsed, renderRow }: {
+function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, renderRow }: {
   ids: readonly string[]; top: number; height: number; collapsed: boolean; renderRow: (id: string) => ReactNode
+  /** Note 215: the listed rows that are apps, shown under an "Apps" heading. */
+  appIds?: readonly string[]
+  /** Note 215: a hidden app has a badge. */
+  dot?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [box, setBox] = useState<{ left: number; top: number; bottom: number } | null>(null)
@@ -743,7 +749,7 @@ function SidebarMore({ ids, top, height, collapsed, renderRow }: {
   return (
     <div ref={anchor} data-testid="sidebar-more" className="absolute inset-x-0 flex items-center" style={{ top, height }}>
       {/* Note 178a: "More ›", no count, so it never reads like a section's Show more. */}
-      <NavToggle collapsed={collapsed} expanded={open} hiddenCount={ids.length} onClick={toggle} moreLabel={{ text: i18nT('nav.sidebar_more_button'), title: i18nT('nav.sidebar_more_title') }} />
+      <NavToggle collapsed={collapsed} expanded={open} hiddenCount={ids.length} onClick={toggle} moreLabel={{ text: i18nT('nav.sidebar_more_button'), title: i18nT('nav.sidebar_more_title') }} dot={dot} />
       {open && box && (
         <OverlayPortal>
           {/* The click handler only closes the panel after a row's own link or
@@ -762,7 +768,10 @@ function SidebarMore({ ids, top, height, collapsed, renderRow }: {
           >
             <div className="shrink-0 px-3 pt-3 pb-2 text-[13px] font-semibold text-text">{i18nT('nav.sidebar_more_title')}</div>
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 grid content-start gap-0.5">
-              {ids.map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
+              {ids.filter(id => !appIds.includes(id)).map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
+              {/* Note 215: the sidebar's own "Apps" title, in its look. */}
+              {appIds.length > 0 && <div data-testid="sidebar-more-apps-title" className="nav-section pl-3 pr-1 pt-3 pb-1 text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{i18nT('app.apps')}</div>}
+              {appIds.map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
             </div>
           </div>
         </OverlayPortal>

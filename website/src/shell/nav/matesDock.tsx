@@ -26,7 +26,7 @@ import CrewAvatar from '../../components/CrewAvatar'
 import ErrorNotice from '../../components/ErrorNotice'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useDndSensors } from '../../hooks/useDndSensors'
-import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { SYNC_EVENT, usePersistedBool } from '../../hooks/usePersistedBool'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { busySlotKeys } from '../../lib/crewMode'
 import { haptic } from '../../lib/haptic'
@@ -51,6 +51,13 @@ const DOCK_MATES_EXPANDED_KEY = 'mc-dock-mates-expanded'
 /** Whether the group's rows are shown at all. Absent reads as open, so
  *  nothing changes for a person who never clicks the header. */
 const DOCK_MATES_SECTION_OPEN_KEY = 'mc-dock-mates-section-open'
+
+/** Checkpoint 82 (note 214): open the header from outside a click. Sets the
+ *  stored value (not a flip), so every mounted list agrees. */
+function openDockMatesSection(): void {
+  safeSetItem(DOCK_MATES_SECTION_OPEN_KEY, '1')
+  window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { key: DOCK_MATES_SECTION_OPEN_KEY, value: true } }))
+}
 
 /** The header's own disclosure. The rail owns it, not the section: put
  *  away, the open mate has no row, so the Mates page row lights for it. */
@@ -251,7 +258,11 @@ export function DockMatesSection({ collapsed, isMobile, sectionOpen, onToggleSec
   useEffect(() => {
     const before = lastNames.current
     lastNames.current = ordered.map(m => m.name)
-    if (!before || expanded || !foldable) return
+    if (!before) return
+    // Checkpoint 82 (note 214): a Bot starred while the header is folded
+    // opens the header too, so the new Bot is seen.
+    if (!sectionOpen && ordered.some(m => !before.includes(m.name))) openDockMatesSection()
+    if (expanded || !foldable) return
     if (ordered.some((m, i) => i >= DOCK_MATES_LIMIT && !before.includes(m.name))) setStoredExpanded(true)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [namesKey])
