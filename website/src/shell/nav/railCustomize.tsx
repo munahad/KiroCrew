@@ -10,6 +10,7 @@ import { canRemove } from '../../lib/shellLayout'
 import { canLightStep, canMoveToSectionEnd, lightStep, moveToSectionEnd } from '../../lib/sidebarGrid'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange } from '../layout/addToSidebar'
+import { APPS_FOLD_LIMIT, canFold, setAppsExpanded } from './sectionFold'
 
 /** What the menu and the modal need to draw a row they do not render themselves. */
 export interface RailItemMeta { label: string; icon: ReactNode }
@@ -89,7 +90,13 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
               <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => lightStep(groups, target, 1))}><ArrowDown size={14} />{i18nT('nav.rail_move_down')}</ContextMenuItem>
             )}
             {canMoveToSectionEnd(groups, target, 'bottom') && (
-              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => moveToSectionEnd(groups, target, 'bottom'))}><ArrowDownToLine size={14} />{i18nT('nav.rail_move_section_bottom')}</ContextMenuItem>
+              <ContextMenuItem onSelect={() => withUndo(target, 'moved', () => {
+                // Checkpoint 80 (note 180): the bottom of a folded Apps section
+                // is past the fold, so it unfolds and the row stays in view.
+                const apps = groups.find(g => g.id === 'apps')
+                if (apps?.items.includes(target) && canFold(apps.items.length, APPS_FOLD_LIMIT)) setAppsExpanded(true)
+                return moveToSectionEnd(groups, target, 'bottom')
+              })}><ArrowDownToLine size={14} />{i18nT('nav.rail_move_section_bottom')}</ContextMenuItem>
             )}
             <ContextMenuSeparator />
           </>

@@ -33,14 +33,16 @@ import { i18nT } from '../../i18n/t'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { groupForAdd, type AddGroup } from './addGroups'
 import { BAR_GROUPS, barOrder, groupSpotIn, readBarGroups, splitOverflow, type BarGroup } from '../../lib/barGroups'
-import type { RailGroup } from '../../lib/railLayout'
+import { APPS_GROUP_ID, type RailGroup } from '../../lib/railLayout'
 import {
   LOGO_ITEM, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, isWindowToggle, moveItem, placesOf, readChromeDrag, readPlace,
   readShellPlacement, setLayoutEditing, setSearchStyle, useChromeDrag, useLogoShown, useSearchStyle,
   type ShellZone,
+  isWidgetItem,
 } from '../../lib/shellLayout'
 import { useChromeLook } from '../../lib/chromeLook'
 import { setEditOptionGuard, usePreviewSide } from '../../lib/editOption'
+import { APPS_FOLD_LIMIT, FoldLine, canFold } from '../nav/sectionFold'
 import { appBlockedAt, columnIdsOf, columnOrder, isFootItem, isHeaderId } from '../../lib/sidebarGrid'
 import { zoneLabel, startItemDrag } from './barItems'
 import { offersStyle } from './barStyleChooser'
@@ -542,7 +544,16 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
       over?.zone === zone ? 'border-text/60 bg-text/5' : 'border-text/30'}`
     if (vertical) {
       const out: ReactNode[] = []
-      ids.forEach((id, i) => { if (i === at) out.push(<span key={`line-${i}`} className="contents">{line(true)}</span>); out.push(chip(id, zone)) })
+      // Checkpoint 80 (note 179): a grey line where the Apps fold falls, after
+      // the section's 6th app; the window shows the apps below it behind
+      // "Show N more". Not a chip, so drops and keyboard moves skip it.
+      const apps = ids.filter(id => (groups.find(g => g.id === APPS_GROUP_ID)?.items ?? []).includes(id) && !isFootItem(id) && !isWidgetItem(id))
+      const foldAfter = canFold(apps.length, APPS_FOLD_LIMIT) ? apps[APPS_FOLD_LIMIT - 1] : null
+      ids.forEach((id, i) => {
+        if (i === at) out.push(<span key={`line-${i}`} className="contents">{line(true)}</span>)
+        out.push(chip(id, zone))
+        if (id === foldAfter) out.push(<FoldLine key="fold-line" compact={false} className="h-3 shrink-0" />)
+      })
       if (at >= ids.length) out.push(<span key="line-end" className="contents">{line(true)}</span>)
       return (
         <div role="group" aria-label={zoneLabel(zone)} data-preview-zone={zone} {...zoneDrop(zone)} className={`${frame} min-h-full flex-col`}>

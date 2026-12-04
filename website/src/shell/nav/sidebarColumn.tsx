@@ -16,11 +16,11 @@ import { NavToggle } from './appRail'
 import { GripVertical } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
-import { RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/railLayout'
+import { APPS_GROUP_ID, RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/railLayout'
 import {
   LOGO_ITEM, announceLayout, isWidgetItem, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
-import { closeSidebarHoles, isLightMovable, lightOrder, lightStep, moveInSidebarList,
+import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
 } from '../../lib/sidebarGrid'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
@@ -34,6 +34,12 @@ import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange, type SidebarChange } from '../layout/addToSidebar'
 import { registerSidebarDropper, useSidebarDropPreview } from './sidebarLightDrop'
 import { writePhoneDrawerOrder } from '../layout/phoneDrawerOrder'
+import { APPS_FOLD_LIMIT, FoldLine, canFold, foldedRows, useAppsExpanded } from './sectionFold'
+
+/** Checkpoint 80: the column id of the Apps section's Show more row. */
+const FOLD_ROW = 'fold:apps'
+/** Note 179: the room the Edit layout fold line takes between two rows. */
+const FOLD_GAP = 14
 
 /** Checkpoint 70 (note 62): how far a press must move before it picks a row
  *  up outside Edit layout, so a plain click still opens the row (as Crew's
@@ -56,8 +62,10 @@ const DEFAULT_PITCH = 34
  *  The row's own controls (option 1) sit beside the item element, not inside
  *  it, so each is its own Tab stop. `live`: edit mode is on, even where the
  *  rows cannot be edited (option 2's locked window): the content stays inert. */
-function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, height, onDragStart, light, onLightPointerDown, onLightKey, children }: {
+function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = false, top, height, onDragStart, light, onLightPointerDown, onLightKey, children }: {
   id: string; label: string; editing: boolean; live: boolean; collapsed: boolean; chip: boolean; faded: boolean; top: number; height: number
+  /** Note 180: just added past a fold that opened for it, briefly lit grey. */
+  flash?: boolean
   onDragStart: (e: DragEvent) => void
   /** Checkpoint 70: the row moves outside Edit layout (desktop, not a fixed row). */
   light: boolean
@@ -87,7 +95,7 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
         className={`absolute inset-0 flex items-center outline-none ${
           chip ? 'rounded-md border border-border bg-bg' : ''} ${
           faded ? 'opacity-40' : ''
-        } ${editing ? 'rounded-lg cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent data-[held]:bg-accent-subtle' : ''}`}
+        } ${flash ? 'rounded-md bg-text/10 transition-colors duration-700' : ''} ${editing ? 'rounded-lg cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent data-[held]:bg-accent-subtle' : ''}`}
       >
         {/* Collapsed, the row's arrows take its left edge, so no grip there. */}
         {editing && !collapsed && <GripVertical size={13} aria-hidden="true" className="absolute left-0 top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/edit:opacity-100 pointer-events-none" />}
@@ -106,8 +114,12 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, top, heig
   )
 }
 
-export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow, skip }: {
+export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow, skip, isActive = () => false, hasBadge = () => false }: {
   groups: readonly RailGroup[]
+  /** Checkpoint 80 (note 173): the page or app on screen, kept past a fold. */
+  isActive?: (id: string) => boolean
+  /** Note 182: whether a row shows a badge, for the dot on Show more. */
+  hasBadge?: (id: string) => boolean
   /** Note 91: rows a setting hides for now (Discover). The rows below close up
    *  on screen; nothing is saved, so the row comes back to its place. */
   skip?: (id: string) => boolean
@@ -145,6 +157,16 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     : footAt < 0 ? [...ids, ...tools] : [...ids.slice(0, footAt), ...tools, ...ids.slice(footAt)]
   const isFoot = (id: string) => isFootItem(id) || tools.includes(id)
   registerSidebarGroups(groups)
+  // Checkpoint 80 (notes 170-174): the Apps section folds after 6 apps.
+  const [appsExpanded, setAppsExpandedState] = useAppsExpanded()
+  const appsGroup = groups.find(g => g.id === APPS_GROUP_ID)
+  const appsItems = (appsGroup?.items ?? []).filter(id => !isFoot(id) && !isWidgetItem(id) && !(skip?.(id) ?? false))
+  const [flash, setFlash] = useState<string | null>(null)
+  useEffect(() => {
+    if (!flash) return
+    const t = window.setTimeout(() => setFlash(null), 1400)
+    return () => window.clearTimeout(t)
+  }, [flash])
   // Note 79: a row that left the column closes up (closeSidebarHoles). Read
   // from the list as last drawn, so it works for every way an item leaves.
   const lastIds = useRef<string[] | null>(null)
@@ -155,6 +177,14 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     if (!before) return
     const gone = before.filter(id => !ids.includes(id))
     if (gone.length) closeSidebarHoles(before, gone)
+    // Note 180: an app added while Apps is folded, past the fold: the
+    // section unfolds and the new row is briefly lit, so it is seen.
+    const added = ids.filter(id => !before.includes(id))
+    if (!live && added.length && !appsExpanded && canFold(appsItems.length, APPS_FOLD_LIMIT)) {
+      const past = columnOrder(appsItems).slice(APPS_FOLD_LIMIT)
+      const hit = added.find(id => past.includes(id))
+      if (hit) { setAppsExpandedState(true); setFlash(hit) }
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idsKey])
 
@@ -264,6 +294,35 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     for (let r = at[g] + 1; byRow.has(r); r++) at[byRow.get(r)!] = r - 1
     at[g] = -1
   }
+  // Checkpoint 80: outside Edit layout the Apps section shows its first 6
+  // apps (in the column's order) and folds the rest behind "Show N more",
+  // when 2 or more would be hidden. The open app stays shown. Hidden rows
+  // close up like a skipped one, and the Show more row takes the row just
+  // below the section's last shown app, moving the rows touching it down one.
+  const preFold = { ...at }
+  const appsRows = !live && !phone ? appsItems.filter(id => at[id] >= 0).sort((a, b) => at[a] - at[b]) : []
+  const appsFoldable = canFold(appsRows.length, APPS_FOLD_LIMIT)
+  const folded = foldedRows(appsRows, APPS_FOLD_LIMIT, appsExpanded, isActive)
+  for (const g of [...folded].sort((a, b) => at[b] - at[a])) {
+    const byRow = new Map(drawIds.filter(x => at[x] >= 0 && x !== g).map(x => [at[x], x]))
+    for (let r = at[g] + 1; byRow.has(r); r++) at[byRow.get(r)!] = r - 1
+    at[g] = -1
+  }
+  if (appsFoldable) {
+    const foldAt = Math.max(...appsRows.filter(id => !folded.includes(id)).map(id => at[id])) + 1
+    const byRow = new Map(drawIds.filter(x => at[x] >= 0).map(x => [at[x], x]))
+    const run: string[] = []
+    for (let r = foldAt; byRow.has(r); r++) run.push(byRow.get(r)!)
+    for (const x of run) at[x] += 1
+    at[FOLD_ROW] = foldAt
+  }
+  const colIds = appsFoldable ? [...drawIds, FOLD_ROW] : drawIds
+  const foldedBadge = folded.some(hasBadge)
+  const toggleApps = () => {
+    const next = !appsExpanded
+    setAppsExpandedState(next)
+    announceLayout(next ? i18nT('nav.apps_unfolded', { count: folded.length }) : i18nT('nav.apps_folded'))
+  }
   // Round 1 (Slack's narrow bar): outside edit mode, rows that do not fit the
   // sidebar's height go into a "More" control at the end of the column, which
   // opens a panel beside the sidebar. The foot rows (status, the bell, "You")
@@ -277,7 +336,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Only the body rows count: the foot rows ("You", the terminal) follow the
   // column's end, so on their own they never push a row into More. (They
   // did before checkpoint 56, which hid the last Apps rows with room to spare.)
-  const order = [...drawIds].sort((a, b) => at[a] - at[b])
+  const order = colIds.filter(id => !folded.includes(id) && !skipped.includes(id)).sort((a, b) => at[a] - at[b])
   const foot = order.filter(isFoot)
   const bodyEnd = order.filter(id => !isFoot(id)).reduce((m, id) => Math.max(m, (at[id] ?? 0) + 1), 0)
   const overflow = !live && frame > 0 && bodyEnd + foot.length > fit
@@ -285,19 +344,28 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   let moreRow = -1
   if (overflow) {
     moreRow = Math.max(0, fit - 1 - foot.length)
-    for (const id of order) if (!isFoot(id) && at[id] >= moreRow) more.push(id)
+    // Note 178b: a Show more row that lands in the More panel: the panel
+    // lists that section unfolded (it is tall and scrolls).
+    for (const id of order) if (!isFoot(id) && at[id] >= moreRow) more.push(...(id === FOLD_ROW ? folded : [id]))
     foot.forEach((id, i) => { at[id] = moreRow + 1 + i })
   } else if (!live && frame > 0) {
     // Everything fits: the foot rows sit at the bottom of what is on screen.
     foot.forEach((id, i) => { if (at[id] >= fit - foot.length + i) at[id] = Math.max(bodyEnd + i, fit - foot.length + i) })
   }
-  const shown = (id: string) => !more.includes(id) && !skipped.includes(id)
-  // Note 118: the phone drawer follows these rows, in this order.
-  const drawerKey = order.filter(id => !isHeaderId(id) && !skipped.includes(id)).join('\n')
+  const shown = (id: string) => !more.includes(id) && !skipped.includes(id) && !(folded.includes(id) && at[id] < 0)
+  const foldShown = appsFoldable && !more.includes(FOLD_ROW) && !(overflow && at[FOLD_ROW] >= moreRow)
+  // Note 118: the phone drawer follows these rows, in this order (with the
+  // folded apps in their places: the drawer folds on its own).
+  const drawerKey = [...drawIds].sort((a, b) => preFold[a] - preFold[b]).filter(id => !isHeaderId(id) && !skipped.includes(id)).join('\n')
   useEffect(() => { if (!phone && !live) writePhoneDrawerOrder(drawerKey ? drawerKey.split('\n') : []) }, [drawerKey, phone, live])
-  const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...drawIds.map(id => at[id] ?? 0)) : Math.max(n - 1, ...drawIds.map(id => at[id] ?? 0))
+  const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...colIds.map(id => at[id] ?? 0)) : Math.max(n - 1, ...colIds.map(id => at[id] ?? 0))
+  // Note 179: in Edit layout every app is drawn, and the rows from the first
+  // app behind the fold down sit FOLD_GAP lower, making room for the line.
+  const editApps = live ? appsItems.filter(id => at[id] !== undefined && at[id] >= 0).sort((a, b) => at[a] - at[b]) : []
+  const foldEditRow = canFold(editApps.length, APPS_FOLD_LIMIT) ? at[editApps[APPS_FOLD_LIMIT]] : -1
   /** The top of row `r`, with the extra height of the taller rows above it. */
-  const yOf = (r: number) => r * pitch + drawIds.reduce((sum, x) => (extra[x] && at[x] < r ? sum + extra[x] : sum), 0)
+  const yOf = (r: number) => r * pitch + (foldEditRow >= 0 && r >= foldEditRow ? FOLD_GAP : 0)
+    + drawIds.reduce((sum, x) => (extra[x] && at[x] >= 0 && at[x] < r ? sum + extra[x] : sum), 0)
   const rowH = (id: string) => pitch + (extra[id] ?? 0)
   // Note 135: outside Edit layout the foot rows (Terminal, Account &
   // Settings) sit at the very bottom of the sidebar, with no empty rows below.
@@ -339,8 +407,13 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   }
   /** Put `id` under `after` and say so with Undo (note 65). New to the
    *  sidebar: it is added first, as the old drop did. */
-  const commitLight = (id: string, after: string | null) => {
+  const commitLight = (id: string, after0: string | null) => {
     const before = snapshotLayout()
+    // Note 180: a drop at the end of a folded Apps section (on Show more)
+    // lands as its last shown app, not past the fold where it would hide.
+    let after = after0
+    const capped = appsRows.filter(x => !folded.includes(x) && x !== id).slice(0, APPS_FOLD_LIMIT)
+    if (folded.length && after && capped.length >= APPS_FOLD_LIMIT && capped.indexOf(after) === APPS_FOLD_LIMIT - 1) after = capped[APPS_FOLD_LIMIT - 2]
     let kind: SidebarChange = 'moved'
     if (!ids.includes(id)) {
       kind = 'added'
@@ -429,6 +502,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     e.preventDefault()
     e.stopPropagation()
     const before = snapshotLayout()
+    // Note 180: a step down past the Apps fold unfolds it, so the row stays in view.
+    const shownApps = appsRows.filter(x => !folded.includes(x))
+    if (folded.length && e.key === 'ArrowDown' && shownApps.indexOf(id) >= APPS_FOLD_LIMIT - 1) setAppsExpandedState(true)
     if (lightStep(groups, id, e.key === 'ArrowUp' ? -1 : 1)) {
       noteSidebarChange(labelOf(id), before, 'moved')
       announceLayout(i18nT('nav.sidebar_item_moved', { item: labelOf(id) }))
@@ -521,7 +597,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Rows grouped for assistive tech: each group is a named group, holding its
   // title row and its rows. A group's rows always sit together in the column
   // (membership follows the column), so the groups are listed top to bottom.
-  const topOf = (g: RailGroup) => Math.min(...columnIdsOf([g]).map(id => at[id] ?? Number.MAX_SAFE_INTEGER))
+  const topOf = (g: RailGroup) => Math.min(...columnIdsOf([g]).map(id => (at[id] ?? -1) >= 0 ? at[id] : Number.MAX_SAFE_INTEGER))
   const ordered = [...groups].sort((a, b) => topOf(a) - topOf(b))
 
   const row = (id: string) => {
@@ -538,6 +614,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         // Option 1: each row an outlined chip, like option 3's drawing.
         chip={dragOnly && !header && !CHIPLESS.has(id)}
         faded={hover?.id === id || light?.id === id}
+        flash={flash === id}
         top={topOfRow(id)}
         height={rowH(id) - 2}
         onDragStart={e => (header ? startHeaderDrag(e, id) : startItemDrag(e, id))}
@@ -564,20 +641,23 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     >
       {/* The rows, only while something is being dragged: the same neutral
           drafting grid the bars show. */}
-      {editing && hover && (
+      {editing && hover && (foldEditRow >= 0
+        ? [{ top: 0, height: yOf(foldEditRow) - FOLD_GAP }, { top: yOf(foldEditRow), bottom: 0 }]
+        : [{ top: 0, bottom: 0 }]).map((box, i) => (
         <div
+          key={i}
           aria-hidden="true"
           data-testid="sidebar-grid-rows"
-          className="absolute inset-0 pointer-events-none"
-          style={{ backgroundImage: minimal ? undefined : `linear-gradient(to bottom, ${GRID_LINE} 1px, transparent 1px)`, backgroundSize: `100% ${pitch}px`, boxShadow: `inset 1px 0 0 ${GRID_LINE}, inset -1px 0 0 ${GRID_LINE}, inset 0 -1px 0 ${GRID_LINE}` }}
+          className="absolute inset-x-0 pointer-events-none"
+          style={{ ...box, backgroundImage: minimal ? undefined : `linear-gradient(to bottom, ${GRID_LINE} 1px, transparent 1px)`, backgroundSize: `100% ${pitch}px`, boxShadow: `inset 1px 0 0 ${GRID_LINE}, inset -1px 0 0 ${GRID_LINE}, inset 0 -1px 0 ${GRID_LINE}` }}
         />
-      )}
+      ))}
       {editing && hover && (
         <span
           aria-hidden="true"
           data-testid="sidebar-grid-target"
           className="absolute inset-x-0 pointer-events-none transition-[top] duration-100 motion-reduce:transition-none"
-          style={{ top: (hover.id ? at[hover.id] : hover.row) * pitch, height: pitch, background: GRID_FILL, boxShadow: tilesLine ? `inset 0 0 0 1px ${GRID_EDGE}, inset 0 2px 0 var(--accent)` : minimal ? `inset 0 2px 0 ${GRID_EDGE}` : `inset 0 0 0 1px ${GRID_EDGE}` }}
+          style={{ top: yOf(hover.id ? at[hover.id] : hover.row), height: pitch, background: GRID_FILL, boxShadow: tilesLine ? `inset 0 0 0 1px ${GRID_EDGE}, inset 0 2px 0 var(--accent)` : minimal ? `inset 0 2px 0 ${GRID_EDGE}` : `inset 0 0 0 1px ${GRID_EDGE}` }}
         />
       )}
       {/* Note 63: one thin neutral grey line where a drop outside Edit layout lands. */}
@@ -598,10 +678,21 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         // can drop a role from a display:contents element), laid over the
         // column so the rows inside keep their absolute spots.
         <div key={g.id} role="group" aria-label={groupTitle(g)} data-rail-group={g.id} className="pointer-events-none absolute inset-0 [&>*]:pointer-events-auto">
-          {[...columnIdsOf([g])].filter(shown).sort((a, b) => at[a] - at[b]).map(row)}
+          {/* Checkpoint 80 (notes 172, 176, 177, 182): the Apps section's Show
+              more row, in the Tab order right after its last shown app (before
+              the foot rows that share the group, such as Account & Settings). */}
+          {[...columnIdsOf([g]).filter(shown), ...(g.id === APPS_GROUP_ID && foldShown ? [FOLD_ROW] : [])].sort((a, b) => at[a] - at[b]).map(id => (id === FOLD_ROW ? (
+            <div key={FOLD_ROW} data-testid="apps-fold" className="absolute inset-x-0 flex items-center" style={{ top: yOf(at[FOLD_ROW]), height: pitch - 2 }}>
+              <NavToggle collapsed={collapsed} expanded={appsExpanded} hiddenCount={folded.length} onClick={toggleApps} dot={foldedBadge} />
+            </div>
+          ) : row(id)))}
         </div>
       ))}
       {tools.filter(id => !ids.includes(id)).map(row)}
+      {/* Note 179: Edit layout draws every app; a grey line marks the fold. */}
+      {foldEditRow >= 0 && (
+        <FoldLine className={`absolute ${collapsed ? 'left-1 right-1' : 'left-3 right-1'}`} compact={collapsed} style={{ top: yOf(foldEditRow) - FOLD_GAP - 2, height: FOLD_GAP + 2 }} />
+      )}
       {addRow >= 0 && (
         <div className={`absolute inset-x-0 flex items-center ${collapsed ? 'justify-center' : 'pl-3'}`} style={{ top: yOf(addRow), height: pitch - 2 }}>
           <AreaAddButton zone="sidebar" onAdd={id => moveInto(id, 'sidebar', addRow)} />
@@ -651,7 +742,8 @@ function SidebarMore({ ids, top, height, collapsed, renderRow }: {
   }, [open])
   return (
     <div ref={anchor} data-testid="sidebar-more" className="absolute inset-x-0 flex items-center" style={{ top, height }}>
-      <NavToggle collapsed={collapsed} expanded={open} hiddenCount={ids.length} onClick={toggle} />
+      {/* Note 178a: "More ›", no count, so it never reads like a section's Show more. */}
+      <NavToggle collapsed={collapsed} expanded={open} hiddenCount={ids.length} onClick={toggle} moreLabel={{ text: i18nT('nav.sidebar_more_button'), title: i18nT('nav.sidebar_more_title') }} />
       {open && box && (
         <OverlayPortal>
           {/* The click handler only closes the panel after a row's own link or

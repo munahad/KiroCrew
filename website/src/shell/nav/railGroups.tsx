@@ -8,7 +8,7 @@ import { useDndSensors } from '../../hooks/useDndSensors'
 import { haptic } from '../../lib/haptic'
 import { i18nT } from '../../i18n/t'
 import {
-  FALLBACK_GROUP_ID, applyVisibleOrder, commitRail, flattenRailGroups, isEntityPin, renameGroup, readRailLayout, removePin, resolveRailLayout, setRailLabel, updateRail,
+  APPS_GROUP_ID, FALLBACK_GROUP_ID, applyVisibleOrder, commitRail, flattenRailGroups, isEntityPin, renameGroup, readRailLayout, removePin, resolveRailLayout, setRailLabel, updateRail,
   useRailLayout, writeRailLayout, type RailGroup,
 } from '../../lib/railLayout'
 import { SortableAppNavRow } from './appRail'
@@ -16,7 +16,7 @@ import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
-  HISTORY_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
+  HISTORY_ITEM, NOTIFY_ITEM, announceLayout, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
   setChromeDrag, setLayoutEditing, useChromeDrag, useLayoutEditing, type SidebarMembership,
 } from '../../lib/shellLayout'
 import { styleInBar } from '../../lib/barGrid'
@@ -36,6 +36,8 @@ import { OPEN_RAIL_CUSTOMIZE_EVENT } from './railSettingsFlyout'
 import { RAIL_PIN_DROP_HOST_ID, useRailNativeDrop } from './railPinDrop'
 import { RailRenameInput } from './railRename'
 import { SidebarColumn } from './sidebarColumn'
+import { NavToggle } from './appRail'
+import { APPS_FOLD_LIMIT, canFold, foldedRows, useAppsExpanded } from './sectionFold'
 
 /** Sortable id of a group's header. Prefixed so it can never equal a nav id. */
 const HEADER_PREFIX = 'rail-group:'
@@ -140,8 +142,12 @@ function GroupHeader({ group, first, collapsed, renaming = false, onRenamed }: {
  * with its rows drag-reorderable within a group and across groups. `available`
  * is every id the rail can currently draw; `renderItem` draws one of them.
  */
-export function RailGroups({ available, renderItem, collapsed, defaultGroup, meta, unpinnedApps = [], isApp = () => false, setAppPinned, skip }: {
+export function RailGroups({ available, renderItem, collapsed, defaultGroup, meta, unpinnedApps = [], isApp = () => false, setAppPinned, skip, isActive = () => false, hasBadge = () => false }: {
   available: readonly string[]
+  /** Checkpoint 80 (note 173): the page or app on screen, kept past a fold. */
+  isActive?: (id: string) => boolean
+  /** Note 182: whether a row shows a badge, for the dot on Show more. */
+  hasBadge?: (id: string) => boolean
   /** Rows a setting hides for now (note 91). */
   skip?: (id: string) => boolean
   /** Draw one row. `label` is the user's rail-only name for it, when set.
@@ -225,6 +231,8 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
   }, [layout.hidden, available, unpinnedApps, isApp, pinnedIds])
 
   const [renaming, setRenaming] = useState<string | null>(null)
+  // Checkpoint 80 (note 181): the phone drawer folds Apps as the desktop does.
+  const [appsExpanded, setAppsExpanded] = useAppsExpanded()
   // Design exploration: the group whose name is open for editing, if any.
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null)
   const saveGroupName = useCallback((groupId: string, name: string | null) => {
@@ -348,6 +356,8 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
       <SidebarColumn
         groups={groups}
         skip={skip}
+        isActive={isActive}
+        hasBadge={hasBadge}
         collapsed={collapsed}
         // Checkpoint 65 (note 16): a widget's visible name, never its id.
         labelOf={id => labelOf(id) ?? meta(id)?.label ?? layoutItemLabel(id)}
@@ -386,10 +396,20 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     {phone && (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
       <SortableContext items={flat} strategy={verticalListSortingStrategy}>
-        {groups.map((g, gi) => (
+        {groups.map((g, gi) => {
+          // Checkpoint 80 (note 181): Apps folds after 6 in the drawer too.
+          const apps = g.id === APPS_GROUP_ID ? g.items.filter(id => !isWidgetItem(id) && !(skip?.(id) ?? false)) : []
+          const foldable = canFold(apps.length, APPS_FOLD_LIMIT)
+          const folded = foldedRows(apps, APPS_FOLD_LIMIT, appsExpanded, isActive)
+          const lastShown = foldable ? apps.filter(id => !folded.includes(id)).pop() : undefined
+          const toggleApps = () => {
+            setAppsExpanded(!appsExpanded)
+            announceLayout(!appsExpanded ? i18nT('nav.apps_unfolded', { count: folded.length }) : i18nT('nav.apps_folded'))
+          }
+          return (
           <div key={g.id} role="group" aria-label={groupTitle(g)} className="flex flex-col gap-0.5" data-rail-group={g.id}>
             <GroupHeader group={g} first={gi === 0} collapsed={collapsed} renaming={renamingGroup === g.id} onRenamed={name => saveGroupName(g.id, name)} />
-            {g.items.map(id => (
+            {g.items.filter(id => !folded.includes(id)).flatMap(id => [(
               <SortableAppNavRow key={id} id={id}>
                 <div
                   data-rail-item={id}
@@ -410,9 +430,14 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
                   )}
                 </div>
               </SortableAppNavRow>
-            ))}
+            ), ...(id === lastShown ? [
+              <div key="apps-fold" data-testid="apps-fold">
+                <NavToggle collapsed={collapsed} expanded={appsExpanded} hiddenCount={folded.length} onClick={toggleApps} dot={folded.some(hasBadge)} tall />
+              </div>,
+            ] : [])])}
           </div>
-        ))}
+          )
+        })}
       </SortableContext>
       {/* Over a bar that shows icons only, the dragged row turns into the
           icon chip it will become, so the drop holds no surprise. */}

@@ -228,25 +228,34 @@ export function SortableAppNavRow({ id, children }: { id: string; children: Reac
 /** The "N more" / "Show less" Apps-overflow toggle. Mirrors NavItem: a text row
  *  when expanded, an icon-only button with a portaled hover label when the
  *  sidebar is collapsed, so the collapse-to-more behavior works in both modes. */
-export function NavToggle({ collapsed, expanded, hiddenCount, onClick, genericTitles = false }: {
+export function NavToggle({ collapsed, expanded, hiddenCount, onClick, noun = 'apps', moreLabel, dot, tall = false }: {
   collapsed: boolean; expanded: boolean; hiddenCount: number; onClick: () => void
-  /** For a list that is not apps (the dock's Mates group): the fuller title
-   *  falls back to the visible label instead of naming apps. */
-  genericTitles?: boolean
+  /** Checkpoint 80 (note 183): what the list holds, for the fuller names
+   *  ("Show 2 more Bots"). */
+  noun?: 'apps' | 'bots'
+  /** Note 178a: the whole-sidebar button says "More ›", with no count. */
+  moreLabel?: { text: string; title: string }
+  /** Note 182: a hidden row has a badge; a small dot in that badge's colour. */
+  dot?: boolean
+  /** Note 181: at least 44px tall in the phone drawer, easy to tap. */
+  tall?: boolean
 }) {
   const { tip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps: tipPointerProps } = useNavTip<HTMLButtonElement>(collapsed)
   // `hiddenCount === 0 && !expanded` happens when the only overflow item is the
   // active app (kept visible) — nothing is actually hidden, so the toggle just
   // offers to re-collapse rather than reveal "0 more".
-  const showsCollapse = expanded || hiddenCount === 0
+  const showsCollapse = !moreLabel && (expanded || hiddenCount === 0)
   const Icon = showsCollapse ? ChevronUp : MoreHorizontal
-  const labelText = showsCollapse ? i18nT('app.show_less') : i18nT('app.n_more', { count: hiddenCount })
-  const titleText = genericTitles
-    ? labelText
-    : showsCollapse ? i18nT('app.show_fewer_apps') : i18nT('app.show_more_apps', { count: hiddenCount })
+  // Note 172: a plain verb says what a click does ("Show 4 more").
+  const labelText = moreLabel ? moreLabel.text : showsCollapse ? i18nT('app.show_less') : i18nT('nav.show_n_more', { count: hiddenCount })
+  const titleText = moreLabel ? moreLabel.title
+    : noun === 'bots'
+      ? showsCollapse ? i18nT('nav.show_fewer_bots') : i18nT('nav.show_n_more_bots', { count: hiddenCount })
+      : showsCollapse ? i18nT('app.show_fewer_apps') : i18nT('app.show_more_apps', { count: hiddenCount })
+  const showDot = !!dot && !showsCollapse
   return (
     <button ref={rowRef}
-      className={`group/nav relative flex items-center rounded-md cursor-pointer text-sm font-medium whitespace-nowrap gap-2.5 py-2 pl-2.5 pr-2.5 transition-colors duration-200 text-muted hover:text-text hover:bg-bg-hover/60 bg-transparent border-none w-full`}
+      className={`group/nav relative flex items-center rounded-md cursor-pointer text-sm font-medium whitespace-nowrap gap-2.5 py-2 pl-2.5 pr-2.5 transition-colors duration-200 text-muted hover:text-text hover:bg-bg-hover/60 bg-transparent border-none w-full ${tall ? 'min-h-[44px]' : ''}`}
       // Dismiss the hover label on activation, without the fade-out. Unlike a
       // NavItem (which stays put when clicked, so the pointer is still
       // legitimately over it), activating this toggle re-flows the Apps list and
@@ -280,6 +289,8 @@ export function NavToggle({ collapsed, expanded, hiddenCount, onClick, genericTi
           {labelText}
         </span>
       )}
+      {/* Note 182: the same colour as the hidden row's badge (bg-accent). */}
+      {showDot && <span aria-hidden="true" data-testid="nav-toggle-dot" className={collapsed ? 'absolute top-1 right-1 w-2 h-2 bg-accent rounded-full z-10' : 'shrink-0 w-2 h-2 bg-accent rounded-full'} />}
       {collapsed && tip && <OverlayPortal>
         <div
           className={`fixed flex items-center gap-2.5 pl-2.5 pr-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}

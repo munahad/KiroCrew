@@ -17,6 +17,7 @@ import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
   CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useWidgetsIn,
+  SAMPLE_BADGES,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
 import { DragOwnedByParent } from '../layout/dragOwner'
@@ -251,6 +252,16 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 const n = advertisedNavItems.find(x => x.id === id) ?? allAppGroup.find(x => x.id === id)
                 return n ? { label: surfaceLabel(n), icon: n.icon } : null
               }}
+              // Checkpoint 80 (notes 173, 182): the open app stays past the
+              // Apps fold, and a hidden app's badge puts a dot on Show more.
+              isActive={id => {
+                if (id === 'apps') return discoverNavActive
+                if (id === 'apps-library') return libraryNavActive
+                if (id === CREW_BOARD_ITEM) return activePath === '/crew-board'
+                const n = advertisedNavItems.find(x => x.id === id) ?? sortedAppGroup.find(x => x.id === id)
+                return !!n && navRowActive(n.path)
+              }}
+              hasBadge={id => (SAMPLE_BADGES?.[id] ?? 0) > 0 || (id.startsWith('app-') && (railAppBadges[id.slice(4)] ?? 0) > 0)}
               unpinnedApps={allAppGroup.filter(a => !sortedAppGroup.some(v => v.id === a.id)).map(a => a.id)}
               isApp={id => !railDefaultIsStatic(id) && allAppGroup.some(a => a.id === id)}
               setAppPinned={(id, pinned) => { if (readAppNavHidden().has(id) === pinned) toggleAppNavHidden(id) }}

@@ -41,6 +41,8 @@ import { surfaceLabel } from '../../surfaces/registry'
 import { NavToggle, SortableAppNavRow } from './appRail'
 import { NavItem } from './navRow'
 import { MateRowMenu, mateNavId } from './mateRowMenu'
+import { FOLD_MIN_HIDDEN } from './sectionFold'
+import { announceLayout } from '../../lib/shellLayout'
 
 /** Whether the dock's Mates group is unfolded past `DOCK_MATES_LIMIT`,
  *  persisted like the Apps list's `mc-apps-expanded`. */
@@ -239,17 +241,44 @@ export function DockMatesSection({ collapsed, isMobile, sectionOpen, onToggleSec
   // Unfolded, every starred mate is on screen and every row is sortable, so a
   // mate starred late (sorted to the bottom) can be dragged into the top.
   const [expanded, setExpanded] = useState(() => safeGetItem(DOCK_MATES_EXPANDED_KEY) === '1')
-  const toggleExpanded = useCallback(() => setExpanded(v => { const next = !v; safeSetItem(DOCK_MATES_EXPANDED_KEY, next ? '1' : '0'); return next }), [])
+  const setStoredExpanded = useCallback((next: boolean) => { safeSetItem(DOCK_MATES_EXPANDED_KEY, next ? '1' : '0'); setExpanded(next) }, [])
+  // Checkpoint 80 (note 171): fold only when two or more Bots would be hidden.
+  const foldable = ordered.length >= DOCK_MATES_LIMIT + FOLD_MIN_HIDDEN
+  // Note 180: a Bot starred while the list is folded lands past the fold, so
+  // the list unfolds to show where it went.
+  const lastNames = useRef<string[] | null>(null)
+  const namesKey = ordered.map(m => m.name).join('\n')
+  useEffect(() => {
+    const before = lastNames.current
+    lastNames.current = ordered.map(m => m.name)
+    if (!before || expanded || !foldable) return
+    if (ordered.some((m, i) => i >= DOCK_MATES_LIMIT && !before.includes(m.name))) setStoredExpanded(true)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [namesKey])
   // The icon rail draws a hairline instead of the header, so there is nothing
   // to click there: it lists its rows whatever the stored choice is.
   const rowsHidden = !collapsed && !sectionOpen
-  const overflowing = !expanded && ordered.length > DOCK_MATES_LIMIT
+  const overflowing = !expanded && foldable
   // Folded, the pulled-in open mate is a static row, as the Apps list's
   // pulled-in active app is: a drop onto it would resolve to a position past
   // the fold and hide the dragged mate.
   const sortableRows = overflowing ? top : ordered
   const staticRows = overflowing ? pulledIn : []
   const hiddenCount = ordered.length - sortableRows.length - staticRows.length
+  // Note 182: a hidden Bot with an unread message puts a dot on Show more.
+  const hiddenNames = overflowing ? ordered.filter(m => !sortableRows.includes(m) && !staticRows.includes(m)) : []
+  const hiddenUnread = useAppSelector(s => hiddenNames.some(m => {
+    const slot = (m.slot_key ? slotRowByKey(s.dashboard.slots, m.slot_key) : undefined)
+      ?? s.dashboard.slots.find(row => row.mode === 'member' && row.agent === m.name)
+    const key = slot?.key || m.slot_key
+    return !!key && s.dashboard.unreadSlots.includes(key)
+  }))
+  // Note 176: focus stays on the button; a short message says what changed.
+  const toggleExpanded = useCallback(() => {
+    const next = !expanded
+    setStoredExpanded(next)
+    announceLayout(next ? i18nT('nav.bots_unfolded', { count: hiddenCount }) : i18nT('nav.bots_folded'))
+  }, [expanded, hiddenCount, setStoredExpanded])
   const sensors = useDndSensors({ distance: 8 })
   const [dragId, setDragId] = useState<string | null>(null)
   const dragActive = dragId !== null
@@ -408,9 +437,9 @@ export function DockMatesSection({ collapsed, isMobile, sectionOpen, onToggleSec
             </DndContext>
             {/* Present whenever the group can fold, as on the Apps list, so opening
                 the one hidden mate changes the label rather than removing the row. */}
-            {ordered.length > DOCK_MATES_LIMIT && (
+            {foldable && (
               <div data-testid="dock-mates-more">
-                <NavToggle collapsed={collapsed} expanded={expanded} hiddenCount={hiddenCount} onClick={toggleExpanded} genericTitles />
+                <NavToggle collapsed={collapsed} expanded={expanded} hiddenCount={hiddenCount} onClick={toggleExpanded} noun="bots" dot={hiddenUnread} tall={isMobile} />
               </div>
             )}
           </motion.div>
