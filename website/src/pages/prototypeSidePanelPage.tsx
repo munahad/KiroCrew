@@ -20,9 +20,12 @@ export default function PrototypeSidePanelPage() {
     <div data-testid="prototype-two-panels-page" className="flex h-full min-h-0">
       <aside
         aria-label={i18nT('nav.prototype_two_panels_list')}
+        // Checkpoint 81 (notes 207, 208): chromeA.css restyles the selected
+        // item and the header in the A looks only.
+        data-proto-sample-panel=""
         className="flex w-60 shrink-0 flex-col gap-0.5 border-r border-border bg-bg p-2"
       >
-        <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wider text-muted">{i18nT('nav.prototype_two_panels_list')}</div>
+        <div data-proto-sample-title="" className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wider text-muted">{i18nT('nav.prototype_two_panels_list')}</div>
         {ITEMS.map(n => (
           <button
             key={n}

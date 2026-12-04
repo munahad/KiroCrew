@@ -5610,7 +5610,7 @@
     "demo_app_release_notes": "Release Notes",
     "demo_app_standup_bot": "Standup Bot",
     "sidebar_more_title": "More",
-    "sidebar_more_button": "More ›",
+    "sidebar_more_button": "More",
     "show_n_more_one": "Show {{count}} more",
     "show_n_more_other": "Show {{count}} more",
     "show_n_more_bots_one": "Show {{count}} more Bot",

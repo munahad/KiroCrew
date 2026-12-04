@@ -122,3 +122,67 @@ html [data-chrome] header.topbar-glass {
   background: var(--proto-page) !important;
   border: 1px solid var(--border);
 }
+
+/* ── Checkpoint 81 (notes 200-210): side panels inside the page, Option A ──
+   In the A looks the page is the rounded shape, so the panels inside it are
+   flush: no card, corners, shadow or bottom gap of their own, and one 1px
+   divider in the page outline's grey (--border) between a panel and the
+   session. Scoped to [data-chrome] > [data-chrome-page], so Current, option
+   3's drawing ([data-chrome-drawing]) and the phone (no A frame) are unchanged. */
+
+/* 201, 202, 205: the Sessions panel and the Bots list (the same card,
+   LIST_SHELL_CLS) take the page colour and keep only their right line. */
+[data-chrome] > [data-chrome-page] .sidebar-inner {
+  background: var(--proto-page) !important;
+  border-width: 0 1px 0 0 !important;
+  border-style: solid !important;
+  border-color: var(--border) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  /* The pinned folder headers and the search shelf paint this colour. */
+  --folder-row-sticky-bg: var(--proto-page);
+}
+/* 202: no 8px strip under the Sessions panel (its wrapper's bottom padding). */
+[data-chrome] > [data-chrome-page] .kc-vt-sessions {
+  padding-bottom: 0 !important;
+}
+/* The Bots page row keeps its 8px bottom padding for the thread and composer;
+   only the list reaches through it to the page bottom. */
+[data-chrome] > [data-chrome-page] .pb-2 > .sidebar-inner {
+  margin-bottom: -8px;
+}
+
+/* 203, 204: the Changes / Artifacts / Files panel on the right keeps only its
+   left line and runs to the page bottom. Docked at the bottom (206) it already
+   has one line on top and no corners, so it is left as it is. */
+[data-chrome] > [data-chrome-page] [data-testid="side-panel-root"].border-l,
+[data-chrome] > #activity-bar-slot [data-testid="side-panel-root"].border-l {
+  border-top-width: 0 !important;
+  border-bottom-width: 0 !important;
+  border-radius: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+/* 207: the sample page's selected item, one neutral step from the page
+   (lighter in dark mode, darker in light), so it shows in every look. */
+[data-chrome] > [data-chrome-page] [data-proto-sample-panel] [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--text) 9%, var(--proto-page));
+}
+/* 208: its header is a title row like the Sessions panel's: 40px, sentence
+   case, the Sessions title's size and weight. Same words, so no new text. */
+[data-chrome] > [data-chrome-page] [data-proto-sample-panel] {
+  padding-top: 2px;
+}
+[data-chrome] > [data-chrome-page] [data-proto-sample-title] {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  margin-bottom: 4px;
+  padding: 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--text-strong);
+}
