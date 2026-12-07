@@ -229,6 +229,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // takes the extra height, and the rows below move down by it, so nothing
   // overlaps. Measured each render, set only when it changed.
   const [extra, setExtra] = useState<Record<string, number>>({})
+  // Note 223: the pitch `extra` was measured against.
+  const extraPitch = useRef(pitch)
   // Runs after every render (like the pitch measure below): it only sets state
   // when a row's extra height changed, so it settles after one extra render.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -238,7 +240,15 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // measured; it keeps its last height. Dropping it gave the column room
     // for it again, which drew it, which measured it, which moved it back
     // into More: an endless loop (React error 185) in short windows.
-    if (!live) for (const id of more) if (extra[id]) next[id] = extra[id]
+    // Note 223: it keeps its last HEIGHT, so its extra follows a new pitch. On
+    // a fresh load the first measure ran at the 34px default pitch, every 36px
+    // row read 4px "too tall", and rows in More kept that 4px after the pitch
+    // became 38: the 4px above Sessions sent Sessions into More at 300px.
+    if (!live) for (const id of more) {
+      const kept = (extra[id] ?? 0) + extraPitch.current - pitch
+      if (extra[id] && kept > 1) next[id] = kept
+    }
+    extraPitch.current = pitch
     if (!live) for (const el of ref.current?.querySelectorAll<HTMLElement>('[data-column-row]') ?? []) {
       const h = el.querySelector<HTMLElement>('[data-column-row-content]')?.getBoundingClientRect().height ?? 0
       const more = Math.ceil(h) - (pitch - 2)
