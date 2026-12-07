@@ -769,8 +769,11 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
             <div className="shrink-0 px-3 pt-3 pb-2 text-[13px] font-semibold text-text">{i18nT('nav.sidebar_more_title')}</div>
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 grid content-start gap-0.5">
               {ids.filter(id => !appIds.includes(id)).map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
-              {/* Note 215: the sidebar's own "Apps" title, in its look. */}
-              {appIds.length > 0 && <div data-testid="sidebar-more-apps-title" className="nav-section pl-3 pr-1 pt-3 pb-1 text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{i18nT('app.apps')}</div>}
+              {/* Note 215: the sidebar's own "Apps" title, in its look. Built like the
+                  sidebar's section titles (railGroups): the clip sits on the inner span, so
+                  the scrolling grid can't shrink the row away (note 217), and the text
+                  takes text-muted, not the dark .nav-section colour (note 218). */}
+              {appIds.length > 0 && <div data-testid="sidebar-more-apps-title" className="nav-section flex items-center pl-3 pr-1 pt-3 pb-1"><span className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{i18nT('app.apps')}</span></div>}
               {appIds.map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
             </div>
           </div>
