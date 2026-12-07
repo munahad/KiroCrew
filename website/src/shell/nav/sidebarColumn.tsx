@@ -234,6 +234,11 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const next: Record<string, number> = {}
+    // Note 222: a tall row moved into "⋯ More" is not drawn, so it cannot be
+    // measured; it keeps its last height. Dropping it gave the column room
+    // for it again, which drew it, which measured it, which moved it back
+    // into More: an endless loop (React error 185) in short windows.
+    if (!live) for (const id of more) if (extra[id]) next[id] = extra[id]
     if (!live) for (const el of ref.current?.querySelectorAll<HTMLElement>('[data-column-row]') ?? []) {
       const h = el.querySelector<HTMLElement>('[data-column-row-content]')?.getBoundingClientRect().height ?? 0
       const more = Math.ceil(h) - (pitch - 2)
@@ -329,7 +334,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // stay on screen below it. While editing, every row is drawn (the frame
   // scrolls) so each one can still be dragged.
   // The rows that fit below the drop host's 24px bottom padding.
-  const extraSum = Object.values(extra).reduce((a, b) => a + b, 0)
+  const extraSum = drawIds.reduce((a, id) => a + (extra[id] ?? 0), 0)
+  /** Note 222: the extra height of the rows above row `r` (those that stay on screen). */
+  const extraAbove = (r: number) => drawIds.reduce((a, id) => (extra[id] && at[id] >= 0 && at[id] < r ? a + extra[id] : a), 0)
   // Note 135: the drop host keeps 24px below the rows only while editing.
   const bottomPad = live ? 24 : 4
   const fit = Math.max(1, Math.floor((frame - bottomPad - extraSum) / pitch))
@@ -343,7 +350,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const more: string[] = []
   let moreRow = -1
   if (overflow) {
-    moreRow = Math.max(0, fit - 1 - foot.length)
+    // Note 222: only the rows kept above More take their extra height, so a
+    // tall row that went into More gives its room back to the rows above it.
+    moreRow = Math.max(0, Math.floor((frame - bottomPad) / pitch) - 1 - foot.length)
+    while (moreRow > 0 && moreRow + 1 + foot.length > Math.floor((frame - bottomPad - extraAbove(moreRow)) / pitch)) moreRow--
     // Note 178b: a Show more row that lands in the More panel: the panel
     // lists that section unfolded (it is tall and scrolls).
     for (const id of order) if (!isFoot(id) && at[id] >= moreRow) more.push(...(id === FOLD_ROW ? folded : [id]))
@@ -358,14 +368,16 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // folded apps in their places: the drawer folds on its own).
   const drawerKey = [...drawIds].sort((a, b) => preFold[a] - preFold[b]).filter(id => !isHeaderId(id) && !skipped.includes(id)).join('\n')
   useEffect(() => { if (!phone && !live) writePhoneDrawerOrder(drawerKey ? drawerKey.split('\n') : []) }, [drawerKey, phone, live])
-  const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...colIds.map(id => at[id] ?? 0)) : Math.max(n - 1, ...colIds.map(id => at[id] ?? 0))
+  // Note 222: rows in More are not drawn, so they add no height (the column
+  // was taller than its frame and scrolled the top rows under the header).
+  const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...colIds.filter(id => !more.includes(id) && (id !== FOLD_ROW || foldShown)).map(id => at[id] ?? 0)) : Math.max(n - 1, ...colIds.map(id => at[id] ?? 0))
   // Note 179: in Edit layout every app is drawn, and the rows from the first
   // app behind the fold down sit FOLD_GAP lower, making room for the line.
   const editApps = live ? appsItems.filter(id => at[id] !== undefined && at[id] >= 0).sort((a, b) => at[a] - at[b]) : []
   const foldEditRow = canFold(editApps.length, APPS_FOLD_LIMIT) ? at[editApps[APPS_FOLD_LIMIT]] : -1
   /** The top of row `r`, with the extra height of the taller rows above it. */
   const yOf = (r: number) => r * pitch + (foldEditRow >= 0 && r >= foldEditRow ? FOLD_GAP : 0)
-    + drawIds.reduce((sum, x) => (extra[x] && at[x] >= 0 && at[x] < r ? sum + extra[x] : sum), 0)
+    + drawIds.reduce((sum, x) => (extra[x] && at[x] >= 0 && at[x] < r && !more.includes(x) ? sum + extra[x] : sum), 0)
   const rowH = (id: string) => pitch + (extra[id] ?? 0)
   // Note 135: outside Edit layout the foot rows (Terminal, Account &
   // Settings) sit at the very bottom of the sidebar, with no empty rows below.

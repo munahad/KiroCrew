@@ -137,10 +137,12 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // the action. Expanded desktop rail only: the collapsed rail's icon rows and
   // the phone drawer carry no pop-out entry point. The DragOverlay ghost uses
   // `renderNavRow` directly, so the floating copy carries no action either.
-  const renderAppRow = (n: Parameters<typeof renderNavRow>[0]) => (
-    !effectiveCollapsed && !isMobile ? (
+  // Note 221: `expanded` is the More panel, which names every row even when
+  // the sidebar is collapsed (Task Runner showed as a bare icon there).
+  const renderAppRow = (n: Parameters<typeof renderNavRow>[0], expanded = false) => (
+    (!effectiveCollapsed || expanded) && !isMobile ? (
       <div className="relative group/approw [&>.nav-item]:pr-9">
-        {renderNavRow(n)}
+        {renderNavRow(n, undefined, false, expanded)}
         <AppRowPopoutAction route={n.path} label={surfaceLabel(n)} active={navRowActive(n.path)} />
       </div>
     ) : renderNavRow(n)
@@ -336,7 +338,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   </>
                 )
                 // An installed app keeps main's pop-out action beside its row.
-                if (!layoutEditing && !label && sortedAppGroup.some(a => a.id === id)) return renderAppRow(n)
+                if (!layoutEditing && !label && sortedAppGroup.some(a => a.id === id)) return renderAppRow(n, expanded)
                 return renderNavRow(n, label, covered, expanded)
               }}
             />
