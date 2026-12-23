@@ -35,7 +35,7 @@
  * Keyboard help is a prototype-band switch (lib/editOption.ts KbdHelp).
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Check, ChevronDown, CircleHelp, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, CircleHelp, GripVertical, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import Modal from '../../components/Modal'
@@ -48,11 +48,11 @@ import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
 import { showsToolbar, useEditOption, useKbdHelp } from '../../lib/editOption'
 import { clearBarStyles } from '../../lib/barGrid'
-import { clearSidebarRows, readSidebarRowCount, writeSidebarRowsMap } from '../../lib/sidebarGrid'
+import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NEW_SESSION_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
   NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
@@ -64,6 +64,7 @@ import {
 } from './dragOnlyEdit'
 import { AddList } from './areaAdd'
 import { moveInto, readHeldItem, useHeldItem } from './keyboardMove'
+import { useNativeDragging } from './layoutZones'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 import './toolbarEdit.css'
 
@@ -118,21 +119,13 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
     },
   },
-  // From the Chat focused spec (docs/chat-focused-template-spec.md, section 5):
-  // an empty top bar; the sidebar has the logo, New session, Search and
-  // Sessions, and at its foot Crews, status, the bell and You. Everything
-  // else is hidden (Add brings it back).
+  // Checkpoint 94 (Muna): only the chat shows. Every item is in the sidebar,
+  // as in All in sidebar, but outside edit mode the sidebar is closed behind
+  // the Crew logo at the top left (chatFocused.tsx).
   {
     key: 'chat', nameKey: 'nav.layout_tb_tpl_chat', apply: () => {
       resetAll()
-      for (const id of ['members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS, HISTORY_ITEM, FOCUS_ITEM, TERMINAL_ITEM]) moveItem(id, null)
-      for (const id of [NEW_SESSION_ITEM, SEARCH_ITEM, REMOTE_ITEM, STATUS_ITEM, NOTIFY_ITEM]) moveItem(id, 'sidebar')
-      // The spec's order: three rows at the top, four at the foot.
-      const n = readSidebarRowCount()
-      writeSidebarRowsMap({
-        [NEW_SESSION_ITEM]: 0, [SEARCH_ITEM]: 1, chat: 2,
-        [REMOTE_ITEM]: n - 4, [STATUS_ITEM]: n - 3, [NOTIFY_ITEM]: n - 2, [PROFILE_ITEM]: n - 1,
-      })
+      for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
     },
   },
 ]
@@ -199,9 +192,13 @@ function usePickedTemplate(): { name: string | null; edited: boolean } {
  *  edit mode hides them too (1a, 1b, 1c). All in top bar: the sidebar.
  *  All in sidebar: the top and bottom bars. Only while the area is still
  *  empty: an item moved back (Add, or ⋯ > Move to) brings it back. */
-export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean } {
+export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean; bottom: boolean; chatFocused: boolean } {
   const { name } = usePickedTemplate()
-  return { sidebar: name === i18nT('nav.layout_tb_tpl_all_top'), bars: name === i18nT('nav.layout_tb_tpl_all_side') }
+  const chat = name === i18nT('nav.layout_tb_tpl_chat')
+  const allTop = name === i18nT('nav.layout_tb_tpl_all_top')
+  const bars = chat || name === i18nT('nav.layout_tb_tpl_all_side')
+  // Checkpoint 94: All in top bar is the top bar only, so no bottom bar either.
+  return { sidebar: allTop, bars, bottom: bars || allTop, chatFocused: chat }
 }
 
 /** The button's words: "Choose template", "Simplest", "Simplest (edited)". */
@@ -502,6 +499,55 @@ export function ToolbarEditBar() {
   const hist = useLayoutHistory(on)
   const [selected, setSelected] = useSelectedItem(on)
   const tip = useToolbarTip()
+  // Checkpoint 94: the toolbar can be moved anywhere on screen, by its grip
+  // (drag, or Enter then arrow keys). Kept for this edit; back home on close.
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const [moving, setMoving] = useState(false)
+  const movingRef = useRef(false)
+  movingRef.current = moving
+  const moveBox = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (!on) { setOffset({ x: 0, y: 0 }); setMoving(false) } }, [on])
+  /** `next`, kept so the toolbar stays fully on screen (8px margin). */
+  const clampOffset = useCallback((next: { x: number; y: number }, now: { x: number; y: number }) => {
+    const r = moveBox.current?.querySelector('[data-edit-layout-toolbar]')?.getBoundingClientRect()
+    if (!r) return next
+    const home = { left: r.left - now.x, top: r.top - now.y }
+    const M = 8
+    // Never over the prototype band above the window.
+    const top = Math.max(0, document.querySelector('[data-testid="dashboard-shell"]')?.getBoundingClientRect().top ?? 0) + M
+    return {
+      x: Math.min(window.innerWidth - M - r.width - home.left, Math.max(M - home.left, next.x)),
+      y: Math.min(window.innerHeight - M - r.height - home.top, Math.max(top - home.top, next.y)),
+    }
+  }, [])
+  const onGripPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const start = { px: e.clientX, py: e.clientY, ...offset }
+    let cur = offset
+    const move = (ev: PointerEvent) => {
+      cur = clampOffset({ x: start.x + ev.clientX - start.px, y: start.y + ev.clientY - start.py }, cur)
+      setOffset(cur)
+    }
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const onGripKey = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation()
+      setMoving(m => !m)
+      announceLayout(i18nT(moving ? 'nav.layout_tb_move_done' : 'nav.layout_tb_move_start'))
+      return
+    }
+    if (moving && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMoving(false); announceLayout(i18nT('nav.layout_tb_move_done')); return }
+    if (!moving) return
+    const step = e.shiftKey ? 64 : 16
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] as [number, number] | undefined
+    if (!d) return
+    e.preventDefault(); e.stopPropagation()
+    setOffset(o => clampOffset({ x: o.x + d[0], y: o.y + d[1] }, o))
+  }
   const lineId = useId()
 
   const [addOpen, setAddOpen] = useState(false)
@@ -535,13 +581,23 @@ export function ToolbarEditBar() {
   }, [hist, leave])
   const save = () => { announceLayout(i18nT('nav.layout_tb_saved')); leave() }
 
-  // Checkpoint 91: option 1b's dotted grid (toolbarEdit.css); 1c too since 92.
+  // Checkpoint 91: option 1b's dotted grid (toolbarEdit.css).
   useEffect(() => {
-    // Checkpoint 92: 1c (quiet) has the dots too.
-    if (!on) return
+    // Checkpoint 94: dots on 1b only again (1c has its own signal).
+    if (!on || option !== 'toolbar') return
     document.documentElement.setAttribute('data-edit-dotted', '')
     return () => document.documentElement.removeAttribute('data-edit-dotted')
   }, [on, option])
+  // Checkpoint 94: marked while an item is dragged (1b and 1c), so the areas'
+  // outlines show only then (toolbarEdit.css, quietEdit.css).
+  const nativeDrag = useNativeDragging()
+  const chromeDragId = useChromeDrag().id
+  const dragNow = nativeDrag || chromeDragId !== null
+  useEffect(() => {
+    if (!on || !dragNow) return
+    document.documentElement.setAttribute('data-edit-dragging', '')
+    return () => document.documentElement.removeAttribute('data-edit-dragging')
+  }, [on, dragNow])
   // Focus the toolbar on open; give focus back on close (WCAG 2.4.3).
   useEffect(() => {
     if (!on) return
@@ -562,6 +618,7 @@ export function ToolbarEditBar() {
       const t = e.target
       const typing = t instanceof Element && !!t.closest('input, textarea, [contenteditable="true"]')
       if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented) {
+        if (movingRef.current) return
         // An open list, popover or menu closes on its own Escape; edit mode stays.
         if (addOpenRef.current || helpOpenRef.current) return
         if (t instanceof Element && t.closest('[role="menu"]')) return
@@ -692,6 +749,7 @@ export function ToolbarEditBar() {
         // bottom-bar items' arrows and "⋯".
         style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}
       >
+        <div ref={moveBox} className="flex flex-col items-center gap-1.5" style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }} data-testid="layout-tb-move-box">
         <div
           ref={barRef}
           data-edit-layout-bar=""
@@ -704,6 +762,19 @@ export function ToolbarEditBar() {
           className="pointer-events-auto flex max-w-full items-center gap-1 rounded-xl border border-border bg-bg-elevated p-1.5 text-text shadow-2xl"
           data-testid="layout-toolbar"
         >
+          <button
+            type="button"
+            data-tb=""
+            aria-label={i18nT('nav.layout_tb_move')}
+            aria-pressed={moving}
+            {...tip.props(i18nT('nav.layout_tb_move_tip'))}
+            onPointerDown={onGripPointerDown}
+            onKeyDown={onGripKey}
+            className={`flex h-8 w-5 cursor-grab items-center justify-center rounded-md border-none bg-transparent text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing ${moving ? 'bg-accent-subtle text-text ring-2 ring-accent' : ''}`}
+            data-testid="layout-tb-move"
+          >
+            <GripVertical size={14} aria-hidden="true" />
+          </button>
           <Btn ref={addRef} data-tb="" aria-haspopup="listbox" aria-expanded={addOpen} onClick={() => { setRemoved(null); setAddOpen(o => !o) }} className="h-8 px-3">
             <Plus size={16} aria-hidden="true" />{i18nT('nav.layout_tb_add')}
           </Btn>
@@ -782,6 +853,7 @@ export function ToolbarEditBar() {
         {/* The keyboard line: shown under the toolbar in "Under the toolbar";
             kept for screen readers (the toolbar's description) in every choice. */}
         <span id={lineId} className={kbdHelp === 'under' ? 'pointer-events-auto text-[12px] text-muted' : 'sr-only'} data-testid="layout-tb-kbd-line">{kbdLine}</span>
+        </div>
       </div>
       {addOpen && <AddList zone="sidebar" above anchor={addRef} onAdd={id => moveInto(id, 'sidebar', 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
       {helpOpen && kbdHelp === 'icon' && <HelpPopover anchor={helpRef} text={kbdLine} onClose={() => { setHelpOpen(false); helpRef.current?.focus() }} />}

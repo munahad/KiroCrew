@@ -52,9 +52,6 @@ export function useSidebarRows(): Rows {
   return m
 }
 
-/** Set every stored row at once (option 4's templates, checkpoint 87). */
-export function writeSidebarRowsMap(m: Rows): void { writeSidebarRows(m) }
-
 export function clearSidebarRows(): void {
   safeRemoveItem(KEY)
   window.dispatchEvent(new Event(EVENT))

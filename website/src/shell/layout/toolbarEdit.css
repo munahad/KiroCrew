@@ -14,3 +14,9 @@ html[data-edit-dotted] [data-sidebar-column] {
 html[data-edit-dotted] [data-layout-zone] [data-sidebar-column] {
   background-image: none;
 }
+
+/* Checkpoint 94, 1b: no dashed area outlines; the dots show the areas. The
+   outlines come back while an item is dragged, as drop targets. */
+html[data-edit-dotted]:not([data-edit-dragging]) [data-layout-outline]:not([data-layout-outline="page"]) {
+  border-color: transparent !important;
+}

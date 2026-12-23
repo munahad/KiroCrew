@@ -40,3 +40,15 @@ html[data-edit-quiet]:not([data-edit-dragging]) [data-shell-bottom-bar]:not(:has
 html[data-edit-quiet] button[data-testid^="layout-area-add-"] {
   display: none !important;
 }
+
+/* Checkpoint 94: the quiet sign of edit mode. Every item that can move sits
+   slightly raised, with its grip showing faintly and a grab cursor: it reads
+   as something to pick up. No grid, no outlines. */
+html[data-edit-quiet] [data-layout-item] {
+  cursor: grab;
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent), 0 3px 8px -4px rgba(0, 0, 0, 0.45);
+  border-radius: 8px;
+}
+html[data-edit-quiet] [data-layout-zone] svg.lucide-grip-vertical {
+  opacity: 0.45;
+}

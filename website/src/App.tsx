@@ -134,6 +134,7 @@ import { DragOnlyBar, PageHideZone, usePageStandIn } from './shell/layout/dragOn
 import { ToolbarEditBar, usePickedTemplateHides } from './shell/layout/toolbarEdit'
 import { editsOnWindow, useEditOption } from './lib/editOption'
 import { QuietEditLayer } from './shell/layout/quietEdit'
+import { ChatFocusedLauncher } from './shell/layout/chatFocused'
 import { LayoutItemKeyboard } from './shell/layout/keyboardMove'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
@@ -480,7 +481,7 @@ export default function App() {
   const editOption = useEditOption()
   const templateHides = usePickedTemplateHides()
   const hideEmptyInEdit = layoutEditing && editsOnWindow(editOption)
-  const showBottomBar = bottomBarHasContent || (layoutEditing && !(hideEmptyInEdit && templateHides.bars))
+  const showBottomBar = bottomBarHasContent || (layoutEditing && !(hideEmptyInEdit && templateHides.bottom))
   // Checkpoint 56: the top bar and the sidebar hide too when empty, outside
   // edit mode (desktop). While editing they come back as empty drop areas.
   const topHasContent = useAreaHasContent('top')
@@ -514,7 +515,10 @@ export default function App() {
   // docked panel never covers the page (the top and bottom bars stay full width).
   const editRoom = layoutEditing && !isMobile && !focusActive
   const hideTop = !isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.bars)) && !topHasContent
-  const hideNav = !isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.sidebar)) && !sidebarHasContent
+  // Checkpoint 94: Chat focused hides the sidebar outside edit mode, items
+  // and all; the Crew logo opens it over the page (chatFocused.tsx).
+  const chatFocused = !isMobile && !focusActive && !layoutEditing && templateHides.chatFocused
+  const hideNav = chatFocused || (!isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.sidebar)) && !sidebarHasContent)
   // Design exploration (checkpoint 58): chrome treatment A, Shared frame. The
   // frame follows the layout: chromeA.css insets the page panel where an area
   // is hidden or empty (data-chrome-no-*). Checkpoint 65 (note 17): edit mode
@@ -1117,6 +1121,7 @@ export default function App() {
       )}
 
       {!hideNav && <ShellNavRail shell={shell} />}
+      {chatFocused && <ChatFocusedLauncher shell={shell} />}
 
       {/* Content */}
       <div
@@ -1138,7 +1143,7 @@ export default function App() {
             paddingLeft: FOCUS_INSET,
             transition: 'padding-left 150ms cubic-bezier(0.2, 0, 0, 1)',
           }
-          : { gridArea: 'content', ...pageEditStyle }}
+          : { gridArea: 'content', ...pageEditStyle, ...(chatFocused ? { paddingLeft: 56 } : {}) }}
         // Design exploration: while editing the layout the page is background,
         // so it is skipped by clicks, the keyboard and screen readers (`inert`).
         {...(editRoom ? { inert: '' } : {})}

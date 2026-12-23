@@ -22,8 +22,7 @@ import { Lock } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useEditOption } from '../../lib/editOption'
-import { useChromeDrag, useLayoutEditing } from '../../lib/shellLayout'
-import { useNativeDragging } from './layoutZones'
+import { useLayoutEditing } from '../../lib/shellLayout'
 import './quietEdit.css'
 
 /** True while option 5 edits on desktop. */
@@ -38,21 +37,12 @@ export function useQuietEditing(): boolean {
  *  inside the desktop shell grid, beside the page. */
 export function QuietEditLayer() {
   const on = useQuietEditing()
-  const drag = useChromeDrag()
-  const native = useNativeDragging()
-  const dragging = native || drag.id !== null
   useEffect(() => {
     const html = document.documentElement
     if (!on) return
     html.setAttribute('data-edit-quiet', '')
     return () => html.removeAttribute('data-edit-quiet')
   }, [on])
-  useEffect(() => {
-    const html = document.documentElement
-    if (!on || !dragging) return
-    html.setAttribute('data-edit-dragging', '')
-    return () => html.removeAttribute('data-edit-dragging')
-  }, [on, dragging])
   if (!on) return null
   const name = i18nT('nav.layout_quiet_page_locked')
   return (

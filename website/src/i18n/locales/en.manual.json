@@ -5725,7 +5725,12 @@
     "layout_edit_theme_label": "Test: theme",
     "layout_edit_theme_dark": "Dark",
     "layout_edit_theme_light": "Light",
-    "layout_tb_tpl_edited": "{{name}} (edited)"
+    "layout_tb_tpl_edited": "{{name}} (edited)",
+    "layout_chat_focused_logo": "Sidebar",
+    "layout_tb_move": "Move toolbar",
+    "layout_tb_move_tip": "Move toolbar: drag, or press Enter then the arrow keys",
+    "layout_tb_move_start": "Arrow keys move the toolbar. Press Enter or Escape to stop.",
+    "layout_tb_move_done": "Toolbar placed"
   },
   "pages": {
     "mcpPage": {
