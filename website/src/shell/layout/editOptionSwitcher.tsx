@@ -12,6 +12,7 @@
  * options, one tab stop), styled as segments.
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useOptionalTheme, type ModePreference } from '../../hooks/useTheme'
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
@@ -19,7 +20,7 @@ import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook }
 import { useLayoutEditing } from '../../lib/shellLayout'
 import {
   DISCLOSURE_STYLES, GRID_STYLES, MAIN_EDIT_OPTIONS, OLDER_EDIT_OPTIONS, type EditOption, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
-  PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
+  EDIT_THEMES, setEditTheme, useEditTheme, usesEditTheme, PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
 } from '../../lib/editOption'
 
 // Prototype-tool palette, intentionally outside the theme (see above).
@@ -70,6 +71,7 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 }
 
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
+const EDIT_THEME_KEY = { dark: 'nav.layout_edit_theme_dark', light: 'nav.layout_edit_theme_light' } as const
 const GRID_KEY = { drafting: 'nav.layout_grid_drafting', minimal: 'nav.layout_grid_minimal' } as const
 const DISCLOSURE_KEY = { all: 'nav.layout_disclosure_all', gradual: 'nav.layout_disclosure_gradual' } as const
 const PANEL_STYLE_KEY = { list: 'nav.layout_panel_style_list', tiles: 'nav.layout_panel_style_tiles' } as const
@@ -196,6 +198,26 @@ const PREVIEW_SIDE_KEY = { palette: 'nav.layout_preview_side_palette', list: 'na
 
 const CHROME_KEY = { current: 'nav.prototype_chrome_current', 'a-lighter': 'nav.prototype_chrome_a_lighter', 'a-darker': 'nav.prototype_chrome_a_darker' } as const
 
+/** While `on`, the window shows `mode`; after, the person's own theme
+ *  preference comes back (checkpoint 91). */
+function useEditThemeApplied(on: boolean, mode: 'dark' | 'light'): void {
+  const theme = useOptionalTheme()
+  const before = useRef<ModePreference | null>(null)
+  const setTheme = theme?.setTheme
+  useEffect(() => {
+    if (!setTheme) return
+    if (on) {
+      if (before.current === null) before.current = theme.preference
+      if (theme.theme !== mode || theme.preference !== mode) setTheme(mode)
+    } else if (before.current !== null) {
+      const back = before.current
+      before.current = null
+      setTheme(back)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on, mode, setTheme])
+}
+
 export function EditOptionSwitcher() {
   const editing = useLayoutEditing()
   const chrome = useChromeLook()
@@ -206,6 +228,8 @@ export function EditOptionSwitcher() {
   const panelStyle = usePanelStyle()
   const previewSide = usePreviewSide()
   const inRouter = useInRouterContext()
+  const editTheme = useEditTheme()
+  useEditThemeApplied(editing && usesEditTheme(option), editTheme)
   const band = { background: BAND, color: INK, borderBottom: `1px solid ${INK}` }
   // Checkpoint 58: outside edit mode the band compares chrome treatments
   // (Current | A, Shared frame); in edit mode it shows only the Edit layout
@@ -252,6 +276,8 @@ export function EditOptionSwitcher() {
       {option === 'drag' && <Segments label={i18nT('nav.layout_grid_label')} options={GRID_STYLES} value={grid} onChange={setGridStyle} labelOf={g => i18nT(GRID_KEY[g])} />}
       {/* Checkpoint 88: Muna chose "Under the toolbar", so the keyboard-help
           test switch is gone; options 4 and 5 always show the line. */}
+      {/* Checkpoint 91: 1a, 1b and 1c open dark; this switch shows them light. */}
+      {usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_theme_label')} options={EDIT_THEMES} value={editTheme} onChange={setEditTheme} labelOf={t => i18nT(EDIT_THEME_KEY[t])} />}
       <OlderExplorations value={option} labelOf={o => i18nT(OPTION_KEY[o as keyof typeof OPTION_KEY])} />
     </div>
   )

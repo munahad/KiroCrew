@@ -5721,7 +5721,10 @@
     "layout_quiet_page_locked": "Page locked while you edit the layout",
     "layout_tb_tpl_all_top": "All in top bar",
     "layout_tb_tpl_all_side": "All in sidebar",
-    "layout_tb_tpl_chat": "Chat focused"
+    "layout_tb_tpl_chat": "Chat focused",
+    "layout_edit_theme_label": "Test: theme",
+    "layout_edit_theme_dark": "Dark",
+    "layout_edit_theme_light": "Light"
   },
   "pages": {
     "mcpPage": {

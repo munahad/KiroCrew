@@ -65,6 +65,7 @@ import {
 import { AddList } from './areaAdd'
 import { moveInto, readHeldItem, useHeldItem } from './keyboardMove'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
+import './toolbarEdit.css'
 
 const same = (a: LayoutSnapshot, b: LayoutSnapshot) => a.length === b.length && a.every((v, i) => v === b[i])
 
@@ -416,6 +417,12 @@ export function ToolbarEditBar() {
   }, [hist, leave])
   const save = () => { announceLayout(i18nT('nav.layout_tb_saved')); leave() }
 
+  // Checkpoint 91: option 1b's dotted grid (toolbarEdit.css).
+  useEffect(() => {
+    if (!on || option !== 'toolbar') return
+    document.documentElement.setAttribute('data-edit-dotted', '')
+    return () => document.documentElement.removeAttribute('data-edit-dotted')
+  }, [on, option])
   // Focus the toolbar on open; give focus back on close (WCAG 2.4.3).
   useEffect(() => {
     if (!on) return

@@ -374,3 +374,39 @@ export function useKbdHelp(): KbdHelp {
   }, [])
   return v
 }
+
+/* ── Edit theme for options 1a, 1b, 1c (prototype band, checkpoint 91) ──
+ * Muna wants the three on-the-window options shown in dark mode. While one
+ * of them edits, the window turns dark (or light, from the band's Theme
+ * switch); leaving edit mode puts back the theme the person had.
+ */
+export type EditTheme = 'dark' | 'light'
+export const EDIT_THEMES: readonly EditTheme[] = ['dark', 'light']
+const EDIT_THEME_KEY = 'mc-layout-edit-theme'
+const EDIT_THEME_EVENT = 'mc:layout-edit-theme-changed'
+/** The options the edit theme applies to: 1a, 1b and 1c. */
+export const usesEditTheme = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
+
+export function readEditTheme(): EditTheme {
+  return safeGetItem(EDIT_THEME_KEY) === 'light' ? 'light' : 'dark'
+}
+
+export function setEditTheme(v: EditTheme): void {
+  if (v === readEditTheme()) return
+  safeSetItem(EDIT_THEME_KEY, v)
+  window.dispatchEvent(new Event(EDIT_THEME_EVENT))
+}
+
+export function useEditTheme(): EditTheme {
+  const [v, setV] = useState(readEditTheme)
+  useEffect(() => {
+    const sync = () => setV(readEditTheme())
+    window.addEventListener(EDIT_THEME_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(EDIT_THEME_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+  return v
+}

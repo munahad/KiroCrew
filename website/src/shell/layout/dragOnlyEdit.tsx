@@ -220,9 +220,34 @@ export function PageHideZone() {
       aria-hidden="true"
       data-layout-outline="page"
       style={{ gridArea: 'content', zIndex: option === 'panel' ? 55 : 65, pointerEvents: 'none' }}
-      className="relative m-3 flex items-center justify-center rounded-2xl bg-text/5"
+      className={option === 'toolbar'
+        ? 'relative m-3 overflow-hidden rounded-2xl bg-text/[0.03]'
+        : 'relative m-3 flex items-center justify-center rounded-2xl bg-text/5'}
+      data-testid={option === 'toolbar' ? 'layout-muted-page' : undefined}
     >
-      <span className="text-[13px] text-muted">{i18nT('nav.layout_preview_page')}</span>
+      {option === 'toolbar'
+        ? <MutedPage />
+        : <span className="text-[13px] text-muted">{i18nT('nav.layout_preview_page')}</span>}
+    </div>
+  )
+}
+
+/** Checkpoint 91 (option 1b): the page as quiet shapes, like the standalone
+ *  mock Muna liked: chat bubbles (yours tinted) and the message box, all
+ *  placeholders with no text and nothing to type in. Hidden from screen
+ *  readers with the rest of the stand-in. */
+function MutedPage() {
+  const bubble = 'rounded-xl bg-text/[0.06]'
+  const mine = 'self-end rounded-xl bg-accent/[0.12]'
+  return (
+    <div className="absolute inset-0 flex flex-col px-[8%] pb-6 pt-10">
+      <div className="mx-auto flex w-full max-w-[720px] flex-1 flex-col gap-4">
+        <div className={`${mine} h-10 w-[55%]`} />
+        <div className={`${bubble} h-14 w-[80%]`} />
+        <div className={`${mine} h-10 w-[40%]`} />
+        <div className={`${bubble} h-20 w-[70%]`} />
+      </div>
+      <div className="mx-auto mb-24 h-14 w-full max-w-[760px] rounded-xl border border-text/10 bg-text/[0.06]" />
     </div>
   )
 }

@@ -1,0 +1,16 @@
+/*
+ * Option 1b (toolbar), checkpoint 91: a faint dotted grid in the editable
+ * areas, like the standalone mock Muna liked. Drawn behind the items (on the
+ * areas' own boxes), so the items stay solid on top of it.
+ * Keyed on html[data-edit-dotted], set only while option 1b edits.
+ */
+html[data-edit-dotted] [data-layout-zone],
+html[data-edit-dotted] [data-sidebar-column] {
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 16%, transparent) 1px, transparent 1px);
+  background-size: 12px 12px;
+  background-position: 6px 6px;
+}
+/* The sidebar's drop host already holds the column; one layer of dots. */
+html[data-edit-dotted] [data-layout-zone] [data-sidebar-column] {
+  background-image: none;
+}
