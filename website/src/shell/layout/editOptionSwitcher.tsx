@@ -19,7 +19,7 @@ import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook }
 import { useLayoutEditing } from '../../lib/shellLayout'
 import {
   DISCLOSURE_STYLES, GRID_STYLES, MAIN_EDIT_OPTIONS, OLDER_EDIT_OPTIONS, type EditOption, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
-  KBD_HELPS, setKbdHelp, useKbdHelp, PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
+  PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
 } from '../../lib/editOption'
 
 // Prototype-tool palette, intentionally outside the theme (see above).
@@ -70,7 +70,6 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 }
 
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
-const KBD_HELP_KEY = { under: 'nav.layout_kbd_help_under', icon: 'nav.layout_kbd_help_icon', sheet: 'nav.layout_kbd_help_sheet', none: 'nav.layout_kbd_help_none' } as const
 const GRID_KEY = { drafting: 'nav.layout_grid_drafting', minimal: 'nav.layout_grid_minimal' } as const
 const DISCLOSURE_KEY = { all: 'nav.layout_disclosure_all', gradual: 'nav.layout_disclosure_gradual' } as const
 const PANEL_STYLE_KEY = { list: 'nav.layout_panel_style_list', tiles: 'nav.layout_panel_style_tiles' } as const
@@ -206,7 +205,6 @@ export function EditOptionSwitcher() {
   const columns = usePanelColumns()
   const panelStyle = usePanelStyle()
   const previewSide = usePreviewSide()
-  const kbdHelp = useKbdHelp()
   const inRouter = useInRouterContext()
   const band = { background: BAND, color: INK, borderBottom: `1px solid ${INK}` }
   // Checkpoint 58: outside edit mode the band compares chrome treatments
@@ -252,8 +250,8 @@ export function EditOptionSwitcher() {
           shown (the drawing is the only place to move items) with its list. */}
       {option === 'preview' && <Segments label={i18nT('nav.layout_preview_side_label')} options={PREVIEW_SIDES} value={previewSide} onChange={setPreviewSide} labelOf={s => i18nT(PREVIEW_SIDE_KEY[s])} />}
       {option === 'drag' && <Segments label={i18nT('nav.layout_grid_label')} options={GRID_STYLES} value={grid} onChange={setGridStyle} labelOf={g => i18nT(GRID_KEY[g])} />}
-      {/* Checkpoint 86: option 4 compares where its keyboard help lives. */}
-      {(option === 'toolbar' || option === 'quiet') && <Segments label={i18nT('nav.layout_kbd_help_label')} options={KBD_HELPS} value={kbdHelp} onChange={setKbdHelp} labelOf={k => i18nT(KBD_HELP_KEY[k])} />}
+      {/* Checkpoint 88: Muna chose "Under the toolbar", so the keyboard-help
+          test switch is gone; options 4 and 5 always show the line. */}
       <OlderExplorations value={option} labelOf={o => i18nT(OPTION_KEY[o as keyof typeof OPTION_KEY])} />
     </div>
   )

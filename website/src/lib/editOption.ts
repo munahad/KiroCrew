@@ -347,9 +347,10 @@ export const KBD_HELPS: readonly KbdHelp[] = ['under', 'icon', 'sheet', 'none']
 const KBD_HELP_KEY = 'mc-layout-kbd-help'
 const KBD_HELP_EVENT = 'mc:layout-kbd-help-changed'
 
+/** Checkpoint 88: always "under" (Muna's pick). The other styles stay in the
+ *  code; a stored choice from the old test switch is ignored. */
 export function readKbdHelp(): KbdHelp {
-  const v = safeGetItem(KBD_HELP_KEY)
-  return (KBD_HELPS as readonly unknown[]).includes(v) ? (v as KbdHelp) : 'under'
+  return 'under'
 }
 
 export function setKbdHelp(v: KbdHelp): void {
