@@ -11,11 +11,10 @@
  * - Each item shows its handle (the ‹ › and ⋯ controls option 1 already
  *   draws) only on hover or keyboard focus. Keyboard moves, Delete, the ⋯
  *   menu's Remove and the toolbar's Remove all stay (WCAG 2.1.1, 2.5.7).
- * - The page stays itself, blurred, with a small lock in its corner. The
- *   lock is an image named "Page locked while you edit the layout"; the page
- *   stays `inert` (App.tsx), so focus and screen readers skip it. With the
- *   system's Reduce transparency on (`prefers-reduced-transparency`), the
- *   page is faded instead of blurred.
+ * - The page is the muted page (placeholder bubbles and message box,
+ *   dragOnlyEdit.tsx) since checkpoint 92, no longer the blurred real page,
+ *   with a small lock in its corner. The lock is an image named "Page
+ *   locked while you edit the layout"; the real page stays `inert`.
  */
 import { useEffect } from 'react'
 import { Lock } from 'lucide-react'

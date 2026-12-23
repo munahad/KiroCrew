@@ -35,6 +35,8 @@ import { shellItemMeta } from './shellItems'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
+import { TemplateMenu } from './toolbarEdit'
+import { Lock } from 'lucide-react'
 
 /** True while Edit layout is on and option 1 (on the window) or option 4
  *  (on the window, with the toolbar) is the one shown. */
@@ -53,8 +55,8 @@ export function usePageStandIn(): boolean {
   const editing = useLayoutEditing()
   const option = useEditOption()
   const phone = useIsMobile()
-  // Option 5 keeps the real page, blurred behind a lock (quietEdit.tsx).
-  return editing && ((editsOnWindow(option) && option !== 'quiet') || option === 'panel') && !phone
+  // Checkpoint 92: option 1c (quiet) too, with the muted page (no blur now).
+  return editing && (editsOnWindow(option) || option === 'panel') && !phone
 }
 
 /* ── A snapshot of every layout store (a cancelled keyboard move) ── */
@@ -215,24 +217,35 @@ export function PageHideZone() {
   const on = usePageStandIn()
   const option = useEditOption()
   if (!on) return null
+  const style = { gridArea: 'content', zIndex: option === 'panel' ? 55 : 65, pointerEvents: 'none' } as const
+  // Checkpoint 92, 1b: a plain page with one lock in its middle. The lock is
+  // an image with a name, so screen readers hear why the page is still.
+  if (option === 'toolbar') {
+    const name = i18nT('nav.layout_quiet_page_locked')
+    return (
+      <div data-layout-outline="page" style={style} className="relative m-3 flex items-center justify-center rounded-2xl bg-text/[0.03]" data-testid="layout-locked-page">
+        <span role="img" aria-label={name} title={name} data-testid="layout-page-lock" className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border border-border bg-bg-elevated text-muted shadow-md">
+          <Lock size={18} aria-hidden="true" />
+        </span>
+      </div>
+    )
+  }
+  // Checkpoint 92, 1c: the muted page 1b had in checkpoint 91.
+  if (option === 'quiet') {
+    return (
+      <div aria-hidden="true" data-layout-outline="page" style={style} className="relative m-3 overflow-hidden rounded-2xl bg-text/[0.03]" data-testid="layout-muted-page">
+        <MutedPage />
+      </div>
+    )
+  }
   return (
-    <div
-      aria-hidden="true"
-      data-layout-outline="page"
-      style={{ gridArea: 'content', zIndex: option === 'panel' ? 55 : 65, pointerEvents: 'none' }}
-      className={option === 'toolbar'
-        ? 'relative m-3 overflow-hidden rounded-2xl bg-text/[0.03]'
-        : 'relative m-3 flex items-center justify-center rounded-2xl bg-text/5'}
-      data-testid={option === 'toolbar' ? 'layout-muted-page' : undefined}
-    >
-      {option === 'toolbar'
-        ? <MutedPage />
-        : <span className="text-[13px] text-muted">{i18nT('nav.layout_preview_page')}</span>}
+    <div aria-hidden="true" data-layout-outline="page" style={style} className="relative m-3 flex items-center justify-center rounded-2xl bg-text/5">
+      <span className="text-[13px] text-muted">{i18nT('nav.layout_preview_page')}</span>
     </div>
   )
 }
 
-/** Checkpoint 91 (option 1b): the page as quiet shapes, like the standalone
+/** Checkpoint 91 (1b), checkpoint 92 (1c): the page as quiet shapes, like the standalone
  *  mock Muna liked: chat bubbles (yours tinted) and the message box, all
  *  placeholders with no text and nothing to type in. Hidden from screen
  *  readers with the rest of the stand-in. */
@@ -368,6 +381,8 @@ export function DragOnlyBar() {
               {i18nT(held ? 'nav.layout_kbd_held' : 'nav.layout_kbd_hint')}
             </span>
           </span>
+          {/* Checkpoint 92: the toolbar's templates, beside Reset. */}
+          <TemplateMenu />
           <Btn onClick={reset}>{i18nT('nav.rail_reset')}</Btn>
           <Btn primary onClick={() => setLayoutEditing(false)}>{i18nT('nav.rail_done')}</Btn>
         </div>

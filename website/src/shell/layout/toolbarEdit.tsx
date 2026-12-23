@@ -149,6 +149,36 @@ function readSavedTemplates(): SavedTemplate[] {
 }
 const writeSavedTemplates = (list: SavedTemplate[]) => safeSetItem(TEMPLATES_KEY, JSON.stringify(list))
 
+/** Checkpoint 92: option 1a's "Choose template", beside its Reset to
+ *  default. The toolbar's menu without Reset (1a has its own button). A
+ *  pick changes the window at once; 1a's per-change Undo is cleared, as
+ *  Reset does, because a template is not one of its changes. */
+export function TemplateMenu() {
+  const saved = readSavedTemplates()
+  const apply = (name: string, run: () => void) => {
+    run()
+    clearRemovedStack()
+    announceLayout(i18nT('nav.layout_tb_tpl_applied', { name }))
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Btn data-testid="layout-1a-template">
+          {i18nT('nav.layout_tb_template')}<ChevronDown size={14} aria-hidden="true" />
+        </Btn>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="end" className="min-w-[200px]">
+        {BUILTIN_TEMPLATES.map(t => (
+          <DropdownMenuItem key={t.key} onSelect={() => apply(i18nT(t.nameKey), t.apply)}>{i18nT(t.nameKey)}</DropdownMenuItem>
+        ))}
+        {saved.map(t => (
+          <DropdownMenuItem key={`saved-${t.name}`} onSelect={() => apply(t.name, () => restoreLayout(t.layout))}>{t.name}</DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /* ── Undo and Redo over whole-layout snapshots ── */
 
 /** How long after a store change the layout is read: the drag recorders and
@@ -417,9 +447,10 @@ export function ToolbarEditBar() {
   }, [hist, leave])
   const save = () => { announceLayout(i18nT('nav.layout_tb_saved')); leave() }
 
-  // Checkpoint 91: option 1b's dotted grid (toolbarEdit.css).
+  // Checkpoint 91: option 1b's dotted grid (toolbarEdit.css); 1c too since 92.
   useEffect(() => {
-    if (!on || option !== 'toolbar') return
+    // Checkpoint 92: 1c (quiet) has the dots too.
+    if (!on) return
     document.documentElement.setAttribute('data-edit-dotted', '')
     return () => document.documentElement.removeAttribute('data-edit-dotted')
   }, [on, option])

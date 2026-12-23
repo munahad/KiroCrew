@@ -3,32 +3,16 @@
  * Every rule keys on html[data-edit-quiet], set only while option 5 edits.
  */
 
-/* The page: itself, blurred. Inert while editing (App.tsx). */
-html[data-edit-quiet] [data-chrome-page],
-html[data-edit-quiet] #activity-bar-slot {
-  opacity: 1 !important;
-  filter: blur(6px) saturate(0.85) !important;
-  transition: filter 150ms ease !important;
-}
-/* Reduce transparency (the system setting): faded, not blurred. */
-@media (prefers-reduced-transparency: reduce) {
-  html[data-edit-quiet] [data-chrome-page],
-  html[data-edit-quiet] #activity-bar-slot {
-    filter: none !important;
-    opacity: 0.35 !important;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-edit-quiet] [data-chrome-page] { transition: none !important; }
-}
+/* The page: since checkpoint 92 the muted page (dragOnlyEdit.tsx
+   PageHideZone), not the blurred real page. */
 
 /* The areas: no outline, lift or tint until an item is dragged. */
-html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline] {
+html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline]:not([data-layout-outline="page"]) {
   border-color: transparent !important;
   box-shadow: none !important;
   background: transparent !important;
 }
-html[data-edit-quiet][data-edit-dragging] [data-layout-outline] {
+html[data-edit-quiet][data-edit-dragging] [data-layout-outline]:not([data-layout-outline="page"]) {
   box-shadow: none !important;
 }
 
