@@ -144,11 +144,14 @@ export function AreaAddButton({ zone, onAdd, className = '', style }: {
   )
 }
 
-function AddList({ zone, anchor, onAdd, onClose }: {
+/** Checkpoint 86: exported for option 4's toolbar Add, which opens it
+ *  upward from the toolbar (`above`) and adds to the sidebar. */
+export function AddList({ zone, anchor, onAdd, onClose, above = false }: {
   zone: ShellZone
   anchor: React.RefObject<HTMLButtonElement | null>
   onAdd: (id: string) => void
   onClose: () => void
+  above?: boolean
 }) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -179,7 +182,7 @@ function AddList({ zone, anchor, onAdd, onClose }: {
     const r = anchor.current?.getBoundingClientRect()
     if (!r) return
     const W = 260, GAP = 6
-    if (zone === 'bottom') {
+    if (zone === 'bottom' || above) {
       setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - W - 8)), bottom: window.innerHeight - r.top + GAP, maxHeight: Math.min(360, r.top - GAP - 8) })
     } else if (zone === 'top') {
       // At the bar's right end, its right edge lines up with the "+".
@@ -192,7 +195,7 @@ function AddList({ zone, anchor, onAdd, onClose }: {
         ? { left, top: r.top, maxHeight: Math.min(360, room) }
         : { left, bottom: window.innerHeight - r.bottom, maxHeight: Math.min(360, r.bottom - 8) })
     }
-  }, [anchor, zone])
+  }, [anchor, zone, above])
   const placed = pos !== null
   useEffect(() => { if (placed) inputRef.current?.focus() }, [placed])
   // A press outside closes it.

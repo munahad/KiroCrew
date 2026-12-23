@@ -131,6 +131,7 @@ import './shell/chromeA.css'
 import { HoverLabels } from './shell/layout/hoverLabels'
 import { DragGhost } from './shell/layout/dragGhost'
 import { DragOnlyBar, PageHideZone, usePageStandIn } from './shell/layout/dragOnlyEdit'
+import { ToolbarEditBar } from './shell/layout/toolbarEdit'
 import { LayoutItemKeyboard } from './shell/layout/keyboardMove'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
@@ -1233,6 +1234,7 @@ export default function App() {
       {!isMobile && <HoverLabels />}
       {!isMobile && <DragGhost />}
       {!isMobile && !focusActive && <DragOnlyBar />}
+      {!isMobile && !focusActive && <ToolbarEditBar />}
       {/* Checkpoint 66 (note 38): "Added to sidebar · Undo" after a menu's Add to sidebar. */}
       <SidebarAddedNotice />
       {!isMobile && !focusActive && <LayoutItemKeyboard />}

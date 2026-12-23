@@ -19,7 +19,7 @@ import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { noteRemoved, readEditOption, useEditOption } from '../../lib/editOption'
+import { editsOnWindow, noteRemoved, readEditOption, useEditOption } from '../../lib/editOption'
 import {
   MATE_PIN_PREFIX, RAIL_LAYOUT_CHANGED_EVENT, RAIL_LAYOUT_KEY, SESSION_PIN_PREFIX, isEntityPin, removePin, updateRail,
 } from '../../lib/railLayout'
@@ -36,12 +36,13 @@ import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 
-/** True while Edit layout is on and option 1 (on the window) is the one shown. */
+/** True while Edit layout is on and option 1 (on the window) or option 4
+ *  (on the window, with the toolbar) is the one shown. */
 export function useDragOnlyEditing(): boolean {
   const editing = useLayoutEditing()
   const option = useEditOption()
   const phone = useIsMobile()
-  return editing && option === 'drag' && !phone
+  return editing && editsOnWindow(option) && !phone
 }
 
 /** True while the page is replaced by a plain "Page" area: options 1 (on the
@@ -52,7 +53,7 @@ export function usePageStandIn(): boolean {
   const editing = useLayoutEditing()
   const option = useEditOption()
   const phone = useIsMobile()
-  return editing && (option === 'drag' || option === 'panel') && !phone
+  return editing && (editsOnWindow(option) || option === 'panel') && !phone
 }
 
 /* ── A snapshot of every layout store (a cancelled keyboard move) ── */
@@ -73,6 +74,10 @@ const STORES: readonly [key: string, event: string][] = [
   ['mc-bar-item-style', 'mc:bar-item-style-changed'],
   ['mc-search-style', 'mc:search-style-changed'],
 ]
+
+/** Every layout store's change event, for an editor that follows every
+ *  change (option 4's Undo and Redo). */
+export const LAYOUT_STORE_EVENTS: readonly string[] = [...new Set(STORES.map(([, e]) => e))]
 
 /** The whole layout as stored now, to put back exactly (Escape during a
  *  keyboard move). */
@@ -122,7 +127,7 @@ export function layoutItemLabel(id: string): string {
    Undoing a move puts that item back where it was before that move. */
 interface Removed { id: string; label: string; spot: ItemSpot | null; at: number; kind: 'removed' | 'moved' }
 let changeSeq = 0
-const UNDO_EVENT = 'mc:layout-removed-stack'
+export const UNDO_EVENT = 'mc:layout-removed-stack'
 let removedStack: Removed[] = []
 function setRemovedStack(next: Removed[]): void {
   removedStack = next
@@ -233,7 +238,10 @@ const UNDO_MS = 10_000
  *  where it was on Done (WCAG 2.4.3 Focus Order); every move, removal, add and
  *  Reset is read out through a live region (4.1.3 Status Messages). */
 export function DragOnlyBar() {
-  const on = useDragOnlyEditing()
+  // Option 1 only: option 4 shows its toolbar instead (toolbarEdit.tsx).
+  const onWindow = useDragOnlyEditing()
+  const option = useEditOption()
+  const on = onWindow && option === 'drag'
   const railWidth = useRailWidth()
   const announcement = useLayoutAnnouncement()
   const held = useHeldItem()

@@ -28,7 +28,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, Ch
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
-import { useEditOption } from '../../lib/editOption'
+import { editsOnWindow, useEditOption } from '../../lib/editOption'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
 import { insertPin, isDemoApp, type RailGroup, updateRail } from '../../lib/railLayout'
@@ -373,8 +373,8 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   const option = useEditOption()
   const phone = useIsMobile()
   const heldId = useHeldItem()
-  const above = useStripAbove(editing && option === 'drag' && !phone && inline && !inRow && zone === 'bottom' && !isHeaderId(id))
-  if (!editing || option !== 'drag' || phone || isHeaderId(id)) return null
+  const above = useStripAbove(editing && editsOnWindow(option) && !phone && inline && !inRow && zone === 'bottom' && !isHeaderId(id))
+  if (!editing || !editsOnWindow(option) || phone || isHeaderId(id)) return null
   const inBar = zone === 'top' || zone === 'bottom'
   const keys = inBar ? (['ArrowLeft', 'ArrowRight'] as const) : (['ArrowUp', 'ArrowDown'] as const)
   const icons = inBar ? [ChevronLeft, ChevronRight] : [ChevronUp, ChevronDown]

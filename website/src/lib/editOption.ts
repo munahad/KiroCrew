@@ -6,6 +6,9 @@
  *   1. drag   — drag only, no Edit layout panel.
  *   2. panel  — the current in-place editing with the floating panel.
  *   3. preview — a separate edit mode on a small preview of the layout.
+ *   4. toolbar — option 1 on the window, with a bottom toolbar (Add, Remove,
+ *                Choose template, Undo, Redo, Cancel, Save) in place of its
+ *                hint bar (checkpoint 86).
  *
  * Stored per browser so a reload keeps the option under review.
  */
@@ -13,12 +16,15 @@ import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 
-export type EditOption = 'drag' | 'panel' | 'preview'
-export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview']
+export type EditOption = 'drag' | 'panel' | 'preview' | 'toolbar'
+export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview', 'toolbar']
+
+/** Options 1 and 4 edit the real window the same way; only their bar differs. */
+export const editsOnWindow = (o: EditOption) => o === 'drag' || o === 'toolbar'
 
 /** Checkpoint 65 (note 36): option 2 moved to the band's "Older
  *  explorations" menu. The band's own switch shows these two. */
-export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview']
+export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview', 'toolbar']
 export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['panel']
 
 const KEY = 'mc-layout-edit-option'
@@ -320,4 +326,41 @@ export function usePreviewSide(): PreviewSide {
     }
   }, [])
   return side
+}
+
+/* ── Option 4's keyboard help (prototype band, checkpoint 86) ──
+ *   under — the keyboard line under the toolbar, always shown.
+ *   icon  — behind a "?" button in the toolbar, in a small popover.
+ *   sheet — a "?" button (and the ? key) open a keyboard help sheet, and a
+ *           short hint shows beside an item when keyboard focus lands on it.
+ *   none  — not shown (screen readers still hear each item's hint).
+ */
+export type KbdHelp = 'under' | 'icon' | 'sheet' | 'none'
+export const KBD_HELPS: readonly KbdHelp[] = ['under', 'icon', 'sheet', 'none']
+const KBD_HELP_KEY = 'mc-layout-kbd-help'
+const KBD_HELP_EVENT = 'mc:layout-kbd-help-changed'
+
+export function readKbdHelp(): KbdHelp {
+  const v = safeGetItem(KBD_HELP_KEY)
+  return (KBD_HELPS as readonly unknown[]).includes(v) ? (v as KbdHelp) : 'under'
+}
+
+export function setKbdHelp(v: KbdHelp): void {
+  if (v === readKbdHelp()) return
+  safeSetItem(KBD_HELP_KEY, v)
+  window.dispatchEvent(new Event(KBD_HELP_EVENT))
+}
+
+export function useKbdHelp(): KbdHelp {
+  const [v, setV] = useState(readKbdHelp)
+  useEffect(() => {
+    const sync = () => setV(readKbdHelp())
+    window.addEventListener(KBD_HELP_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(KBD_HELP_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+  return v
 }
