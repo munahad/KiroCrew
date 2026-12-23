@@ -29,7 +29,9 @@ export const showsToolbar = (o: EditOption) => o === 'toolbar' || o === 'quiet'
 
 /** Checkpoint 65 (note 36): option 2 moved to the band's "Older
  *  explorations" menu. The band's own switch shows these two. */
-export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview', 'toolbar', 'quiet']
+// Checkpoint 89: the three on-the-window options side by side (1a, 1b, 1c),
+// then the preview (2).
+export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'toolbar', 'quiet', 'preview']
 export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['panel']
 
 const KEY = 'mc-layout-edit-option'
