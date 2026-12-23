@@ -35,7 +35,7 @@ import { shellItemMeta } from './shellItems'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
-import { TemplateMenu } from './toolbarEdit'
+import { TemplateMenu, notePickedReset } from './toolbarEdit'
 import { Lock } from 'lucide-react'
 
 /** True while Edit layout is on and option 1 (on the window) or option 4
@@ -349,6 +349,7 @@ export function DragOnlyBar() {
   const reset = () => {
     resetShellLayout(); clearBarStyles(); clearSidebarRows()
     clearRemovedStack()
+    notePickedReset()
     announceLayout(i18nT('nav.layout_reset_done'))
   }
   return (

@@ -5724,7 +5724,8 @@
     "layout_tb_tpl_chat": "Chat focused",
     "layout_edit_theme_label": "Test: theme",
     "layout_edit_theme_dark": "Dark",
-    "layout_edit_theme_light": "Light"
+    "layout_edit_theme_light": "Light",
+    "layout_tb_tpl_edited": "{{name}} (edited)"
   },
   "pages": {
     "mcpPage": {

@@ -35,13 +35,13 @@
  * Keyboard help is a prototype-band switch (lib/editOption.ts KbdHelp).
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ChevronDown, CircleHelp, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, CircleHelp, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { OverlayPortal } from '../../components/overlayRoot'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu'
 import { i18nT } from '../../i18n/t'
 import { useRailWidth } from '../../hooks/useRailWidth'
@@ -56,7 +56,7 @@ import {
   NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import {
   LAYOUT_STORE_EVENTS, UNDO_EVENT, clearRemovedStack, hideFromCanvas, layoutItemLabel, readRemovedStack, restoreLayout, snapshotLayout,
@@ -149,35 +149,120 @@ function readSavedTemplates(): SavedTemplate[] {
 }
 const writeSavedTemplates = (list: SavedTemplate[]) => safeSetItem(TEMPLATES_KEY, JSON.stringify(list))
 
-/** Checkpoint 92: option 1a's "Choose template", beside its Reset to
- *  default. The toolbar's menu without Reset (1a has its own button). A
- *  pick changes the window at once; 1a's per-change Undo is cleared, as
- *  Reset does, because a template is not one of its changes. */
-export function TemplateMenu() {
+/* ── The picked template (checkpoint 93) ──
+   The template button shows the last picked template's name, and the menu
+   checks it. The layout as it stood just after the pick is kept with it, so
+   a later change shows as "<name> (edited)". Nothing picked yet: "Choose
+   template". Reset to default is the Developer classic layout, so it shows
+   that name. Kept in this browser; shared by 1a, 1b and 1c. */
+interface PickedTemplate { name: string; layout: LayoutSnapshot | null }
+const PICKED_KEY = 'mc-layout-template-picked'
+const PICKED_EVENT = 'mc:layout-template-picked'
+export function readPickedTemplate(): PickedTemplate | null {
+  try {
+    const v = JSON.parse(safeGetItem(PICKED_KEY) ?? 'null') as PickedTemplate | null
+    return v && typeof v.name === 'string' ? v : null
+  } catch {
+    return null
+  }
+}
+export function writePickedTemplate(v: PickedTemplate | null): void {
+  if (v) safeSetItem(PICKED_KEY, JSON.stringify(v)); else safeRemoveItem(PICKED_KEY)
+  window.dispatchEvent(new Event(PICKED_EVENT))
+}
+/** How long after a pick the layout is read as the template's own: the
+ *  sidebar writes its rows just after the stores change. */
+const PICK_SETTLE_MS = 400
+/** Note `name` as picked; its layout is read once the stores settle. */
+function notePicked(name: string): void {
+  writePickedTemplate({ name, layout: null })
+  window.setTimeout(() => {
+    if (readPickedTemplate()?.name === name) writePickedTemplate({ name, layout: snapshotLayout() })
+  }, PICK_SETTLE_MS)
+}
+
+/** The picked template's name and whether the layout changed since. */
+function usePickedTemplate(): { name: string | null; edited: boolean } {
+  const [, bump] = useState(0)
+  useEffect(() => {
+    const sync = () => bump(x => x + 1)
+    const events = [PICKED_EVENT, ...LAYOUT_STORE_EVENTS]
+    for (const e of events) window.addEventListener(e, sync)
+    return () => { for (const e of events) window.removeEventListener(e, sync) }
+  }, [])
+  const p = readPickedTemplate()
+  if (!p) return { name: null, edited: false }
+  return { name: p.name, edited: p.layout !== null && !same(snapshotLayout(), p.layout) }
+}
+
+/** Checkpoint 93: which areas the picked template empties for good, so
+ *  edit mode hides them too (1a, 1b, 1c). All in top bar: the sidebar.
+ *  All in sidebar: the top and bottom bars. Only while the area is still
+ *  empty: an item moved back (Add, or ⋯ > Move to) brings it back. */
+export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean } {
+  const { name } = usePickedTemplate()
+  return { sidebar: name === i18nT('nav.layout_tb_tpl_all_top'), bars: name === i18nT('nav.layout_tb_tpl_all_side') }
+}
+
+/** The button's words: "Choose template", "Simplest", "Simplest (edited)". */
+function TemplateButtonLabel() {
+  const { name, edited } = usePickedTemplate()
+  if (!name) return <>{i18nT('nav.layout_tb_template')}</>
+  return <>{edited ? i18nT('nav.layout_tb_tpl_edited', { name }) : name}</>
+}
+
+/** The menu's items, the picked one checked (menuitemradio, aria-checked). */
+function TemplateMenuItems({ onApply, onReset }: { onApply: (name: string, run: () => void) => void; onReset?: () => void }) {
+  const { name } = usePickedTemplate()
   const saved = readSavedTemplates()
+  const item = (key: string, label: string, run: () => void) => (
+    <DropdownMenuRadioItem key={key} value={label} onSelect={() => onApply(label, run)}>
+      <span className="flex w-4 shrink-0 justify-center">{name === label && <Check size={14} aria-hidden="true" />}</span>
+      {label}
+    </DropdownMenuRadioItem>
+  )
+  return (
+    <>
+      <DropdownMenuRadioGroup value={name ?? ''}>
+        {BUILTIN_TEMPLATES.map(t => item(t.key, i18nT(t.nameKey), t.apply))}
+        {saved.map(t => item(`saved-${t.name}`, t.name, () => restoreLayout(t.layout)))}
+      </DropdownMenuRadioGroup>
+      {onReset && <>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onReset}><span className="w-4 shrink-0" />{i18nT('nav.rail_reset')}</DropdownMenuItem>
+      </>}
+    </>
+  )
+}
+
+/** Name of the template Reset to default matches. */
+const RESET_NAME_KEY = 'nav.layout_tb_tpl_classic'
+
+/** Checkpoint 92: option 1a's template menu, beside its Reset to default
+ *  (so no Reset inside). A pick clears 1a's Undo list, as Reset does. */
+export function TemplateMenu() {
   const apply = (name: string, run: () => void) => {
     run()
     clearRemovedStack()
+    notePicked(name)
     announceLayout(i18nT('nav.layout_tb_tpl_applied', { name }))
   }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Btn data-testid="layout-1a-template">
-          {i18nT('nav.layout_tb_template')}<ChevronDown size={14} aria-hidden="true" />
+          <TemplateButtonLabel /><ChevronDown size={14} aria-hidden="true" />
         </Btn>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="min-w-[200px]">
-        {BUILTIN_TEMPLATES.map(t => (
-          <DropdownMenuItem key={t.key} onSelect={() => apply(i18nT(t.nameKey), t.apply)}>{i18nT(t.nameKey)}</DropdownMenuItem>
-        ))}
-        {saved.map(t => (
-          <DropdownMenuItem key={`saved-${t.name}`} onSelect={() => apply(t.name, () => restoreLayout(t.layout))}>{t.name}</DropdownMenuItem>
-        ))}
+        <TemplateMenuItems onApply={apply} />
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
+
+/** 1a's Reset to default names the template it matches (checkpoint 93). */
+export const notePickedReset = () => notePicked(i18nT(RESET_NAME_KEY))
 
 /* ── Undo and Redo over whole-layout snapshots ── */
 
@@ -437,6 +522,9 @@ export function ToolbarEditBar() {
   const helpRef = useRef<HTMLButtonElement>(null)
   const returnTo = useRef<HTMLElement | null>(null)
 
+  // The picked template as it stood when editing opened, for Cancel.
+  const pickedOnOpen = useRef<PickedTemplate | null>(null)
+  useEffect(() => { if (on) pickedOnOpen.current = readPickedTemplate() }, [on])
   const leave = useCallback(() => {
     clearRemovedStack()
     setLayoutEditing(false)
@@ -570,6 +658,7 @@ export function ToolbarEditBar() {
   const removeName = selected ? i18nT('nav.layout_tb_remove_item', { item: layoutItemLabel(selected) }) : i18nT('nav.layout_tb_remove')
   const applyTemplate = (name: string, apply: () => void) => {
     hist.step(apply)
+    notePicked(name)
     announceLayout(i18nT('nav.layout_tb_tpl_applied', { name }))
   }
   const menuCls = 'min-w-[200px]'
@@ -641,18 +730,14 @@ export function ToolbarEditBar() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Btn data-tb="" className="h-8 px-3" data-testid="layout-tb-template">
-                {i18nT('nav.layout_tb_template')}<ChevronDown size={14} aria-hidden="true" />
+                <TemplateButtonLabel /><ChevronDown size={14} aria-hidden="true" />
               </Btn>
             </DropdownMenuTrigger>
             <DropdownMenuContent side="top" align="start" className={menuCls} onCloseAutoFocus={e => e.preventDefault()}>
-              {BUILTIN_TEMPLATES.map(t => (
-                <DropdownMenuItem key={t.key} onSelect={() => applyTemplate(i18nT(t.nameKey), t.apply)}>{i18nT(t.nameKey)}</DropdownMenuItem>
-              ))}
-              {saved.map(t => (
-                <DropdownMenuItem key={`saved-${t.name}`} onSelect={() => applyTemplate(t.name, () => restoreLayout(t.layout))}>{t.name}</DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => { hist.step(resetAll); announceLayout(i18nT('nav.layout_reset_done')) }}>{i18nT('nav.rail_reset')}</DropdownMenuItem>
+              <TemplateMenuItems
+                onApply={applyTemplate}
+                onReset={() => { hist.step(resetAll); notePickedReset(); announceLayout(i18nT('nav.layout_reset_done')) }}
+              />
             </DropdownMenuContent>
           </DropdownMenu>
           <span role="separator" aria-orientation="vertical" className="mx-1 h-5 w-px bg-border-strong" />
@@ -724,7 +809,7 @@ export function ToolbarEditBar() {
       <Modal open={discardOpen} onClose={() => setDiscardOpen(false)} title={i18nT('nav.layout_tb_discard_title')} maxWidth={440}
         footer={<>
           <Btn autoFocus onClick={() => setDiscardOpen(false)} data-testid="layout-tb-keep">{i18nT('nav.layout_tb_keep')}</Btn>
-          <Btn danger onClick={() => { setDiscardOpen(false); hist.discard(); leave() }} data-testid="layout-tb-discard">{i18nT('nav.layout_tb_discard')}</Btn>
+          <Btn danger onClick={() => { setDiscardOpen(false); hist.discard(); writePickedTemplate(pickedOnOpen.current); leave() }} data-testid="layout-tb-discard">{i18nT('nav.layout_tb_discard')}</Btn>
         </>}>
         <p className="m-0 text-sm text-text">{i18nT('nav.layout_tb_discard_body')}</p>
       </Modal>

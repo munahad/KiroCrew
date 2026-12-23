@@ -131,7 +131,8 @@ import './shell/chromeA.css'
 import { HoverLabels } from './shell/layout/hoverLabels'
 import { DragGhost } from './shell/layout/dragGhost'
 import { DragOnlyBar, PageHideZone, usePageStandIn } from './shell/layout/dragOnlyEdit'
-import { ToolbarEditBar } from './shell/layout/toolbarEdit'
+import { ToolbarEditBar, usePickedTemplateHides } from './shell/layout/toolbarEdit'
+import { editsOnWindow, useEditOption } from './lib/editOption'
 import { QuietEditLayer } from './shell/layout/quietEdit'
 import { LayoutItemKeyboard } from './shell/layout/keyboardMove'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
@@ -474,7 +475,12 @@ export default function App() {
   const layoutEditing = useLayoutEditing()
   // Drawn when anything is placed in it (items or widgets), or while editing.
   const bottomBarHasContent = useBarHasContent('bottom')
-  const showBottomBar = bottomBarHasContent || layoutEditing
+  // Checkpoint 93: in options 1a, 1b and 1c, an area the picked "All in"
+  // template emptied stays hidden in edit mode too, while it is empty.
+  const editOption = useEditOption()
+  const templateHides = usePickedTemplateHides()
+  const hideEmptyInEdit = layoutEditing && editsOnWindow(editOption)
+  const showBottomBar = bottomBarHasContent || (layoutEditing && !(hideEmptyInEdit && templateHides.bars))
   // Checkpoint 56: the top bar and the sidebar hide too when empty, outside
   // edit mode (desktop). While editing they come back as empty drop areas.
   const topHasContent = useAreaHasContent('top')
@@ -507,8 +513,8 @@ export default function App() {
   // While editing, the middle row gives up the Edit layout panel's width, so the
   // docked panel never covers the page (the top and bottom bars stay full width).
   const editRoom = layoutEditing && !isMobile && !focusActive
-  const hideTop = !isMobile && !focusActive && !layoutEditing && !topHasContent
-  const hideNav = !isMobile && !focusActive && !layoutEditing && !sidebarHasContent
+  const hideTop = !isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.bars)) && !topHasContent
+  const hideNav = !isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.sidebar)) && !sidebarHasContent
   // Design exploration (checkpoint 58): chrome treatment A, Shared frame. The
   // frame follows the layout: chromeA.css insets the page panel where an area
   // is hidden or empty (data-chrome-no-*). Checkpoint 65 (note 17): edit mode
