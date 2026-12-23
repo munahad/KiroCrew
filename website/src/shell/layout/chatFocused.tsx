@@ -76,6 +76,9 @@ export function ChatFocusedLauncher({ shell }: { shell: AppShell }) {
   // Picking an item that is an action (New session, Terminal) closes it too.
   const onPanelClick = (e: React.MouseEvent) => {
     const t = e.target as Element
+    // Checkpoint 95: Account & Settings opens its own menu; the sidebar stays
+    // open under it (picking Edit layout or a page from that menu closes it).
+    if (t.closest('[data-you-row]')) return
     if (t.closest('a[href], [data-rail-item], [data-nav-id]')) window.setTimeout(() => setOpen(false), 0)
   }
 
@@ -106,7 +109,7 @@ export function ChatFocusedLauncher({ shell }: { shell: AppShell }) {
             id={PANEL_ID}
             data-testid="chat-focused-sidebar"
             onClick={onPanelClick}
-            className={`fixed bottom-0 left-0 z-[94] flex flex-col pt-2 transition-transform duration-[180ms] ease-out motion-reduce:transition-none ${shown ? 'translate-x-0' : '-translate-x-full'}`}
+            className={`fixed bottom-0 left-0 z-[94] flex flex-col pb-2 pt-2 transition-transform [&>nav]:flex-1 [&>nav]:min-h-0 duration-[180ms] ease-out motion-reduce:transition-none ${shown ? 'translate-x-0' : '-translate-x-full'}`}
             style={{ width, top: 'var(--edit-band-h, 36px)' }}
           >
             {/* Always drawn expanded: it opens to show every item by name. */}

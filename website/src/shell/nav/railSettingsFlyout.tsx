@@ -174,6 +174,19 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         aria-label={i18nT('nav.profile_menu_label')}
         // A press on the avatar itself is its own toggle, not an outside click.
         onInteractOutside={e => { if (anchor.current?.contains(e.target as Node)) e.preventDefault() }}
+        // Checkpoint 95: a WAI-ARIA menu moves with Up, Down, Home and End,
+        // so Edit layout is reachable by keyboard (it only had Tab).
+        onKeyDown={e => {
+          const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
+          if (!keys.includes(e.key)) return
+          const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(x => !x.hasAttribute('disabled') && x.offsetParent !== null)
+          if (!items.length) return
+          e.preventDefault()
+          const i = items.indexOf(document.activeElement as HTMLElement)
+          const to = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+            : e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+          items[to]?.focus()
+        }}
       >
         {/* Who you are, before what you can do. */}
         <div className="flex items-center gap-2.5 px-2.5 py-2">
