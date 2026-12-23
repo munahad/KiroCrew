@@ -46,10 +46,13 @@ import {
 import { i18nT } from '../../i18n/t'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { useEditOption, useKbdHelp } from '../../lib/editOption'
+import { showsToolbar, useEditOption, useKbdHelp } from '../../lib/editOption'
 import { clearBarStyles } from '../../lib/barGrid'
-import { clearSidebarRows } from '../../lib/sidebarGrid'
+import { clearSidebarRows, readSidebarRowCount, writeSidebarRowsMap } from '../../lib/sidebarGrid'
+import { placeInGroup } from '../../lib/barGroups'
+import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NEW_SESSION_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
   NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
@@ -81,6 +84,11 @@ function resetAll(): void {
  *  Not in the table, so kept: Back and forward, the Crews switcher, status,
  *  focus mode, Library and the pinned sample apps. Phone and Customize are
  *  already in the You menu in the prototype ("Hide (settings)"). */
+/** What the shipped layout puts in the sidebar, top to bottom (pages, the
+ *  Apps group, the terminal, You), and in the top bar. */
+const SHIPPED_SIDEBAR = ['chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, PROFILE_ITEM]
+const SHIPPED_BARS = [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM]
+
 const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => void }[] = [
   {
     key: 'simplest', nameKey: 'nav.layout_tb_tpl_simplest', apply: () => {
@@ -92,6 +100,40 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
     },
   },
   { key: 'classic', nameKey: 'nav.layout_tb_tpl_classic', apply: resetAll },
+  // Checkpoint 87. The shipped layout's items, all moved to one place.
+  // Bars draw their items icon only (lib/barGrid.ts), so a full top bar fits
+  // at 1440px; what does not fit goes to the bar's "More".
+  {
+    key: 'all-top', nameKey: 'nav.layout_tb_tpl_all_top', apply: () => {
+      resetAll()
+      // The logo too, first in the top bar, so the sidebar is left empty.
+      placeInGroup('top', LOGO_ITEM)
+      for (const id of SHIPPED_SIDEBAR) placeInGroup('top', id)
+    },
+  },
+  {
+    key: 'all-side', nameKey: 'nav.layout_tb_tpl_all_side', apply: () => {
+      resetAll()
+      for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
+    },
+  },
+  // From the Chat focused spec (docs/chat-focused-template-spec.md, section 5):
+  // an empty top bar; the sidebar has the logo, New session, Search and
+  // Sessions, and at its foot Crews, status, the bell and You. Everything
+  // else is hidden (Add brings it back).
+  {
+    key: 'chat', nameKey: 'nav.layout_tb_tpl_chat', apply: () => {
+      resetAll()
+      for (const id of ['members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS, HISTORY_ITEM, FOCUS_ITEM, TERMINAL_ITEM]) moveItem(id, null)
+      for (const id of [NEW_SESSION_ITEM, SEARCH_ITEM, REMOTE_ITEM, STATUS_ITEM, NOTIFY_ITEM]) moveItem(id, 'sidebar')
+      // The spec's order: three rows at the top, four at the foot.
+      const n = readSidebarRowCount()
+      writeSidebarRowsMap({
+        [NEW_SESSION_ITEM]: 0, [SEARCH_ITEM]: 1, chat: 2,
+        [REMOTE_ITEM]: n - 4, [STATUS_ITEM]: n - 3, [NOTIFY_ITEM]: n - 2, [PROFILE_ITEM]: n - 1,
+      })
+    },
+  },
 ]
 
 interface SavedTemplate { name: string; layout: LayoutSnapshot }
@@ -337,7 +379,7 @@ const iconBtn = 'h-8 w-8 justify-center border-transparent px-0 aria-disabled:cu
 export function ToolbarEditBar() {
   const onWindow = useDragOnlyEditing()
   const option = useEditOption()
-  const on = onWindow && option === 'toolbar'
+  const on = onWindow && showsToolbar(option)
   const railWidth = useRailWidth()
   const announcement = useLayoutAnnouncement()
   const kbdHelp = useKbdHelp()

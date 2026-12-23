@@ -53,7 +53,8 @@ export function usePageStandIn(): boolean {
   const editing = useLayoutEditing()
   const option = useEditOption()
   const phone = useIsMobile()
-  return editing && (editsOnWindow(option) || option === 'panel') && !phone
+  // Option 5 keeps the real page, blurred behind a lock (quietEdit.tsx).
+  return editing && ((editsOnWindow(option) && option !== 'quiet') || option === 'panel') && !phone
 }
 
 /* ── A snapshot of every layout store (a cancelled keyboard move) ── */

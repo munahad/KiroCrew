@@ -9,6 +9,9 @@
  *   4. toolbar — option 1 on the window, with a bottom toolbar (Add, Remove,
  *                Choose template, Undo, Redo, Cancel, Save) in place of its
  *                hint bar (checkpoint 86).
+ *   5. quiet   — option 4 with a quiet look: the window looks as it does
+ *                outside edit mode, the page is blurred behind a lock, and
+ *                items show a handle only on hover or focus (checkpoint 87).
  *
  * Stored per browser so a reload keeps the option under review.
  */
@@ -16,15 +19,17 @@ import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 
-export type EditOption = 'drag' | 'panel' | 'preview' | 'toolbar'
-export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview', 'toolbar']
+export type EditOption = 'drag' | 'panel' | 'preview' | 'toolbar' | 'quiet'
+export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview', 'toolbar', 'quiet']
 
 /** Options 1 and 4 edit the real window the same way; only their bar differs. */
-export const editsOnWindow = (o: EditOption) => o === 'drag' || o === 'toolbar'
+export const editsOnWindow = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
+/** Options 4 and 5 show the bottom toolbar. */
+export const showsToolbar = (o: EditOption) => o === 'toolbar' || o === 'quiet'
 
 /** Checkpoint 65 (note 36): option 2 moved to the band's "Older
  *  explorations" menu. The band's own switch shows these two. */
-export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview', 'toolbar']
+export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'preview', 'toolbar', 'quiet']
 export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['panel']
 
 const KEY = 'mc-layout-edit-option'
@@ -126,6 +131,8 @@ export function useGridStyle(): GridStyle {
   // Tiles uses the minimal look on the canvas: no grid, just the landing
   // line and the space the item takes (its area outlines stay, see layoutZones).
   // With Tiles off (TILES_ENABLED), option 2 always follows List: drafting.
+  // Option 5 is quiet: always the gridless look.
+  if (option === 'quiet') return 'minimal'
   return option === 'panel' ? (panelStyle === 'tiles' ? 'minimal' : 'drafting') : style
 }
 

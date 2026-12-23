@@ -132,6 +132,7 @@ import { HoverLabels } from './shell/layout/hoverLabels'
 import { DragGhost } from './shell/layout/dragGhost'
 import { DragOnlyBar, PageHideZone, usePageStandIn } from './shell/layout/dragOnlyEdit'
 import { ToolbarEditBar } from './shell/layout/toolbarEdit'
+import { QuietEditLayer } from './shell/layout/quietEdit'
 import { LayoutItemKeyboard } from './shell/layout/keyboardMove'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
@@ -1231,6 +1232,7 @@ export default function App() {
       {!isMobile && !focusActive && <LayoutZoneOutlines />}
       {/* Design exploration, option 1 (drag only): drop on the page to hide. */}
       {!isMobile && !focusActive && <PageHideZone />}
+      {!isMobile && !focusActive && <QuietEditLayer />}
       {!isMobile && <HoverLabels />}
       {!isMobile && <DragGhost />}
       {!isMobile && !focusActive && <DragOnlyBar />}

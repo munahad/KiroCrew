@@ -91,7 +91,9 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = f
         // (note 62); the browser's own link drag is held back so it cannot start first.
         onDragStartCapture={light ? e => e.preventDefault() : undefined}
         onPointerDown={light ? onLightPointerDown : undefined}
-        onKeyDown={light ? onLightKey : undefined}
+        // Checkpoint 87: in edit mode the keyboard path from `kbd` (Space, arrows,
+        // Delete, Shift+F10). This prop used to replace it with `undefined`.
+        onKeyDown={light ? onLightKey : 'onKeyDown' in kbd ? kbd.onKeyDown : undefined}
         className={`absolute inset-0 flex items-center outline-none ${
           chip ? 'rounded-md border border-border bg-bg' : ''} ${
           faded ? 'opacity-40' : ''
