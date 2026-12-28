@@ -41,7 +41,7 @@ import {
   updateRail, type RailGroup,
 } from '../../lib/railLayout'
 import {
-  SHELL_ITEM_MIME, CREW_BOARD_ITEM, NEW_SESSION_ITEM, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  SHELL_ITEM_MIME, CREW_BOARD_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   setLayoutWindowLocked, setSearchStyle, useLayoutAnnouncement, useSearchStyle, useShellPlacement, zoneOf, type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
 import { clearBarStyles, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
@@ -99,6 +99,7 @@ function categoryOf(id: string): Exclude<Category, 'all'> {
   // The two sample pinned apps read as installed apps (Yours).
   // The Crew Board shortcut (checkpoint 66) is a page.
   if (id === CREW_BOARD_ITEM) return 'pages'
+  if (id === NEW_BOT_ITEM) return 'tools'
   return isAppNavId(id) || isDemoApp(id) || isSampleExtra(id) || APP_STORE_IDS.has(id) ? 'apps' : 'pages'
 }
 /** The panel's two columns: what comes with every Crew, and what this person

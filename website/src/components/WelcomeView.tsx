@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { readPickedName } from '../shell/layout/pickedTemplate'
 import {
   Activity, Clock, Code2, Compass, Eye, FileText, ListChecks, Search, Sparkles, type LucideIcon,
 } from 'lucide-react'
@@ -104,9 +105,12 @@ function SuggestedCards({ setInput, tryTodayCount = 0 }: { setInput: (v: string)
   const all = served.length ? served : fallbackSuggestions
   // Only the LAST card gives way to the Try today entry; the personal
   // suggestions before it stay exactly as they are.
-  const cards: Array<Suggestion & { entry?: true }> = tryTodayCount > 0
+  const cardsAll: Array<Suggestion & { entry?: true }> = tryTodayCount > 0
     ? [...all.slice(0, -1), { text: i18nT('milestones.try_today_entry', { count: tryTodayCount }), kind: 'general', entry: true }]
     : all
+  // Design exploration (checkpoint 102): "First experience - sessions" starts
+  // with 3 starter cards.
+  const cards = readPickedName() === i18nT('nav.layout_tb_tpl_first_sessions') ? cardsAll.slice(0, 3) : cardsAll
 
   return (
     // Short wide windows (under 600px tall, 640px+ wide) show the compact one-line

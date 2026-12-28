@@ -82,7 +82,9 @@ export const FEATURE2_ITEM = 'demo-tool:feature-2'
 /** Checkpoint 66 (note 39): the Crew Board as a page shortcut. Like the
  *  extras below it is Not shown to start and in the sidebar only once added. */
 export const CREW_BOARD_ITEM = 'shortcut:crew-board'
-export const SAMPLE_EXTRA_IDS: readonly string[] = [...SAMPLE_EXTRA_APPS, FEATURE2_ITEM, CREW_BOARD_ITEM]
+/** Checkpoint 102: opens the Bots page's create card (First experience - bots). */
+export const NEW_BOT_ITEM = 'shortcut:new-bot'
+export const SAMPLE_EXTRA_IDS: readonly string[] = [...SAMPLE_EXTRA_APPS, FEATURE2_ITEM, CREW_BOARD_ITEM, NEW_BOT_ITEM]
 export const isSampleExtra = (id: string) => SAMPLE_EXTRA_IDS.includes(id)
 /** Items that are already in the You menu, so no list offers them (no
  *  duplicated features): Connect your phone and Send feedback. */

@@ -33,7 +33,7 @@ import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
 import { insertPin, isDemoApp, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
+  CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
   setSearchStyle, setSidebarMembership, useLayoutEditing, useSearchStyle, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
 import { appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
@@ -643,7 +643,7 @@ function LayoutItemMenu() {
     } })
   }
   // A sample pinned app in the sidebar is unpinned rather than removed (it goes to the "+" list).
-  const unpin = m.zone === 'sidebar' && (isDemoApp(m.id) || isSampleExtra(m.id)) && m.id !== FEATURE2_ITEM && m.id !== CREW_BOARD_ITEM
+  const unpin = m.zone === 'sidebar' && (isDemoApp(m.id) || isSampleExtra(m.id)) && m.id !== FEATURE2_ITEM && m.id !== CREW_BOARD_ITEM && m.id !== NEW_BOT_ITEM
   if (!isHeaderId(m.id) && canRemove(m.id)) items.push({ key: 'hide', label: i18nT(unpin ? 'nav.layout_unpin_sidebar' : 'nav.layout_kbd_remove'), run: () => hideFromCanvas(m.id, m.label) })
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {

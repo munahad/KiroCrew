@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient, type QueryState } from '@tanstack/react-query'
+import { notifyManager, useQuery, useQueryClient, type QueryState } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { parseKiroUsagePayload, kiroUsageRefetchInterval, type KiroUsageState } from '../api/kiroUsage'
 import { isKiroHarness, type AcpBackendConfig } from '../api/acpBackend'
@@ -73,7 +73,8 @@ export function useKiroAccountReading() {
   // spinner in between. The snapshot is the parsed reading (kept by reference
   // while unchanged) or a string, so an unchanged poll re-renders nothing.
   const kiroUsageSettled = useSyncExternalStore(
-    useCallback(onChange => queryClient.getQueryCache().subscribe(onChange), [queryClient]),
+    // Through React Query's batch, as useQueryIsFetching (cp99 test C1).
+    useCallback(onChange => { const notify = notifyManager.batchCalls(onChange); return queryClient.getQueryCache().subscribe(() => notify()) }, [queryClient]),
     () => settledKiroUsage(queryClient.getQueryState<KiroUsageState>(KIRO_USAGE_KEY)),
   )
   // ONE derivation feeds both the capsule segment and the account modal, so the

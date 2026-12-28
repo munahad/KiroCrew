@@ -164,7 +164,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const footAt = ids.findIndex(isFootItem)
   const drawIds = tools.length === 0 ? ids
     : footAt < 0 ? [...ids, ...tools] : [...ids.slice(0, footAt), ...tools, ...ids.slice(footAt)]
-  const isFoot = (id: string) => isFootItem(id) || tools.includes(id)
+  // Checkpoint 102: a tool row given its own row (New session at the top of
+  // First experience - sessions) sits there, not at the foot.
+  const isFoot = (id: string) => isFootItem(id) || (tools.includes(id) && !(id in rows))
   registerSidebarGroups(groups)
   // Checkpoint 99 (cp98 test F1): gone from screen, its groups go stale.
   useEffect(() => () => forgetSidebarGroups(), [])
@@ -305,7 +307,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Checkpoint 98: a bare sidebar's items close up to its top, however they
   // came in (Add, Move to, a drop); not mid-drag.
   const rowsKey = JSON.stringify(rows)
-  useEffect(() => { if (bare && !hover) packSidebarRows(ids, n) }, [bare, hover, idsKey, rowsKey, n]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (bare && !hover) packSidebarRows(drawIds, n) }, [bare, hover, idsKey, rowsKey, n]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Checkpoint 70: a drag outside Edit layout. `light` is one of this
   // column's rows being moved by the pointer; `nativeLight` a Bot dragged

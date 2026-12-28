@@ -12,13 +12,13 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
 import { isChatRoute } from './routeActive'
 import { RailBrandToggle, RailHeader } from './railChrome'
-import { useBareAreas } from '../layout/pickedTemplate'
+import { isFirstStart, useBareAreas } from '../layout/pickedTemplate'
 import { BarMoveGrip } from '../layout/barMove'
 import { PinnedRailGroups } from './railPins'
 import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useBarEdges, useLayoutEditing, useLogoShown, useWidgetsIn,
+  CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useBarEdges, useLayoutEditing, useLogoShown, useWidgetsIn,
   SAMPLE_BADGES, useFrameStyle, useProfilePlace,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
@@ -342,6 +342,11 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                     badge={<NavBadge navId="apps" collapsed={narrow} appBadges={discoverBadges} />}
                   />
                 )
+                if (id === NEW_BOT_ITEM) {
+                  // Checkpoint 102: opens the Bots page's create card.
+                  const m = demoAppMeta(id)
+                  return <NavItem navId={id} path="/members?create=1" label={label ?? m.label} icon={m.icon} active={false} collapsed={narrow} onClick={closeMobileNav} />
+                }
                 if (id === CREW_BOARD_ITEM) {
                   // Checkpoint 66 (note 39): the board of the session on screen.
                   return <CrewBoardNavRow label={label ?? demoAppMeta(id).label} collapsed={narrow} active={activePath === '/crew-board'} onNavigate={closeMobileNav} />
@@ -379,7 +384,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 // in the sidebar; not a movable item of their own.
                 // Checkpoint 99: a bare sidebar (pickedTemplate.ts) draws Bots
                 // alone, without the starred Bots section under it.
-                if (id === botsHostId && !layoutEditing && !bare) return (
+                if (id === botsHostId && !layoutEditing && (!bare || isFirstStart())) return (
                   <>
                     {renderNavRow(n, label, covered, expanded)}
                     <div className="-mx-2"><DockMatesSection collapsed={narrow} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={() => {}} /></div>

@@ -44,7 +44,8 @@ function writeSidebarRows(m: Rows): void {
 export function packSidebarRows(ids: readonly string[], n: number): boolean {
   const stored = readSidebarRows()
   const at = resolveColumn(ids, stored, n)
-  const order = [...ids].filter(id => !FOOT.has(id) && !isWindowToggle(id)).sort((a, b) => (isHeaderId(a) ? 1 : 0) - (isHeaderId(b) ? 1 : 0) || at[a] - at[b])
+  // A window toggle given a row of its own (New session, checkpoint 102) packs with the rest.
+  const order = [...ids].filter(id => !FOOT.has(id) && (!isWindowToggle(id) || id in stored)).sort((a, b) => (isHeaderId(a) ? 1 : 0) - (isHeaderId(b) ? 1 : 0) || at[a] - at[b])
   const next = { ...stored }
   let moved = false
   order.forEach((id, i) => { if (at[id] !== i || stored[id] !== i) { next[id] = i; moved = moved || at[id] !== i } })

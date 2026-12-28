@@ -8,14 +8,14 @@
 import { crewDisplayName } from '../../components/AgentSelector'
 import { useCallback, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Blocks, Boxes, CalendarCheck, ClipboardCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal, Workflow, Wrench } from 'lucide-react'
+import { Blocks, Boxes, CalendarCheck, ClipboardCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal, UserPlus, Workflow, Wrench } from 'lucide-react'
 
 import CrewAvatar from '../../components/CrewAvatar'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import { getBuiltinSurface, surfaceLabel } from '../../surfaces/registry'
 import { useAppSelector } from '../../store'
-import { CREW_BOARD_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
+import { CREW_BOARD_ITEM, NEW_BOT_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
 import { MATE_PIN_PREFIX, SESSION_PIN_PREFIX } from '../../lib/railLayout'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NavItem } from '../nav/navRow'
@@ -42,6 +42,7 @@ export function shellItemMeta(id: string, size = 16): ShellItemMeta | null {
   if (id === FOCUS_ITEM) return { label: i18nT('app.focus_mode'), icon: <Fullscreen size={size} /> }
   // Checkpoint 66 (note 39): two shortcuts. New session acts; Crew Board is a page.
   if (id === NEW_SESSION_ITEM) return { label: i18nT('nav.layout_new_session'), icon: <SquarePen size={size} /> }
+  if (id === NEW_BOT_ITEM) return { label: i18nT('nav.layout_new_bot'), icon: <UserPlus size={size} />, path: '/members?create=1' }
   if (id === CREW_BOARD_ITEM) return { label: i18nT('nav.layout_crew_board'), icon: <LayoutList size={size} />, path: '/crew-board' }
   if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={size} />, path: '/apps' }
   if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={size} />, path: '/apps/library' }

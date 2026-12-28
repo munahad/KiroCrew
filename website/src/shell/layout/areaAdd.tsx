@@ -32,7 +32,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { isDemoApp, matePinId, readRailLayout, sessionPinId } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, FOCUS_ITEM, groupMenuOf, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
+  CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, FOCUS_ITEM, groupMenuOf, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
   announceLayout, placesOf, readShellPlacement, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
 import { columnIdsOf } from '../../lib/sidebarGrid'
@@ -86,7 +86,7 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   if (terminalOn) add(TERMINAL_ITEM, i18nT('app.terminal'), <SquareTerminal size={16} />, 'tools')
   add(FOCUS_ITEM, i18nT('app.focus_mode'), <Fullscreen size={16} />, 'tools')
   // Checkpoint 66 (note 39): two shortcuts, an action and a page.
-  for (const [id, group] of [[NEW_SESSION_ITEM, 'tools'], [CREW_BOARD_ITEM, 'pages']] as const) {
+  for (const [id, group] of [[NEW_SESSION_ITEM, 'tools'], [NEW_BOT_ITEM, 'tools'], [CREW_BOARD_ITEM, 'pages']] as const) {
     const m = shellItemMeta(id)
     if (m) add(id, m.label, m.icon, group)
   }
@@ -95,7 +95,7 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   if (f2) add(FEATURE2_ITEM, f2.label, f2.icon, 'tools')
   for (const id of readRailLayout().hidden) {
     const m = shellItemMeta(id)
-    if (m) add(id, m.label, m.icon, isDemoApp(id) || isSampleExtra(id) ? (id === FEATURE2_ITEM ? 'tools' : id === CREW_BOARD_ITEM ? 'pages' : 'apps') : 'pages')
+    if (m) add(id, m.label, m.icon, isDemoApp(id) || isSampleExtra(id) ? (id === FEATURE2_ITEM || id === NEW_BOT_ITEM ? 'tools' : id === CREW_BOARD_ITEM ? 'pages' : 'apps') : 'pages')
   }
   // Note 156: Task Runner's clipboard here too, as in the bars and option 3.
   for (const a of shellApps) add(a.id, a.label, a.id === 'projects' ? (shellItemMeta(a.id)?.icon ?? a.icon) : a.icon, 'apps')

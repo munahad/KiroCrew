@@ -33,9 +33,10 @@ export function useBareAreas(): { sidebar: boolean; top: boolean; bottom: boolea
     return () => { window.removeEventListener(PICKED_EVENT, sync); window.removeEventListener('storage', sync) }
   }, [])
   const allTop = name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')
-  const allSide = name === i18nT('nav.layout_tb_tpl_all_side')
+  const allSide = name === i18nT('nav.layout_tb_tpl_all_side') || isFirstStart(name)
   // All in top bar empties the bottom bar too (checkpoint 94).
-  return { sidebar: allTop, top: allSide, bottom: allSide || allTop }
+  // Checkpoint 102: the First experience sidebars hold only their items too.
+  return { sidebar: allTop || isFirstStart(name), top: allSide, bottom: allSide || allTop }
 }
 
 /** Checkpoint 98: the bar an "All in" template is named for, where the
@@ -43,6 +44,11 @@ export function useBareAreas(): { sidebar: boolean; top: boolean; bottom: boolea
 export function allInZone(): 'top' | 'sidebar' | null {
   const name = readPickedName()
   if (name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')) return 'top'
-  if (name === i18nT('nav.layout_tb_tpl_all_side')) return 'sidebar'
+  if (name === i18nT('nav.layout_tb_tpl_all_side') || isFirstStart(name)) return 'sidebar'
   return null
+}
+
+/** Checkpoint 102: the two First experience templates (sidebar only). */
+export function isFirstStart(name: string | null = readPickedName()): boolean {
+  return name === i18nT('nav.layout_tb_tpl_first_sessions') || name === i18nT('nav.layout_tb_tpl_first_bots')
 }

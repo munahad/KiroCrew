@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { notifyManager, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector } from '../../store'
 import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
@@ -81,7 +81,9 @@ export function useRailBadges(approvalCount: number) {
     refetchOnWindowFocus: false,
   })
   const subscribeQueryCache = useCallback(
-    (onStoreChange: () => void) => queryClient.getQueryCache().subscribe(onStoreChange),
+    // Through React Query's batch: the cache can emit while another component
+    // renders (cp99 test C1), as useQueryIsFetching notes.
+    (onStoreChange: () => void) => { const notify = notifyManager.batchCalls(onStoreChange); return queryClient.getQueryCache().subscribe(() => notify()) },
     [queryClient],
   )
   const installedSnapshot = useSyncExternalStore(

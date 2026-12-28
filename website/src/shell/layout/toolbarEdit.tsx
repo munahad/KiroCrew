@@ -51,8 +51,9 @@ import { clearBarStyles } from '../../lib/barGrid'
 import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
+import { withBase } from '../../lib/basePath'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, requestNewChat, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
   LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
@@ -97,6 +98,30 @@ function resetAll(): void {
  *  Apps group, the terminal, You), and in the top bar. */
 const SHIPPED_SIDEBAR = ['chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, PROFILE_ITEM]
 const SHIPPED_BARS = [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM]
+
+/* ── Checkpoint 102: the two First experience templates ── */
+const FIRST_MATE_NAME = 'Mate'
+/** Reset, then keep only the logo, the bell and You (in the sidebar), with
+ *  `hide` and every bar item Not shown. The Crews switcher cannot be Not
+ *  shown, so it sits at the sidebar's foot. */
+function firstStart(hide: readonly string[]): void {
+  resetAll()
+  setFrameStyle('menu')
+  for (const id of [...hide, 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, HISTORY_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM]) moveItem(id, null)
+  moveItem(LOGO_ITEM, 'sidebar')
+  moveItem(NOTIFY_ITEM, 'sidebar')
+  moveItem(REMOTE_ITEM, 'sidebar')
+}
+/** Put rows where they go in the sidebar column (top first). */
+function setSidebarRowsNow(rows: Record<string, number>): void {
+  safeSetItem('mc-sidebar-rows', JSON.stringify(rows))
+  window.dispatchEvent(new Event('mc:sidebar-rows-changed'))
+}
+/** Open a page from outside the router: the router follows popstate. */
+function goTo(path: string): void {
+  window.history.pushState(null, '', withBase(path))
+  window.dispatchEvent(new PopStateEvent('popstate'))
+}
 
 const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => void }[] = [
   {
@@ -143,6 +168,31 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       left.forEach((id, i) => placeInGroup('top', id, 'left', i))
       placeInGroup('top', SEARCH_ITEM, 'center', 0)
       ;[MENU_TOOLS, STATUS_ITEM, NOTIFY_ITEM, PROFILE_ITEM].forEach((id, i) => placeInGroup('top', id, 'right', i))
+    },
+  },
+  // Checkpoint 102 (Muna, docs/new-user-layout-research.md, sketches A and
+  // B): two starts for a new person. One sidebar, few items; everything else
+  // is Not shown, so Edit layout > Add offers it. No bars. The You menu frame
+  // (Settings, Customize, Edit layout, help, Sign out) keeps Edit layout one
+  // click away after Save. No items appearing over time (not part of this).
+  {
+    key: 'first-sessions', nameKey: 'nav.layout_tb_tpl_first_sessions', apply: () => {
+      firstStart(['members', 'schedule', 'artifacts'])
+      moveItem(NEW_SESSION_ITEM, 'sidebar')
+      setSidebarRowsNow({ [NEW_SESSION_ITEM]: 0, chat: 1 })
+      // The page starts on a new chat: the chat box and its starter cards.
+      requestNewChat()
+    },
+  },
+  {
+    key: 'first-bots', nameKey: 'nav.layout_tb_tpl_first_bots', apply: () => {
+      firstStart(['chat', 'schedule', 'artifacts'])
+      // Bots shows the starred Mate under it (production's Bots section),
+      // so the Mate is not pinned a second time.
+      moveItem(NEW_BOT_ITEM, 'sidebar')
+      setSidebarRowsNow({ members: 0, [NEW_BOT_ITEM]: 1 })
+      // The page starts on the Mate.
+      goTo(`/members?member=${encodeURIComponent(FIRST_MATE_NAME)}`)
     },
   },
   // Checkpoint 94 (Muna): only the chat shows. Every item is in the sidebar,
@@ -221,7 +271,8 @@ export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean; bot
   const chat = name === i18nT('nav.layout_tb_tpl_chat')
   // Checkpoint 100: Compact is a top bar only too.
   const allTop = name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')
-  const bars = chat || name === i18nT('nav.layout_tb_tpl_all_side')
+  // Checkpoint 102: the First experience templates are sidebar only too.
+  const bars = chat || name === i18nT('nav.layout_tb_tpl_all_side') || name === i18nT('nav.layout_tb_tpl_first_sessions') || name === i18nT('nav.layout_tb_tpl_first_bots')
   // Checkpoint 94: All in top bar is the top bar only, so no bottom bar either.
   return { sidebar: allTop, bars, bottom: bars || allTop, chatFocused: chat }
 }

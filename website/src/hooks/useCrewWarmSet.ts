@@ -7,7 +7,7 @@
  * opens a relay Crew in another tab, so no pane of this window can hold it.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { notifyManager, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { isEmbeddedPane } from '../lib/embedded'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
@@ -28,7 +28,12 @@ function useRelayListSettled(): boolean {
   const [settled, setSettled] = useState(() => relayListAnswered(queryClient))
   useEffect(() => {
     if (settled) return
-    return queryClient.getQueryCache().subscribe(() => { if (relayListAnswered(queryClient)) setSettled(true) })
+    // The cache emits 'added' synchronously while another component renders
+    // (a useQuery building a new key), so the state update goes through React
+    // Query's own batch, as useQueryIsFetching does (cp99 test C1: "Cannot
+    // update InstancesViewport while rendering StartupModules").
+    const settle = notifyManager.batchCalls(() => { if (relayListAnswered(queryClient)) setSettled(true) })
+    return queryClient.getQueryCache().subscribe(() => settle())
   }, [queryClient, settled])
   return settled
 }
