@@ -12,6 +12,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { isAppNavId } from '../../appNotificationBadges'
 import { isChatRoute } from './routeActive'
 import { RailBrandToggle, RailHeader } from './railChrome'
+import { useBareAreas } from '../layout/pickedTemplate'
 import { PinnedRailGroups } from './railPins'
 import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
@@ -118,6 +119,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   const botsHostId = frame === 'production' && artifactsShown ? 'artifacts' : 'members'
   const profilePlace = useProfilePlace()
   const logoShown = useLogoShown()
+  // Checkpoint 98 (Muna): All in top bar's sidebar, brought back by an item,
+  // holds only its items (pickedTemplate.ts).
+  const bare = useBareAreas().sidebar && !isMobile
   const [attachDrawerScroller, drawerEdges, , attachDrawerContent] = useScrollEdgesY<HTMLDivElement>()
 
   // Render one standard nav row (used by the top-fixed mains, the Apps list,
@@ -233,7 +237,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             <>
               {/* Round 1: the logo is optional, and the collapse button is its
                   own control, so a collapsed sidebar can always be expanded. */}
-              <RailHeader effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} />
+              {/* Checkpoint 98: a bare sidebar keeps only a logo brought back
+                  into it, and no collapse button. */}
+              {!(bare && !logoShown) && <RailHeader effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} noCollapse={bare} />}
               {/* Checkpoint 97: production's hairline under the expanded header (upstream navRail.tsx:197). */}
               {frame === 'production' && logoShown && !effectiveCollapsed && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
             </>
@@ -395,7 +401,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   phone, Customize, Account & Settings and the links row. Outside
                   edit mode the account row is drawn here (the column skips it),
                   as production draws it. */}
-              {frame === 'production' && <ProductionFoot shell={shell} collapsed={effectiveCollapsed} withAccount={!layoutEditing && profilePlace === 'sidebar'} />}
+              {frame === 'production' && !bare && <ProductionFoot shell={shell} collapsed={effectiveCollapsed} withAccount={!layoutEditing && profilePlace === 'sidebar'} />}
+              {/* Checkpoint 98: a bare sidebar draws no fixed foot; only an
+                  Account & Settings brought back into it. */}
+              {frame === 'production' && bare && !layoutEditing && profilePlace === 'sidebar' && <ShellProfileMenu shell={shell} collapsed={effectiveCollapsed} />}
               {/* Design exploration: terminal, phone, feedback and focus mode
                   when Edit layout puts them in the sidebar. Status and "You"
                   are ordinary rows now, wherever they were placed above. */}

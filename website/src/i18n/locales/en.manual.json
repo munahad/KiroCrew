@@ -5735,10 +5735,7 @@
     "layout_tb_move_done": "Toolbar placed",
     "layout_add_to": "Add to",
     "layout_add_dialog_title": "Add an item",
-    "layout_add_dialog_hint": "Drag an item onto the window, or pick one and choose where it goes.",
-    "layout_add_dialog_picked": "{{item}} picked",
-    "layout_add_dialog_pick_first": "Pick an item first",
-    "layout_add_dialog_to": "Add to {{place}}",
+    "layout_add_dialog_hint": "Choose a bar, then select an item to add it there. Or drag an item onto the window.",
     "layout_tb_tpl_default": "Default"
   },
   "pages": {

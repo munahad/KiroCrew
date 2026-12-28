@@ -7,32 +7,38 @@
  *  - Drag an item from the dialog onto the top bar, the sidebar or the
  *    bottom bar. While it is dragged the dialog steps aside (it is hidden,
  *    the drag goes on), then comes back so more can be added.
- *  - No drag (WCAG 2.5.7): pick an item (click, or Enter / Space on it),
- *    then one of the "Add to" buttons at the foot.
+ *  - No drag (WCAG 2.5.7): choose the bar in "Add to" at the top, then
+ *    click an item (or Enter / Space on it): it goes to that bar at once.
+ *    Checkpoint 98 (Muna): the choice is always on, and holds hidden bars
+ *    too, which come back with only that item. It starts on the bar an "All
+ *    in" template is named for, else on the sidebar (AddToChoice).
  *
  * A dialog by WAI-ARIA: role="dialog", aria-modal, named by its title; focus
- * goes to the search on open, Tab stays inside, Escape or Close closes it,
+ * goes to the search on open, Tab stays inside (Close, the "Add to" group as
+ * one stop, the search, the items), Escape or Close closes it,
  * and focus goes back to the Add button.
  */
-import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { GripVertical, Search, X } from 'lucide-react'
+import { GripVertical, Plus, Search, X } from 'lucide-react'
 
-import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { useAppSelector } from '../../store'
 import { i18nT } from '../../i18n/t'
-import { announceLayout, useChromeDrag, type ShellZone } from '../../lib/shellLayout'
+import { RAIL_PIN_MIME } from '../../lib/railLayout'
+import { announceLayout, placesOf, readChromeDrag, useChromeDrag, type ShellZone } from '../../lib/shellLayout'
 import { groupForAdd } from './addGroups'
-import { notShownFor } from './areaAdd'
+import { AddToChoice, notShownFor } from './areaAdd'
+import { allInZone } from './pickedTemplate'
 import { startItemDrag, zoneLabel } from './barItems'
+import { layoutItemLabel } from './dragOnlyEdit'
 
 const ZONES: readonly ShellZone[] = ['top', 'sidebar', 'bottom']
 
 export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZone) => void; onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const [picked, setPicked] = useState<string | null>(null)
+  const [zone, setZone] = useState<ShellZone>(() => allInZone() ?? 'sidebar')
   const [, setTick] = useState(0)
   const [aside, setAside] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -40,10 +46,9 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
   const titleId = useId()
   const bots = useQuery({ ...membersRosterQuery }).data
   const sessions = useAppSelector(st => st.dashboard.slots)
-  // notShownFor asks per place; the sidebar takes every item.
-  const items = notShownFor('sidebar', { bots: bots ?? [], sessions })
+  // What the chosen bar can hold, as 1b's list.
+  const items = notShownFor(zone, { bots: bots ?? [], sessions })
   const sections = groupForAdd(items, query)
-  const pickedItem = items.find(x => x.id === picked) ?? null
 
   useEffect(() => { input.current?.focus() }, [])
   // A drag from here ends: the dialog comes back, with what is left.
@@ -67,13 +72,17 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
     return () => window.removeEventListener('keydown', onEsc, true)
   }, [onClose])
 
-  const addTo = (zone: ShellZone) => {
-    if (!pickedItem) return
-    onAdd(pickedItem.id, zone)
-    announceLayout(i18nT('nav.layout_added', { item: pickedItem.label, place: zoneLabel(zone) }))
-    setPicked(null)
+  const add = (id: string, label: string) => {
+    const options = [...(box.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])]
+    const at = options.findIndex(el => el.dataset.itemId === id)
+    onAdd(id, zone)
+    announceLayout(i18nT('nav.layout_added', { item: label, place: zoneLabel(zone) }))
     setTick(x => x + 1)
-    input.current?.focus()
+    // Focus stays in the list: on the item that takes the added one's place.
+    requestAnimationFrame(() => {
+      const left = [...(box.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])]
+      ;(left[Math.min(Math.max(at, 0), left.length - 1)] ?? input.current)?.focus()
+    })
   }
   const onDragStart = (e: DragEvent<HTMLElement>, id: string) => {
     startItemDrag(e, id)
@@ -82,7 +91,7 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
   }
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Tab') return
-    const list = [...(box.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]), [role="option"]') ?? [])]
+    const list = [...(box.current?.querySelectorAll<HTMLElement>('input:not([type="radio"]), input[type="radio"]:checked, button:not([disabled]), [role="option"]') ?? [])]
     if (!list.length) return
     const i = list.indexOf(document.activeElement as HTMLElement)
     const to = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : (i === list.length - 1 ? 0 : i + 1)
@@ -92,6 +101,7 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
 
   return (
     <OverlayPortal>
+      {aside && <HiddenBarSpots onDrop={(id, z) => { onAdd(id, z); announceLayout(i18nT('nav.layout_added', { item: items.find(x => x.id === id)?.label ?? layoutItemLabel(id), place: zoneLabel(z) })) }} />}
       <div aria-hidden="true" className={`fixed inset-0 z-[96] bg-black/40 ${aside ? 'invisible' : ''}`} onPointerDown={onClose} />
       <div
         ref={box}
@@ -109,6 +119,7 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
           </button>
         </div>
         <p className="m-0 px-5 pt-3 text-[13px] text-muted">{i18nT('nav.layout_add_dialog_hint')}</p>
+        <AddToChoice zones={ZONES} zone={zone} onChange={setZone} className="mx-5 mt-3" />
         <label className="mx-5 my-3 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
           <input
@@ -130,33 +141,67 @@ export function AddDialog({ onAdd, onClose }: { onAdd: (id: string, zone: ShellZ
                   key={x.id}
                   role="option"
                   tabIndex={0}
-                  aria-selected={picked === x.id}
+                  aria-selected={false}
+                  data-item-id={x.id}
                   draggable
                   onDragStart={e => onDragStart(e, x.id)}
-                  onClick={() => setPicked(p => (p === x.id ? null : x.id))}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPicked(p => (p === x.id ? null : x.id)) } }}
+                  onClick={() => add(x.id, x.label)}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); add(x.id, x.label) } }}
                   data-testid={`layout-add-dialog-item-${x.id}`}
-                  className={`flex cursor-grab items-center gap-2 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing ${picked === x.id ? 'bg-accent-subtle' : 'hover:bg-bg-hover'}`}
+                  className="group/opt flex cursor-grab items-center gap-2 rounded-lg px-2 py-1.5 outline-none hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
                 >
                   <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted">{x.icon}</span>
                   <span className="min-w-0 flex-1 truncate text-[13px]">{x.label}</span>
+                  <Plus size={13} aria-hidden="true" className="shrink-0 text-muted opacity-0 group-hover/opt:opacity-100 group-focus-visible/opt:opacity-100" />
                 </div>
               ))}
             </div>
           ))}
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <span className="mr-auto min-w-0 truncate text-[12px] text-muted" aria-live="polite">
-            {pickedItem ? i18nT('nav.layout_add_dialog_picked', { item: pickedItem.label }) : i18nT('nav.layout_add_dialog_pick_first')}
-          </span>
-          {ZONES.map(z => (
-            <Btn key={z} disabled={!pickedItem} onClick={() => addTo(z)} data-testid={`layout-add-dialog-to-${z}`}>
-              {/* Sentence case: "Add to top bar". */}{i18nT('nav.layout_add_dialog_to', { place: zoneLabel(z).toLowerCase() })}
-            </Btn>
-          ))}
-        </div>
       </div>
     </OverlayPortal>
+  )
+}
+
+/** Checkpoint 98 (Muna): while an item is dragged from the dialog, each bar
+ *  that is hidden now (an "All in" template emptied it) shows as an empty drop
+ *  spot at its edge of the window, laid over the page so nothing reflows. A
+ *  drop there brings the bar back with only that item.
+ *  shortcut: hidden bars are read from what the shell draws at drag start
+ *  (the DOM), not from App's own flags; pass them down if this ships. */
+function HiddenBarSpots({ onDrop }: { onDrop: (id: string, zone: ShellZone) => void }) {
+  const [over, setOver] = useState<ShellZone | null>(null)
+  const [spots] = useState(() => {
+    const shell = document.querySelector<HTMLElement>('[data-testid="dashboard-shell"]')?.getBoundingClientRect()
+    if (!shell) return []
+    const drawn = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].some(e => e.getBoundingClientRect().width > 0)
+    const top = !drawn('header.topbar-glass'), side = !drawn('nav.focus-chrome-rail'), bottom = !drawn('[data-shell-bottom-bar]')
+    const id = readChromeDrag().id
+    const ok = (z: ShellZone) => !id || placesOf(id).includes(z)
+    const out: { zone: ShellZone; style: CSSProperties }[] = []
+    const T = 36, B = 32, G = 6
+    if (top && ok('top')) out.push({ zone: 'top', style: { left: shell.left + G, top: shell.top + G, width: shell.width - 2 * G, height: T } })
+    if (side && ok('sidebar')) out.push({ zone: 'sidebar', style: { left: shell.left + G, top: shell.top + (top ? T + 2 * G : 46), width: 220, bottom: window.innerHeight - shell.bottom + (bottom ? B + 2 * G : G) } })
+    if (bottom && ok('bottom')) out.push({ zone: 'bottom', style: { left: shell.left + G, bottom: window.innerHeight - shell.bottom + G, width: shell.width - 2 * G, height: B } })
+    return out
+  })
+  return (
+    <>
+      {spots.map(({ zone, style }) => (
+        <div
+          key={zone}
+          data-testid={`layout-add-hidden-spot-${zone}`}
+          aria-hidden="true"
+          style={style}
+          onDragOver={e => { if (!e.dataTransfer.types.includes(RAIL_PIN_MIME)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== zone) setOver(zone) }}
+          onDragLeave={() => setOver(o => (o === zone ? null : o))}
+          onDrop={e => { const id = e.dataTransfer.getData(RAIL_PIN_MIME); if (!id) return; e.preventDefault(); e.stopPropagation(); setOver(null); onDrop(id, zone) }}
+          className={`fixed z-[98] flex items-center justify-center rounded-lg border-2 border-dashed text-[12px] transition-colors ${over === zone ? 'border-accent bg-accent-subtle text-text-strong' : 'border-accent/50 bg-bg/70 text-muted'}`}
+        >
+          {zoneLabel(zone)}
+        </div>
+      ))}
+    </>
   )
 }

@@ -21,13 +21,14 @@ import {
   LOGO_ITEM, announceLayout, isWidgetItem, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
-  columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
+  columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
 } from '../../lib/sidebarGrid'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
 import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { ItemMoreButton, moveInto, registerSidebarGroups, useCanvasEditing, useLayoutItemProps } from '../layout/keyboardMove'
 import { AreaAddButton } from '../layout/areaAdd'
+import { useBareAreas } from '../layout/pickedTemplate'
 import { startItemDrag, zoneLabel } from '../layout/barItems'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
@@ -116,7 +117,7 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = f
   )
 }
 
-export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow, skip, isActive = () => false, hasBadge = () => false }: {
+export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labelOf, groupTitle, renderOverflowRow = renderRow, skip: skipProp, isActive = () => false, hasBadge = () => false }: {
   groups: readonly RailGroup[]
   /** Checkpoint 80 (note 173): the page or app on screen, kept past a fold. */
   isActive?: (id: string) => boolean
@@ -150,6 +151,11 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const phone = useIsMobile()
   const rows = useSidebarRows()
   const ids = columnIdsOf(groups)
+  // Checkpoint 98 (Muna): a sidebar All in top bar emptied and an item
+  // brought back holds only its items, from the top: no group titles, no "+"
+  // (navRail.tsx drops the header's collapse button and the foot).
+  const bare = useBareAreas().sidebar && !phone
+  const skip = bare ? (id: string) => isHeaderId(id) || (skipProp?.(id) ?? false) : skipProp
   // Window toggles placed in the sidebar (the terminal, by default) are drawn
   // in the column just above the foot rows, so "You" stays last, as in
   // production Crew. They are not rail rows, so moves still go through `ids`.
@@ -290,6 +296,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     window.addEventListener('drop', clear)
     return () => { window.removeEventListener('dragend', clear); window.removeEventListener('drop', clear) }
   }, [])
+  // Checkpoint 98: a bare sidebar's items close up to its top, however they
+  // came in (Add, Move to, a drop); not mid-drag.
+  const rowsKey = JSON.stringify(rows)
+  useEffect(() => { if (bare && !hover) packSidebarRows(ids, n) }, [bare, hover, idsKey, rowsKey, n]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Checkpoint 70: a drag outside Edit layout. `light` is one of this
   // column's rows being moved by the pointer; `nativeLight` a Bot dragged
@@ -613,7 +623,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Option 1: the "+" sits in the first free row after the column's last
   // row (the foot rows, such as "You", aside), where an added item goes.
   let addRow = -1
-  if (dragOnly && !hover) {
+  if (dragOnly && !hover && !bare) {
     const taken = new Set(drawIds.map(id => at[id]))
     addRow = ids.filter(id => !isFootItem(id)).reduce((m, id) => Math.max(m, (at[id] ?? -1) + 1), 0)
     while (taken.has(addRow)) addRow++

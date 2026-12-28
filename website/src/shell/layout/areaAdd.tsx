@@ -39,6 +39,7 @@ import { columnIdsOf } from '../../lib/sidebarGrid'
 import { zoneLabel } from './barItems'
 import { shellItemMeta } from './shellItems'
 import { readSidebarGroups } from './keyboardMove'
+import { allInZone } from './pickedTemplate'
 
 /* ── What can be added ── */
 
@@ -144,6 +145,49 @@ export function AreaAddButton({ zone, onAdd, className = '', style }: {
   )
 }
 
+/** Checkpoint 96 (1b) and 98 (1c too): the always-on "Add to" choice, one
+ *  radio group (arrow keys move and pick, as native radios do). Checkpoint
+ *  98 (Muna): on an "All in" template the bar it is named for comes first at
+ *  full weight; the other bars follow as small, muted, unboxed choices (still
+ *  radios, so mouse and keyboard reach them). Otherwise today's even
+ *  segmented row. */
+export function AddToChoice({ zones, zone, onChange, className = '' }: {
+  zones: readonly ShellZone[]
+  zone: ShellZone
+  onChange: (z: ShellZone) => void
+  className?: string
+}) {
+  const id = useId()
+  const main = allInZone()
+  const lead = main && zones.includes(main) ? main : null
+  const radio = (z: ShellZone) => <input type="radio" name={id} value={z} checked={z === zone} onChange={() => onChange(z)} className="sr-only" />
+  return (
+    <div role="radiogroup" aria-labelledby={`${id}-label`} className={`flex items-center gap-2 ${className}`} data-testid="layout-add-where" data-lead={lead ?? undefined}>
+      <span id={`${id}-label`} className="shrink-0 text-[12px] text-muted">{i18nT('nav.layout_add_to')}</span>
+      {lead ? (
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+          <label data-zone={lead} className={`mr-0.5 flex cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-medium focus-within:ring-2 focus-within:ring-accent ${lead === zone ? 'border-accent/60 bg-accent-subtle text-text-strong' : 'border-border text-text hover:bg-bg-hover'}`}>
+            {radio(lead)}{zoneLabel(lead)}
+          </label>
+          {zones.filter(z => z !== lead).map(z => (
+            <label key={z} data-zone={z} data-secondary="" className={`flex cursor-pointer items-center whitespace-nowrap rounded-md px-1 py-0.5 text-[11px] focus-within:ring-2 focus-within:ring-accent ${z === zone ? 'bg-accent-subtle text-text-strong' : 'text-muted hover:bg-bg-hover hover:text-text'}`}>
+              {radio(z)}{zoneLabel(z)}
+            </label>
+          ))}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
+          {zones.map((z, i) => (
+            <label key={z} data-zone={z} className={`flex flex-1 cursor-pointer items-center justify-center px-1.5 py-1 text-[12px] focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent ${i ? 'border-l border-border' : ''} ${z === zone ? 'bg-accent-subtle text-text-strong' : 'text-text hover:bg-bg-hover'}`}>
+              {radio(z)}{zoneLabel(z)}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Checkpoint 86: exported for option 4's toolbar Add, which opens it
  *  upward from the toolbar (`above`) and adds to the sidebar. */
 export function AddList({ zone: zoneProp, anchor, onAdd, onClose, above = false, zones }: {
@@ -157,7 +201,6 @@ export function AddList({ zone: zoneProp, anchor, onAdd, onClose, above = false,
   zones?: readonly ShellZone[]
 }) {
   const [zone, setZone] = useState<ShellZone>(zoneProp)
-  const zoneGroupId = useId()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   // Bumped after each add, so the list drops what was just added.
@@ -258,19 +301,7 @@ export function AddList({ zone: zoneProp, anchor, onAdd, onClose, above = false,
         className="fixed z-[86] flex w-[260px] flex-col overflow-hidden rounded-xl border border-border bg-bg-elevated text-text shadow-2xl"
         style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight } : { visibility: 'hidden' }}
       >
-        {zones && (
-          <div role="radiogroup" aria-labelledby={zoneGroupId} className="mx-2 mt-2 flex items-center gap-2" data-testid="layout-add-where">
-            <span id={zoneGroupId} className="shrink-0 text-[12px] text-muted">{i18nT('nav.layout_add_to')}</span>
-            <div className="flex min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
-              {zones.map((z, i) => (
-                <label key={z} className={`flex flex-1 cursor-pointer items-center justify-center px-1.5 py-1 text-[12px] focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent ${i ? 'border-l border-border' : ''} ${z === zone ? 'bg-accent-subtle text-text-strong' : 'text-text hover:bg-bg-hover'}`}>
-                  <input type="radio" name={zoneGroupId} value={z} checked={z === zone} onChange={() => setZone(z)} className="sr-only" />
-                  {zoneLabel(z)}
-                </label>
-              ))}
-            </div>
-          </div>
-        )}
+        {zones && <AddToChoice zones={zones} zone={zone} onChange={setZone} className="mx-2 mt-2" />}
         <label className="m-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
           <input

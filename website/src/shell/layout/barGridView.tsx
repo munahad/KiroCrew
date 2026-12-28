@@ -38,6 +38,7 @@ import { ItemMoreButton, readHeldItem, useCanvasEditing, useLayoutItemProps } fr
 import { layoutItemLabel, useDragOnlyEditing } from './dragOnlyEdit'
 import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
+import { useBareAreas } from './pickedTemplate'
 import { useBarContextMenu } from './barContextMenu'
 
 const WIDGETS = new Set<string>(WIDGET_ITEMS)
@@ -302,6 +303,9 @@ export function BarGrid({ zone, shell, renderStatus }: {
   renderStatus?: () => ReactNode
 }) {
   const dragOnly = useDragOnlyEditing()
+  // Checkpoint 98: a bar an "All in" template emptied and an item brought back
+  // shows only its items: no "+", no "Drop here" (pickedTemplate.ts).
+  const bare = useBareAreas()[zone]
   const groups = useBarGroups(zone)
   const { drawable, meta, act } = useBarItemActions(shell)
   // The area "+" lists apps not shown; it has no shell of its own.
@@ -550,7 +554,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     }
     if (lineAt >= others.length) out.push(<GroupDropLine key="line" />)
     // "+" (option 1): where a click adds, the end of this bar's add group.
-    if (dragOnly && drag.id === null && g === ADD_GROUP[zone]) {
+    if (dragOnly && !bare && drag.id === null && g === ADD_GROUP[zone]) {
       out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id)} className="shrink-0" />)
     }
     if (moreBtn) out.push(moreBtn)
@@ -571,7 +575,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
         {out}
         {/* Note 152: option 1, like option 3's drawing: an empty group says
             "Drop here" inside its own box (beside "+" in the add group). */}
-        {editing && dragOnly && empty && !moreBtn && lineAt < 0 && (
+        {editing && dragOnly && !bare && empty && !moreBtn && lineAt < 0 && (
           <span aria-hidden="true" className="pointer-events-none min-w-0 flex-1 truncate text-center text-[10px] text-muted">{i18nT('nav.layout_preview_drop_here')}</span>
         )}
         {/* The group's name, only while something is being dragged. */}

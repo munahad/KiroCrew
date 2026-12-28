@@ -240,7 +240,9 @@ function EditableLogo({ collapsed, onExpand, children }: { collapsed: boolean; o
  * so it can always be opened. Expanded, the collapse button always shows.
  * The phone drawer keeps RailBrandToggle.
  */
-export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, botName, showLogo }: {
+export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, botName, showLogo, noCollapse = false }: {
+  /** Checkpoint 98: a bare sidebar (pickedTemplate.ts) has no collapse button. */
+  noCollapse?: boolean
   effectiveCollapsed: boolean
   toggleNav: () => void
   avatar: string
@@ -307,7 +309,7 @@ export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, bo
         </EditableLogo>
       )}
       {!showLogo && !effectiveCollapsed && <span className="flex-1" />}
-      {!logoToggles && (
+      {!logoToggles && !noCollapse && (
         // Editing (any option): the button is fixed; a faded lock where a
         // handle would sit says so on hover or focus (note 20).
         <span ref={fixedRef} className={`group/fixed relative flex shrink-0 items-center ${editing ? 'gap-0.5' : ''} ${effectiveCollapsed ? '' : 'self-start -mr-1.5'}`}>

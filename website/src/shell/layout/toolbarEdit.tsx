@@ -64,12 +64,15 @@ import {
 } from './dragOnlyEdit'
 import { AddList } from './areaAdd'
 import { AddDialog } from './addDialog'
+import { PICKED_EVENT, PICKED_KEY, allInZone } from './pickedTemplate'
 import { moveInto, readHeldItem, useHeldItem } from './keyboardMove'
 import { useNativeDragging } from './layoutZones'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 import './toolbarEdit.css'
 
-/** Where 1b's Add can put an item. A hidden bar comes back when it gets one. */
+/** Where 1b's and 1c's Add can put an item. A hidden bar comes back when it
+ *  gets one. Checkpoint 98: the choice starts on the bar an "All in"
+ *  template is named for (pickedTemplate.ts), else on the sidebar. */
 const ADD_ZONES = ['top', 'sidebar', 'bottom'] as const
 
 const same = (a: LayoutSnapshot, b: LayoutSnapshot) => a.length === b.length && a.every((v, i) => v === b[i])
@@ -157,8 +160,6 @@ const writeSavedTemplates = (list: SavedTemplate[]) => safeSetItem(TEMPLATES_KEY
    template". Reset to default is the Developer classic layout, so it shows
    that name. Kept in this browser; shared by 1a, 1b and 1c. */
 interface PickedTemplate { name: string; layout: LayoutSnapshot | null }
-const PICKED_KEY = 'mc-layout-template-picked'
-const PICKED_EVENT = 'mc:layout-template-picked'
 export function readPickedTemplate(): PickedTemplate | null {
   try {
     const v = JSON.parse(safeGetItem(PICKED_KEY) ?? 'null') as PickedTemplate | null
@@ -882,7 +883,7 @@ export function ToolbarEditBar() {
         </div>
       </div>
       {/* Checkpoint 96: 1b's list asks where to add; 1c opens a dialog. */}
-      {addOpen && option !== 'quiet' && <AddList zone="sidebar" zones={ADD_ZONES} above anchor={addRef} onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
+      {addOpen && option !== 'quiet' && <AddList zone={allInZone() ?? 'sidebar'} zones={ADD_ZONES} above anchor={addRef} onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
       {addOpen && option === 'quiet' && <AddDialog onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); requestAnimationFrame(() => addRef.current?.focus()) }} />}
       {helpOpen && kbdHelp === 'icon' && <HelpPopover anchor={helpRef} text={kbdLine} onClose={() => { setHelpOpen(false); helpRef.current?.focus() }} />}
       <Modal open={sheetOpen} onClose={() => { setSheetOpen(false); requestAnimationFrame(() => helpRef.current?.focus()) }} title={i18nT('nav.layout_tb_help')} maxWidth={420}

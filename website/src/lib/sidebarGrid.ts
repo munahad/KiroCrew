@@ -38,6 +38,20 @@ function writeSidebarRows(m: Rows): void {
   window.dispatchEvent(new Event(EVENT))
 }
 
+/** Checkpoint 98: a bare sidebar (pickedTemplate.ts) holds only its items,
+ *  from the top: rows 0, 1, 2... in their order, group titles after them
+ *  (they are not drawn). Writes only when something moves; true if it did. */
+export function packSidebarRows(ids: readonly string[], n: number): boolean {
+  const stored = readSidebarRows()
+  const at = resolveColumn(ids, stored, n)
+  const order = [...ids].filter(id => !FOOT.has(id) && !isWindowToggle(id)).sort((a, b) => (isHeaderId(a) ? 1 : 0) - (isHeaderId(b) ? 1 : 0) || at[a] - at[b])
+  const next = { ...stored }
+  let moved = false
+  order.forEach((id, i) => { if (at[id] !== i || stored[id] !== i) { next[id] = i; moved = moved || at[id] !== i } })
+  if (moved) writeSidebarRows(next)
+  return moved
+}
+
 export function useSidebarRows(): Rows {
   const [m, setM] = useState(readSidebarRows)
   useEffect(() => {

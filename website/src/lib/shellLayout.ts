@@ -276,7 +276,11 @@ export function useAreaHasContent(zone: ShellZone): boolean {
   const logo = useLogoPlace()
   const widgets = useWidgetsIn(zone)
   const rail = useRailLayout()
-  if (zone === 'sidebar') return logo === 'sidebar' || widgets.length > 0 || placement.side.length > 0 || rail.groups.some(g => g.items.length > 0)
+  // Checkpoint 98: a rail row counts only when the sidebar draws it. A
+  // column write keeps rows hidden or placed in a bar in the groups, so
+  // counting every group item kept an emptied sidebar on screen.
+  if (zone === 'sidebar') return logo === 'sidebar' || widgets.length > 0 || placement.side.length > 0
+    || rail.groups.some(g => g.items.some(id => !rail.hidden.includes(id) && zoneOf(id, placement, true) === 'sidebar'))
   return widgets.length > 0 || placement[zone].length > 0 || logo === zone
 }
 
