@@ -701,7 +701,7 @@ export default function App() {
       )
       // Note 118: the desktop sidebar's rows, in its order (removed items
       // gone, added Bots and sessions shown). Sessions is always there;
-      // Search and Account & Settings sit in the drawer's foot. Bars,
+      // Search and Account and settings sit in the drawer's foot. Bars,
       // widgets, the logo and the terminal row are left out (the terminal
       // keeps its own row below).
       const order = readPhoneDrawerOrder()
@@ -803,7 +803,7 @@ export default function App() {
               onClickOverride={() => { onActivate(); commandPalette.openPalette() }}
             />
             {/* Note 94: Agent Capabilities ("Customize") and Edit layout are
-                both in the Account & Settings menu, so the phone drawer leaves
+                both in the Account and settings menu, so the phone drawer leaves
                 them out. Editing happens on a computer; the phone shows the
                 result (note 70B). */}
             {/* The capsule's quiet "Sign in to Kiro" segment, for the phone. A

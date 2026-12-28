@@ -32,7 +32,7 @@ export function useBareAreas(): { sidebar: boolean; top: boolean; bottom: boolea
     window.addEventListener('storage', sync)
     return () => { window.removeEventListener(PICKED_EVENT, sync); window.removeEventListener('storage', sync) }
   }, [])
-  const allTop = name === i18nT('nav.layout_tb_tpl_all_top')
+  const allTop = name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')
   const allSide = name === i18nT('nav.layout_tb_tpl_all_side')
   // All in top bar empties the bottom bar too (checkpoint 94).
   return { sidebar: allTop, top: allSide, bottom: allSide || allTop }
@@ -42,7 +42,7 @@ export function useBareAreas(): { sidebar: boolean; top: boolean; bottom: boolea
  *  "Add to" choice starts and which it puts first; null for other templates. */
 export function allInZone(): 'top' | 'sidebar' | null {
   const name = readPickedName()
-  if (name === i18nT('nav.layout_tb_tpl_all_top')) return 'top'
+  if (name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')) return 'top'
   if (name === i18nT('nav.layout_tb_tpl_all_side')) return 'sidebar'
   return null
 }

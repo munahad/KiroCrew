@@ -96,7 +96,7 @@ export function ChatFocusedLauncher({ shell, editing = false }: { shell: AppShel
     // In edit mode a click on an item selects it; the sidebar stays open.
     if (editing) return
     const t = e.target as Element
-    // Checkpoint 95: Account & Settings opens its own menu; the sidebar stays
+    // Checkpoint 95: Account and settings opens its own menu; the sidebar stays
     // open under it (picking Edit layout or a page from that menu closes it).
     if (t.closest('[data-you-row]')) return
     if (t.closest('a[href], [data-rail-item], [data-nav-id]')) window.setTimeout(() => setOpen(false), 0)

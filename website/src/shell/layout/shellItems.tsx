@@ -8,14 +8,14 @@
 import { crewDisplayName } from '../../components/AgentSelector'
 import { useCallback, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Boxes, CalendarCheck, ClipboardCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal } from 'lucide-react'
+import { Blocks, Boxes, CalendarCheck, ClipboardCheck, Compass, Fullscreen, LayoutGrid, LayoutList, Lightbulb, Megaphone, MessageSquare, Palette, Smartphone, Square, SquarePen, SquareTerminal, Workflow, Wrench } from 'lucide-react'
 
 import CrewAvatar from '../../components/CrewAvatar'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import { getBuiltinSurface, surfaceLabel } from '../../surfaces/registry'
 import { useAppSelector } from '../../store'
-import { CREW_BOARD_ITEM, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
+import { CREW_BOARD_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, FEATURE2_ITEM, FEEDBACK_ITEM, FOCUS_ITEM, NEW_SESSION_ITEM, PHONE_ITEM, TERMINAL_ITEM, placesOf, type ShellZone } from '../../lib/shellLayout'
 import { MATE_PIN_PREFIX, SESSION_PIN_PREFIX } from '../../lib/railLayout'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NavItem } from '../nav/navRow'
@@ -32,6 +32,10 @@ export interface ShellItemMeta {
 const MEMBER_PARAM = 'member'
 
 export function shellItemMeta(id: string, size = 16): ShellItemMeta | null {
+  // Checkpoint 100 (Compact): the group menus.
+  if (id === MENU_AUTOMATIONS) return { label: i18nT('nav.layout_menu_automations'), icon: <Workflow size={size} /> }
+  if (id === MENU_APPS) return { label: i18nT('nav.layout_menu_apps'), icon: <Blocks size={size} /> }
+  if (id === MENU_TOOLS) return { label: i18nT('nav.layout_menu_tools'), icon: <Wrench size={size} /> }
   if (id === TERMINAL_ITEM) return { label: i18nT('app.terminal'), icon: <SquareTerminal size={size} /> }
   if (id === PHONE_ITEM) return { label: i18nT('app.connect_your_phone'), icon: <Smartphone size={size} /> }
   if (id === FEEDBACK_ITEM) return { label: i18nT('nav.send_feedback'), icon: <Lightbulb size={size} /> }

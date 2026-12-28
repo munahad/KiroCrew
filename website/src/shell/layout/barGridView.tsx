@@ -20,7 +20,7 @@ import { i18nT } from '../../i18n/t'
 import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, MORE_PX, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useBarEdges, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
+  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, isGroupMenu, useBarEdges, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
@@ -40,6 +40,7 @@ import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
 import { useBareAreas } from './pickedTemplate'
 import { isSideEdge } from './barMove'
+import { BarIconTips, GroupMenuButton, useCompactPicked } from './compactMenus'
 import { useBarContextMenu } from './barContextMenu'
 
 const WIDGETS = new Set<string>(WIDGET_ITEMS)
@@ -315,7 +316,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // search from the top bar outside edit mode (Edit layout can still move it).
   const editingNow = useLayoutEditing()
   const searchOff = zone === 'top' && shell.topbarSearch === false && !editingNow
-  const shown = (id: string) => (id === SEARCH_ITEM ? !searchOff : id === LOGO_ITEM || WIDGETS.has(id) || drawable(id))
+  const shown = (id: string) => (id === SEARCH_ITEM ? !searchOff : id === LOGO_ITEM || WIDGETS.has(id) || isGroupMenu(id) || drawable(id))
   const key = BAR_GROUPS.map(g => groups[g].join()).join('|')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const ids = useMemo(() => BAR_GROUPS.flatMap(g => groups[g]).filter(shown), [key, shell.terminalEnabled, shell.hasRenderableMobileConnect, shell.allAppGroup])
@@ -343,6 +344,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // Checkpoint 99: a bar standing on a side edge is one column of icons with
   // no More (barMove.css); its width says nothing about what fits.
   const standing = isSideEdge(useBarEdges()[zone])
+  // Checkpoint 100: Compact names every top-bar icon on hover and focus.
+  const compactTips = useCompactPicked() && zone === 'top'
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
@@ -505,6 +508,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
           </span>
         )
       default:
+        // Checkpoint 100 (Compact): a group button and its menu.
+        if (isGroupMenu(id)) return <GroupMenuButton id={id} shell={shell} />
         return <BarItemButton id={id} zone={zone} shell={shell} />
     }
   }
@@ -612,6 +617,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     >
       {barMenu.menu}
       {BAR_GROUPS.map(group)}
+      {compactTips && !editing && <BarIconTips root={rootRef} />}
       {chooserFor && chooserAnchor && (
         <BarStyleChooser
           id={chooserFor}

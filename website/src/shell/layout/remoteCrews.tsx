@@ -15,7 +15,7 @@
  * its tab as on screen (the page stays the local one).
  *
  * `RemoteCrewList` is the same list as plain rows, for the profile menu's
- * "Switch remote…" dialog.
+ * "Switch remote" dialog.
  *
  * Data and switching are the shipped ones: the shared ['instances'] query,
  * `visibleInstanceTabs` for which Crews have an entry, and `useSelectInstance`
@@ -212,7 +212,7 @@ export function RemoteCrewSwitcher({ shape = 'chip', fill = false }: { shape?: '
   )
 }
 
-/** The same Crews as plain rows, for the profile menu's "Switch remote…" dialog. */
+/** The same Crews as plain rows, for the profile menu's "Switch remote" dialog. */
 export function RemoteCrewList({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate()
   const { rows, activeId, selectInstance } = useCrews()

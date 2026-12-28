@@ -150,7 +150,7 @@ describe('path deep link /settings/channels/slack — cold open', () => {
 
 // An Overview drill-in (Usage, WakaTime) draws its own "‹ Overview" back row
 // and title, so the tab's "Overview" title, its subtitle and the mobile
-// "‹ Account & Settings" bar must not stack above it.
+// "‹ Account and settings" bar must not stack above it.
 describe('Overview drill-in owns the header', () => {
   for (const view of ['usage', 'wakatime']) {
     it(`mobile: ?view=${view} shows no Overview title or second back bar`, async () => {
@@ -159,7 +159,7 @@ describe('Overview drill-in owns the header', () => {
       renderAt(`/settings/overview?view=${view}`)
       expect(await screen.findByTestId('overview-panel')).toBeInTheDocument()
       expect(screen.queryByTestId('mobile-detail-header')).toBeNull()
-      expect(screen.queryByRole('button', { name: /Account & Settings/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Account and settings/ })).toBeNull()
     })
   }
 
@@ -196,7 +196,7 @@ describe('Settings > Memory', () => {
     mockWidth = 390
     renderAt('/settings/memory?store=member-reviewer')
     expect(await screen.findByTestId('memory-panel')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Account & Settings/ })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /Account and settings/ })).toHaveLength(1)
     expect(screen.getByTestId('mobile-detail-header')).toHaveTextContent('Memory')
     expect(screen.queryByTestId('overview-panel')).toBeNull()
   })

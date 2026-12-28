@@ -173,7 +173,7 @@ describe('phone chat page: one top bar', () => {
     // Each tile carries a visible caption: a finger cannot summon the desktop
     // rail's hover tip, and an icon-only Artifacts glyph was unreadable cold.
     expect(chat).toHaveTextContent('Sessions')
-    expect(within(rail).getByRole('button', { name: 'Account & Settings' })).not.toHaveClass('nav-active')
+    expect(within(rail).getByRole('button', { name: 'Account and settings' })).not.toHaveClass('nav-active')
     // Search moved here from the bar, same label, same command palette.
     expect(within(rail).getByTestId('mobile-nav-rail-search')).toHaveAccessibleName('Search sessions, files, and commands')
     // The brand mark is a control (home = chat root), not an inert picture in
@@ -183,12 +183,12 @@ describe('phone chat page: one top bar', () => {
     // rail's hover tip, so the full Customize name stays visible.
     const customize = within(rail).getByRole('button', { name: 'Customize' })
     expect(customize).toHaveTextContent('Customize')
-    expect(within(rail).getByRole('button', { name: 'Account & Settings' })).toHaveTextContent('Account & Settings')
+    expect(within(rail).getByRole('button', { name: 'Account and settings' })).toHaveTextContent('Account and settings')
     // The rail is the last row-set before Search; nothing in it is a text label
     // (icon-only, 56px wide), so every row must be named.
     for (const row of within(rail).getAllByRole('button')) expect(row).toHaveAccessibleName()
-    // Like the desktop rail, everything above Account & Settings and Search scrolls as
-    // ONE region, so 14 installed apps cannot push Account & Settings off the bottom of
+    // Like the desktop rail, everything above Account and settings and Search scrolls as
+    // ONE region, so 14 installed apps cannot push Account and settings off the bottom of
     // the screen and no group scrolls in a frame of its own.
     expect(rail).toHaveClass('overflow-hidden')
     expect(rail).not.toHaveClass('overflow-y-auto')
@@ -198,7 +198,7 @@ describe('phone chat page: one top bar', () => {
     expect(scroller).toContainElement(within(rail).getByTestId('mobile-nav-rail-home'))
     expect(scroller).toContainElement(customize)
     expect(scroller).not.toContainElement(within(rail).getByTestId('mobile-nav-rail-search'))
-    expect(scroller).not.toContainElement(within(rail).getByRole('button', { name: 'Account & Settings' }))
+    expect(scroller).not.toContainElement(within(rail).getByRole('button', { name: 'Account and settings' }))
   })
 
   it('carries Library and Terminal on the rail, and leaves out Developer and Connect-your-phone', async () => {
@@ -437,13 +437,13 @@ describe('phone chat page: one top bar', () => {
 
   // The desktop opens the account modal (balance, sign-in state) from the
   // readout capsule's credits segment; the phone renders no capsule and no
-  // account row: its Account & Settings tile carries the account's initials and
+  // account row: its Account and settings tile carries the account's initials and
   // leads to Settings -> Kiro account, whose Credits section shows the balance.
-  it('draws an empty person avatar on the Account & Settings tile with no reading', async () => {
+  it('draws an empty person avatar on the Account and settings tile with no reading', async () => {
     localStorage.setItem('mc-onboarded', '1')
     renderWithProviders(<App />, { route: '/chat' })
     const rail = await screen.findByTestId('mobile-nav-rail')
-    const tile = await within(rail).findByRole('button', { name: 'Account & Settings' })
+    const tile = await within(rail).findByRole('button', { name: 'Account and settings' })
     expect(within(tile).getByTestId('account-avatar-empty')).toBeInTheDocument()
     expect(within(rail).queryByRole('button', { name: 'Kiro Account' })).toBeNull()
   })
@@ -457,7 +457,7 @@ describe('phone chat page: one top bar', () => {
     try {
       const { unmount } = renderWithProviders(<App />, { route: '/chat' })
       const rail = await screen.findByTestId('mobile-nav-rail')
-      const tile = await within(rail).findByRole('button', { name: 'Account & Settings' })
+      const tile = await within(rail).findByRole('button', { name: 'Account and settings' })
       expect(await within(tile).findByTestId('account-avatar-initials')).toHaveTextContent('ZX')
       expect(within(rail).queryByRole('button', { name: 'Kiro Account' })).toBeNull()
       unmount()
@@ -467,7 +467,7 @@ describe('phone chat page: one top bar', () => {
       await screen.findByTestId('settings-page')
       fireEvent.click(within(header()).getByRole('button', { name: 'Open menu' }))
       const nav = await screen.findByRole('navigation', { name: 'Main navigation' })
-      const row = await within(nav).findByRole('button', { name: 'Account & Settings' })
+      const row = await within(nav).findByRole('button', { name: 'Account and settings' })
       expect(await within(row).findByTestId('account-avatar-initials')).toHaveTextContent('ZX')
       expect(within(nav).queryByRole('button', { name: 'Kiro Account' })).toBeNull()
     } finally {

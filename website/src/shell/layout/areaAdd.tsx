@@ -32,7 +32,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { isDemoApp, matePinId, readRailLayout, sessionPinId } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, FOCUS_ITEM, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
+  CREW_BOARD_ITEM, FEATURE2_ITEM, FOCUS_ITEM, groupMenuOf, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
   announceLayout, placesOf, readShellPlacement, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
 import { columnIdsOf } from '../../lib/sidebarGrid'
@@ -71,7 +71,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   const seen = new Set<string>()
   const add = (id: string, label: string | undefined, icon: ReactNode, group: AddGroup, extra: Partial<AddItem> = {}) => {
     // Never what the You menu already holds (no duplicated features).
-    if (!label || seen.has(id) || IN_YOU_MENU.includes(id)) return
+    // Checkpoint 100: nor what a placed group menu holds (Compact).
+    if (!label || seen.has(id) || IN_YOU_MENU.includes(id) || groupMenuOf(id)) return
     seen.add(id)
     if (!placesOf(id).includes(zone)) return
     if (zoneOf(id, placement, onSidebar.has(id)) !== null) return

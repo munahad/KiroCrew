@@ -104,7 +104,7 @@ export function useSnackbarSpot(on: boolean, el: React.RefObject<HTMLElement | n
         bottom = phone ? 72 : 24
       }
       // Note 118: on a phone with the drawer open, beside its rail, clear of
-      // Account & Settings at the rail's foot.
+      // Account and settings at the rail's foot.
       const rail = phone ? document.querySelector('[data-testid="mobile-nav-rail"]')?.getBoundingClientRect() : undefined
       const phoneLeft = rail && rail.width > 0 && rail.right > 0 && rail.right < window.innerWidth - 120 ? Math.round(rail.right + 8) : 12
       if (phone) left = phoneLeft

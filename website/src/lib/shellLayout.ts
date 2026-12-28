@@ -91,8 +91,29 @@ export const IN_YOU_MENU: readonly string[] = [PHONE_ITEM, FEEDBACK_ITEM]
  *  Settings and Edit layout) and the Crews switcher (checkpoint 55) can move
  *  between areas but are never removed. */
 export const canRemove = (id: string) => id !== PROFILE_ITEM && id !== REMOTE_ITEM
+/* Checkpoint 100 (Compact): a group button in a bar opens a menu of its
+   items (compactMenus.tsx). Fixed members; a member shows in the menu only
+   while it is not placed anywhere else. */
+export const MENU_AUTOMATIONS = 'menu:automations'
+export const MENU_APPS = 'menu:apps'
+export const MENU_TOOLS = 'menu:tools'
+export const GROUP_MENU_ITEMS: readonly string[] = [MENU_AUTOMATIONS, MENU_APPS, MENU_TOOLS]
+export const isGroupMenu = (id: string) => GROUP_MENU_ITEMS.includes(id)
+export const GROUP_MENU_MEMBERS: Readonly<Record<string, readonly string[]>> = {
+  [MENU_AUTOMATIONS]: ['schedule', 'projects', 'webhooks', 'channels'],
+  [MENU_APPS]: ['apps', 'apps-library', 'demo-app:release-notes', 'demo-app:standup-bot'],
+  [MENU_TOOLS]: [TERMINAL_ITEM, FOCUS_ITEM, CREW_BOARD_ITEM],
+}
+/** The group menu placed in a bar that holds `id`, if any. */
+export function groupMenuOf(id: string): string | null {
+  const p = readShellPlacement()
+  return GROUP_MENU_ITEMS.find(g => (p.top.includes(g) || p.bottom.includes(g)) && GROUP_MENU_MEMBERS[g].includes(id)) ?? null
+}
+
 /** The places an editor may offer for an item, in menu order. */
 export function placesOf(id: string): (ShellZone | 'none')[] {
+  // A group menu lives in a bar (a sidebar has room for its rows).
+  if (isGroupMenu(id)) return ['top', 'bottom', 'none']
   return canRemove(id) ? ['sidebar', 'top', 'bottom', 'none'] : ['sidebar', 'top', 'bottom']
 }
 /** Older name, kept for existing call sites: now covers every widget. */

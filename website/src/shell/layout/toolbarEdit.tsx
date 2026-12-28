@@ -52,7 +52,7 @@ import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
   LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
@@ -130,6 +130,21 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
     },
   },
+  // Checkpoint 100 (Muna, docs/compact-template-spec.md): one top bar, no
+  // sidebar or bottom bar. Main pages as icons; group menus for Automations,
+  // Apps and Tools; search in the middle; You (Muna's menu frame) at the end.
+  {
+    key: 'compact', nameKey: 'nav.layout_tb_tpl_compact', apply: () => {
+      resetAll()
+      setFrameStyle('menu')
+      // Not drawn: the group menus hold them.
+      for (const id of ['schedule', 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, FOCUS_ITEM]) moveItem(id, null)
+      const left = [LOGO_ITEM, REMOTE_ITEM, HISTORY_ITEM, 'chat', 'members', 'artifacts', MENU_AUTOMATIONS, MENU_APPS]
+      left.forEach((id, i) => placeInGroup('top', id, 'left', i))
+      placeInGroup('top', SEARCH_ITEM, 'center', 0)
+      ;[MENU_TOOLS, STATUS_ITEM, NOTIFY_ITEM, PROFILE_ITEM].forEach((id, i) => placeInGroup('top', id, 'right', i))
+    },
+  },
   // Checkpoint 94 (Muna): only the chat shows. Every item is in the sidebar,
   // as in All in sidebar, but outside edit mode the sidebar is closed behind
   // the Crew logo at the top left (chatFocused.tsx).
@@ -204,7 +219,8 @@ function usePickedTemplate(): { name: string | null; edited: boolean } {
 export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean; bottom: boolean; chatFocused: boolean } {
   const { name } = usePickedTemplate()
   const chat = name === i18nT('nav.layout_tb_tpl_chat')
-  const allTop = name === i18nT('nav.layout_tb_tpl_all_top')
+  // Checkpoint 100: Compact is a top bar only too.
+  const allTop = name === i18nT('nav.layout_tb_tpl_all_top') || name === i18nT('nav.layout_tb_tpl_compact')
   const bars = chat || name === i18nT('nav.layout_tb_tpl_all_side')
   // Checkpoint 94: All in top bar is the top bar only, so no bottom bar either.
   return { sidebar: allTop, bars, bottom: bars || allTop, chatFocused: chat }
