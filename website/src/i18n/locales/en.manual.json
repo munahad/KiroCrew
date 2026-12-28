@@ -10275,6 +10275,10 @@
         "follow_default_failed": "Couldn't update the chats. Try again."
       },
       "displayPanel": {
+        "frame": "Frame",
+        "frame_hint": "How the bars and sidebar sit around the page.",
+        "frame_blended": "Blended",
+        "frame_framed": "Framed",
         "color": "Color {{n}}",
         "create_theme": "Create Theme",
         "edit_theme": "Edit Theme",

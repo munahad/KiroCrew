@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import type { FontFamily } from '../../hooks/useZoom'
 import { useTheme } from '../../hooks/useTheme'
+import { setChromeLook, useChromeLook } from '../../lib/chromeLook'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
@@ -114,6 +115,35 @@ const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
 /** Why the minimize-to-tray switch is locked off. */
 const MINIMIZE_TO_TRAY_LOCKED_NOTE_ID = 'minimize-to-tray-locked-note'
 
+/** A small picture of a frame choice (checkpoint 103): a window with its top
+ *  bar, sidebar and page, in the theme's own colours. Decorative; the button
+ *  text names it. */
+function FramePreview({ framed }: { framed: boolean }) {
+  const frame = framed ? 'color-mix(in srgb, var(--text) 7%, var(--bg))' : 'var(--bg)'
+  const page = framed ? 'var(--bg-elevated)' : 'var(--bg)'
+  const line = 'color-mix(in srgb, var(--text) 28%, transparent)'
+  return (
+    <svg width="34" height="22" viewBox="0 0 34 22" aria-hidden="true" className="shrink-0">
+      <rect x="0.5" y="0.5" width="33" height="21" rx="3" fill={frame} stroke={line} />
+      {framed ? (
+        <>
+          <rect x="11" y="6" width="20" height="13" rx="2.5" fill={page} stroke={line} />
+          <rect x="3" y="7" width="6" height="1.5" rx=".75" fill={line} />
+          <rect x="3" y="10" width="6" height="1.5" rx=".75" fill={line} />
+        </>
+      ) : (
+        <>
+          <line x1="0.5" y1="5" x2="33.5" y2="5" stroke={line} />
+          <line x1="9.5" y1="5" x2="9.5" y2="21.5" stroke={line} />
+          <rect x="3" y="8" width="5" height="1.5" rx=".75" fill={line} />
+          <rect x="3" y="11" width="5" height="1.5" rx=".75" fill={line} />
+        </>
+      )}
+      <rect x="3" y="2" width="4" height="1.5" rx=".75" fill={line} />
+    </svg>
+  )
+}
+
 export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const ime = useImeGuard()
   const { language, resolved: resolvedLanguage, detected: detectedLanguage, setLanguage, syncFailed: langSyncFailed, catalogFailed: langCatalogFailed } = useLanguage()
@@ -138,6 +168,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     customThemesLoaded,
     customThemeDataMap,
   } = useTheme()
+  const chromeLook = useChromeLook()
   // Scheduled's times are saved on blur: a time field reports every segment it
   // edits, and '' while one is cleared, so saving each edit would re-theme the
   // dashboard and write the workspace once per keystroke. After a refused save
@@ -1400,6 +1431,16 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               { value: 'schedule', label: i18nT('pages.settings.displayPanel.theme_mode_scheduled'), icon: <Clock className="w-3.5 h-3.5" /> },
             ]}
             onChange={v => setTheme(v as ModePreference)} />
+          {/* Design exploration (checkpoint 103, Muna): the frame around the
+              page, next to the theme. Blended is today's look; Framed puts the
+              bars on one darker frame with the page as a rounded panel. Each
+              choice shows a small picture of it. */}
+          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.frame')} hint={i18nT('pages.settings.displayPanel.frame_hint')} value={chromeLook === 'current' ? 'blended' : 'framed'}
+            options={[
+              { value: 'blended', label: i18nT('pages.settings.displayPanel.frame_blended'), icon: <FramePreview framed={false} /> },
+              { value: 'framed', label: i18nT('pages.settings.displayPanel.frame_framed'), icon: <FramePreview framed /> },
+            ]}
+            onChange={v => setChromeLook(v === 'framed' ? 'a-darker' : 'current')} />
           {preference === 'schedule' && (
             <>
               <ThemeScheduleMethodSetting />

@@ -111,14 +111,14 @@ afterEach(() => {
 const shell = () => screen.getByTestId('dashboard-shell')
 
 describe('checkpoint 58: the band switch', () => {
-  it('shows Chrome outside edit mode and only the Edit layout switches in edit mode', () => {
+  // Checkpoint 103: the frame moved to Settings > Display > Theme > Frame, so
+  // the band no longer shows a Chrome switch.
+  it('shows no Chrome switch, and only the Edit layout switches in edit mode', () => {
     setEditOption('panel')
     render(<MemoryRouter><EditOptionSwitcher /></MemoryRouter>)
-    expect(screen.getByText(i18nT('nav.prototype_chrome_label'))).toBeTruthy()
+    expect(screen.queryByText(i18nT('nav.prototype_chrome_label'))).toBeNull()
     expect(screen.queryByText(i18nT('nav.layout_option_label'))).toBeNull()
     expect(screen.getByTestId('prototype-two-panels-link')).toBeTruthy()
-    fireEvent.click(screen.getByRole('radio', { name: i18nT('nav.prototype_chrome_a_darker') }))
-    expect(localStorage.getItem('mc-prototype-chrome')).toBe('a-darker')
     act(() => setLayoutEditing(true))
     expect(screen.queryByText(i18nT('nav.prototype_chrome_label'))).toBeNull()
     expect(screen.getByText(i18nT('nav.layout_option_label'))).toBeTruthy()

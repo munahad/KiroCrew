@@ -16,7 +16,7 @@ import { useOptionalTheme, type ModePreference } from '../../hooks/useTheme'
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
-import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
+import { PROTOTYPE_TWO_PANELS_PATH } from '../../lib/chromeLook'
 import { EDIT_MOTIONS, setEditMotion, useEditMotion } from './editMotion'
 import { useLayoutEditing } from '../../lib/shellLayout'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
@@ -199,7 +199,6 @@ function OlderExplorations({ value, labelOf }: { value: EditOption; labelOf: (o:
 
 const PREVIEW_SIDE_KEY = { palette: 'nav.layout_preview_side_palette', list: 'nav.layout_preview_side_list' } as const
 
-const CHROME_KEY = { current: 'nav.prototype_chrome_current', 'a-lighter': 'nav.prototype_chrome_a_lighter', 'a-darker': 'nav.prototype_chrome_a_darker' } as const
 
 /** While `on`, the window shows `mode`; after, the person's own theme
  *  preference comes back (checkpoint 91). */
@@ -223,7 +222,6 @@ function useEditThemeApplied(on: boolean, mode: 'dark' | 'light'): void {
 
 export function EditOptionSwitcher() {
   const editing = useLayoutEditing()
-  const chrome = useChromeLook()
   const option = useEditOption()
   const grid = useGridChoice()
   const disclosure = useDisclosure()
@@ -245,7 +243,7 @@ export function EditOptionSwitcher() {
         className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 whitespace-nowrap px-3 font-mono"
         style={band}
       >
-        <Segments label={i18nT('nav.prototype_chrome_label')} options={CHROME_LOOKS} value={chrome} onChange={setChromeLook} labelOf={c => i18nT(CHROME_KEY[c])} />
+        {/* Checkpoint 103: the frame is a real setting now (Settings > Frame). */}
         {/* A page with its own side panel beside the sidebar, for judging A
             with two side panels open (pages/prototypeSidePanelPage.tsx). */}
         {inRouter && <TwoPanelsLink />}
