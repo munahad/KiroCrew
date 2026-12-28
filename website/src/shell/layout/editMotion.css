@@ -1,0 +1,134 @@
+/*
+ * Checkpoint 101: edit-mode motion (editMotion.ts, docs/edit-mode-motion-spec.md).
+ * html[data-edit-motion="subtle" | "clear"] while 1a, 1b or 1c edits;
+ * [data-edit-enter] while opening, [data-edit-leave] while closing.
+ *
+ * Parts:
+ *  - edit look: dashed groups and cells, item chips, area outlines, grips
+ *  - bars: top bar, sidebar, bottom bar
+ *  - toolbar: 1b and 1c's bottom toolbar, 1a's Reset and Done strip
+ *  - grid: 1b's dots (faded through --edit-dots)
+ *  - lock: the page stand-in and its lock
+ * Keyframes with only `from` (enter) or `to` (leave) run to or from the
+ * element's own edit-mode look, so nothing here sets that look.
+ */
+@property --edit-dots {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 16%;
+}
+
+@keyframes em-look-in { from { outline-color: transparent; border-color: transparent; box-shadow: none; background-color: transparent } }
+@keyframes em-look-out { to { outline-color: transparent; border-color: transparent; box-shadow: none; background-color: transparent } }
+@keyframes em-fade-in { from { opacity: 0 } }
+@keyframes em-fade-out { to { opacity: 0 } }
+@keyframes em-dots-in { from { --edit-dots: 0% } }
+@keyframes em-dots-out { to { --edit-dots: 0% } }
+@keyframes em-bar-lift { from { transform: translateY(2px); box-shadow: none } }
+@keyframes em-bar-settle { to { transform: translateY(2px); box-shadow: none } }
+@keyframes em-slide-up { from { opacity: 0; transform: translateY(12px) } }
+@keyframes em-slide-down { to { opacity: 0; transform: translateY(12px) } }
+@keyframes em-scale-in { from { opacity: 0; transform: scale(0.92) } }
+
+/* 1b's dot grid reads its strength from --edit-dots, so it can fade. */
+html[data-edit-dotted] [data-layout-zone],
+html[data-edit-dotted] [data-sidebar-column] {
+  background-image: radial-gradient(color-mix(in srgb, var(--text) var(--edit-dots), transparent) 1px, transparent 1px);
+}
+
+/* Clear: in edit mode the bars sit lifted, a soft shadow under them. */
+html[data-edit-motion="clear"] header.topbar-glass,
+html[data-edit-motion="clear"] nav.focus-chrome-rail,
+html[data-edit-motion="clear"] [data-shell-bottom-bar] {
+  box-shadow: 0 2px 10px -2px rgb(0 0 0 / 0.35);
+}
+html[data-edit-motion="clear"] header.topbar-glass { position: relative; z-index: 2; }
+
+/* ── A. Subtle: enter, 250 ms ── */
+html[data-edit-motion="subtle"][data-edit-enter] :is([data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+  animation: em-look-in 200ms ease-out both;
+}
+html[data-edit-motion="subtle"][data-edit-enter] :is([data-testid^="layout-bar-grip-"], [data-layout-item] > svg) {
+  animation: em-fade-in 200ms ease-out both;
+}
+html[data-edit-motion="subtle"][data-edit-enter] :is([data-layout-zone], [data-sidebar-column]) {
+  animation: em-dots-in 200ms ease-out both;
+}
+html[data-edit-motion="subtle"][data-edit-enter] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"], [data-layout-outline="page"]) {
+  animation: em-fade-in 200ms ease-out 50ms both;
+}
+
+/* ── A. Subtle: leave, 150 ms, all at once ── */
+html[data-edit-motion="subtle"][data-edit-leave] :is([data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+  animation: em-look-out 150ms ease-in both;
+}
+html[data-edit-motion="subtle"][data-edit-leave] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"], [data-layout-outline="page"], [data-testid^="layout-bar-grip-"]) {
+  animation: em-fade-out 150ms ease-in both;
+}
+html[data-edit-motion="subtle"][data-edit-leave] :is([data-layout-zone], [data-sidebar-column]) {
+  animation: em-dots-out 150ms ease-in both;
+}
+
+/* ── B. Clear: enter, 350 ms, staged 0 / 50 / 100 ms ── */
+html[data-edit-motion="clear"][data-edit-enter] :is(header.topbar-glass, nav.focus-chrome-rail, [data-shell-bottom-bar]) {
+  animation: em-bar-lift 200ms cubic-bezier(.16,1,.3,1) both;
+}
+html[data-edit-motion="clear"][data-edit-enter] :is([data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+  animation: em-look-in 200ms cubic-bezier(.16,1,.3,1) both;
+}
+html[data-edit-motion="clear"][data-edit-enter] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"]) {
+  animation: em-slide-up 300ms cubic-bezier(.16,1,.3,1) 50ms both;
+}
+html[data-edit-motion="clear"][data-edit-enter] :is([data-layout-zone], [data-sidebar-column]) {
+  animation: em-dots-in 200ms ease-out 100ms both;
+}
+html[data-edit-motion="clear"][data-edit-enter] [data-layout-outline="page"] {
+  animation: em-fade-in 200ms ease-out 100ms both;
+}
+html[data-edit-motion="clear"][data-edit-enter] :is([data-testid="layout-page-lock"], [data-testid="layout-quiet-lock"]) {
+  animation: em-scale-in 200ms cubic-bezier(.16,1,.3,1) 100ms both;
+}
+
+/* ── B. Clear: leave, 200 ms, all at once ── */
+html[data-edit-motion="clear"][data-edit-leave] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"]) {
+  animation: em-slide-down 200ms cubic-bezier(0.4,0,1,1) both;
+}
+html[data-edit-motion="clear"][data-edit-leave] :is(header.topbar-glass, nav.focus-chrome-rail, [data-shell-bottom-bar]) {
+  animation: em-bar-settle 150ms cubic-bezier(0.4,0,1,1) both;
+}
+html[data-edit-motion="clear"][data-edit-leave] :is([data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+  animation: em-look-out 150ms cubic-bezier(0.4,0,1,1) both;
+}
+html[data-edit-motion="clear"][data-edit-leave] :is([data-layout-outline="page"], [data-testid^="layout-bar-grip-"]) {
+  animation: em-fade-out 150ms cubic-bezier(0.4,0,1,1) both;
+}
+html[data-edit-motion="clear"][data-edit-leave] :is([data-layout-zone], [data-sidebar-column]) {
+  animation: em-dots-out 150ms cubic-bezier(0.4,0,1,1) both;
+}
+
+/* ── Reduce motion: both versions are one 150 ms fade; nothing moves ──
+   index.css makes every keyframe run in 0.01 ms here; these win with the
+   same !important and a longer selector. */
+@media (prefers-reduced-motion: reduce) {
+  /* The look and the shadow fade; the toolbar, lock and page fade in. */
+  html[data-edit-motion][data-edit-enter] :is(header.topbar-glass, nav.focus-chrome-rail, [data-shell-bottom-bar], [data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+    animation: em-look-in 150ms ease-out 0ms both !important;
+  }
+  html[data-edit-motion][data-edit-enter] :is([data-layout-zone], [data-sidebar-column]) {
+    animation: em-dots-in 150ms ease-out 0ms both !important;
+  }
+  html[data-edit-motion][data-edit-enter] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"], [data-layout-outline="page"], [data-testid^="layout-bar-grip-"]) {
+    animation: em-fade-in 150ms ease-out 0ms both !important;
+  }
+  html[data-edit-motion][data-edit-leave] :is(header.topbar-glass, nav.focus-chrome-rail, [data-shell-bottom-bar], [data-bar-group], [data-layout-item], [data-layout-outline]:not([data-layout-outline="page"]), [data-column-row]) {
+    animation: em-look-out 150ms ease-in 0ms both !important;
+  }
+  html[data-edit-motion][data-edit-leave] :is([data-layout-zone], [data-sidebar-column]) {
+    animation: em-dots-out 150ms ease-in 0ms both !important;
+  }
+  html[data-edit-motion][data-edit-leave] :is([data-testid="layout-tb-move-box"] > *, [data-testid="drag-only-bar"], [data-layout-outline="page"], [data-testid^="layout-bar-grip-"]) {
+    animation: em-fade-out 150ms ease-in 0ms both !important;
+  }
+  /* The locks inside the page fade with it; they do not grow. */
+  html[data-edit-motion][data-edit-enter] :is([data-testid="layout-page-lock"], [data-testid="layout-quiet-lock"]) { animation: none !important; }
+}

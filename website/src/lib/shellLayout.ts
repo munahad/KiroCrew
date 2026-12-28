@@ -594,8 +594,24 @@ let editing = false
 
 export function isLayoutEditing(): boolean { return editing }
 
+/* Checkpoint 101: closing can wait for its motion (shell/layout/editMotion.ts). */
+let leaveDelay: (() => number) | null = null
+let leaveTimer = 0
+export function setLayoutLeaveDelay(fn: () => number): void { leaveDelay = fn }
 export function setLayoutEditing(on: boolean): void {
+  // A close already waiting: a second close is a no-op, an open cancels it.
+  if (leaveTimer) {
+    if (!on) return
+    window.clearTimeout(leaveTimer); leaveTimer = 0
+    document.documentElement.removeAttribute('data-edit-leave')
+    return
+  }
   if (editing === on) return
+  const wait = !on && leaveDelay ? leaveDelay() : 0
+  if (wait > 0) {
+    leaveTimer = window.setTimeout(() => { leaveTimer = 0; editing = false; window.dispatchEvent(new Event(EDITING_EVENT)) }, wait)
+    return
+  }
   editing = on
   window.dispatchEvent(new Event(EDITING_EVENT))
 }

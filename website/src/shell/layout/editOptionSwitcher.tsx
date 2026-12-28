@@ -17,6 +17,7 @@ import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
 import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
+import { EDIT_MOTIONS, setEditMotion, useEditMotion } from './editMotion'
 import { useLayoutEditing } from '../../lib/shellLayout'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
 import {
@@ -73,6 +74,7 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
 const EDIT_THEME_KEY = { dark: 'nav.layout_edit_theme_dark', light: 'nav.layout_edit_theme_light' } as const
+const EDIT_MOTION_KEY = { subtle: 'nav.layout_edit_motion_subtle', clear: 'nav.layout_edit_motion_clear' } as const
 const GRID_KEY = { drafting: 'nav.layout_grid_drafting', minimal: 'nav.layout_grid_minimal' } as const
 const DISCLOSURE_KEY = { all: 'nav.layout_disclosure_all', gradual: 'nav.layout_disclosure_gradual' } as const
 const PANEL_STYLE_KEY = { list: 'nav.layout_panel_style_list', tiles: 'nav.layout_panel_style_tiles' } as const
@@ -230,6 +232,7 @@ export function EditOptionSwitcher() {
   const previewSide = usePreviewSide()
   const inRouter = useInRouterContext()
   const editTheme = useEditTheme()
+  const motion = useEditMotion()
   useEditThemeApplied(editing && usesEditTheme(option), editTheme)
   const band = { background: BAND, color: INK, borderBottom: `1px solid ${INK}` }
   // Checkpoint 58: outside edit mode the band compares chrome treatments
@@ -246,6 +249,8 @@ export function EditOptionSwitcher() {
         {/* A page with its own side panel beside the sidebar, for judging A
             with two side panels open (pages/prototypeSidePanelPage.tsx). */}
         {inRouter && <TwoPanelsLink />}
+        {/* Checkpoint 101: pick the motion before opening Edit layout. */}
+        <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />
         {/* Checkpoint 97: the Default layout is production's frame, whose
             Account & Settings opens Settings (no You menu). This prototype
             button opens Edit layout from every layout, by mouse or keyboard. */}
@@ -291,6 +296,8 @@ export function EditOptionSwitcher() {
           test switch is gone; options 4 and 5 always show the line. */}
       {/* Checkpoint 91: 1a, 1b and 1c open dark; this switch shows them light. */}
       {usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_theme_label')} options={EDIT_THEMES} value={editTheme} onChange={setEditTheme} labelOf={t => i18nT(EDIT_THEME_KEY[t])} />}
+      {/* Checkpoint 101: how edit mode opens and closes (editMotion.ts). */}
+      {usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />}
       <OlderExplorations value={option} labelOf={o => i18nT(OPTION_KEY[o as keyof typeof OPTION_KEY])} />
     </div>
   )
