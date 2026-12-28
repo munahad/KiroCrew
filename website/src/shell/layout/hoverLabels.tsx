@@ -23,6 +23,8 @@ import { useEffect, useState } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { isWidgetItem, useLayoutEditing } from '../../lib/shellLayout'
 import { useDragOnlyEditing } from './dragOnlyEdit'
+import { readPickedName } from './pickedTemplate'
+import { i18nT } from '../../i18n/t'
 
 interface Tip { text: string; status?: string; x: number; y: number; side: 'below' | 'above' | 'right' }
 
@@ -117,6 +119,10 @@ export function HoverLabels() {
       if (!cell || !iconOnly(cell)) { hide(); return }
       const named = namedAt(target, cell)
       if (!named) { hide(); return }
+      // Checkpoint 104 (cp101 test F4): a control with a tooltip of its own
+      // (Back and Forward: HoverTip, linked by aria-describedby) shows only
+      // that one, never ours beside it.
+      if (named.closest('[aria-describedby]')) { hide(); return }
       const name = named.getAttribute('aria-label') ?? ''
       const title = named.dataset.hlTitle ?? named.getAttribute('title') ?? ''
       const text = name || title
@@ -133,7 +139,8 @@ export function HoverLabels() {
         x: side === 'right' ? r.right + 8 : r.left + r.width / 2,
         y: side === 'right' ? r.top + r.height / 2 : side === 'above' ? r.top - 6 : r.bottom + 6,
         side,
-      }), 250)
+      // Checkpoint 104: Compact waits about 0.5 s (its spec, NN/g).
+      }), readPickedName() === i18nT('nav.layout_tb_tpl_compact') ? 500 : 250)
     }
     const over = (e: PointerEvent) => { if (e.target instanceof Element) show(e.target) }
     const focus = (e: FocusEvent) => { if (e.target instanceof Element && (e.target as HTMLElement).matches(':focus-visible')) show(e.target) }

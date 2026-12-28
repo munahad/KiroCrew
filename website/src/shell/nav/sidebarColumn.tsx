@@ -28,7 +28,7 @@ import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
 import { ItemMoreButton, forgetSidebarGroups, moveInto, registerSidebarGroups, useCanvasEditing, useLayoutItemProps } from '../layout/keyboardMove'
 import { AreaAddButton } from '../layout/areaAdd'
-import { useBareAreas } from '../layout/pickedTemplate'
+import { isFirstStart, useBareAreas } from '../layout/pickedTemplate'
 import { startItemDrag, zoneLabel } from '../layout/barItems'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
@@ -631,7 +631,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Option 1: the "+" sits in the first free row after the column's last
   // row (the foot rows, such as "You", aside), where an added item goes.
   let addRow = -1
-  if (dragOnly && !hover && !bare) {
+  // Checkpoint 104: the First experience sidebars keep their "+", the only
+  // way 1a has to add an item (cp102 test).
+  if (dragOnly && !hover && (!bare || isFirstStart())) {
     const taken = new Set(drawIds.map(id => at[id]))
     addRow = ids.filter(id => !isFootItem(id)).reduce((m, id) => Math.max(m, (at[id] ?? -1) + 1), 0)
     while (taken.has(addRow)) addRow++

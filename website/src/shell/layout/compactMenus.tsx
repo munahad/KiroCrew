@@ -12,11 +12,10 @@
  *   show icon and text. The button looks selected while a page it holds is
  *   on screen; that row carries aria-current="page".
  * - A member shows only while it is not placed elsewhere and can be drawn.
- * - BarIconTips: in Compact, every icon in the top bar shows its name on
- *   hover and on keyboard focus after 0.5 s. Escape hides it; the pointer can
- *   move onto it (WCAG 1.4.13).
+ * - Icon names on hover and focus come from the shell's hover labels
+ *   (hoverLabels.tsx), which wait 0.5 s in Compact (checkpoint 104).
  */
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
@@ -27,8 +26,6 @@ import { columnIdsOf } from '../../lib/sidebarGrid'
 import type { AppShell } from '../appShell'
 import { useBarItemActions } from './barItems'
 import { readSidebarGroups } from './keyboardMove'
-import { readPickedName } from './pickedTemplate'
-import { i18nT } from '../../i18n/t'
 
 const BTN = 'inline-flex items-center gap-0.5 shrink-0 rounded-md border-none text-[12px] h-7 pl-2 pr-1'
 
@@ -157,76 +154,5 @@ export function GroupMenuButton({ id, shell }: { id: string; shell: AppShell }) 
         </OverlayPortal>
       )}
     </>
-  )
-}
-
-/** Whether the Compact template is the one picked. */
-export function useCompactPicked(): boolean {
-  const [on, setOn] = useState(() => readPickedName() === i18nT('nav.layout_tb_tpl_compact'))
-  useEffect(() => {
-    const sync = () => setOn(readPickedName() === i18nT('nav.layout_tb_tpl_compact'))
-    window.addEventListener('mc:layout-template-picked', sync)
-    window.addEventListener('storage', sync)
-    return () => { window.removeEventListener('mc:layout-template-picked', sync); window.removeEventListener('storage', sync) }
-  }, [])
-  return on
-}
-
-/** Compact's icon tips over `root` (the top bar). */
-export function BarIconTips({ root }: { root: RefObject<HTMLElement | null> }) {
-  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null)
-  const timer = useRef(0)
-  const hideTimer = useRef(0)
-  const onTip = useRef(false)
-  useEffect(() => {
-    const el = root.current
-    if (!el) return
-    const target = (t: EventTarget | null) => (t as Element | null)?.closest?.<HTMLElement>('button[aria-label], [role="button"][aria-label], a[aria-label]') ?? null
-    const show = (b: HTMLElement) => {
-      window.clearTimeout(timer.current); window.clearTimeout(hideTimer.current)
-      // An open menu covers the tip's spot; it names itself.
-      if (b.getAttribute('aria-expanded') === 'true') { setTip(null); return }
-      // Our tip replaces the browser's: no second, native one.
-      if (b.title) { b.dataset.tipTitle = b.title; b.removeAttribute('title') }
-      timer.current = window.setTimeout(() => {
-        const r = b.getBoundingClientRect()
-        if (r.width === 0) return
-        setTip({ text: b.getAttribute('aria-label') ?? '', x: r.left + r.width / 2, y: r.bottom + 6 })
-      }, 500)
-    }
-    const hide = () => { window.clearTimeout(timer.current); hideTimer.current = window.setTimeout(() => { if (!onTip.current) setTip(null) }, 150) }
-    const over = (e: PointerEvent) => { const b = target(e.target); if (b) show(b) }
-    const out = (e: PointerEvent) => { if (target(e.target) && !target(e.relatedTarget)) hide() }
-    const focusIn = (e: FocusEvent) => { const b = target(e.target); if (b && b.matches(':focus-visible')) show(b) }
-    // Escape hides it; so does pressing the control (Enter, Space, arrows).
-    const esc = (e: KeyboardEvent) => { if (['Escape', 'Enter', ' ', 'ArrowDown'].includes(e.key)) { window.clearTimeout(timer.current); setTip(null) } }
-    el.addEventListener('pointerover', over)
-    el.addEventListener('pointerout', out)
-    el.addEventListener('focusin', focusIn)
-    el.addEventListener('focusout', hide)
-    const down = () => { window.clearTimeout(timer.current); setTip(null) }
-    el.addEventListener('pointerdown', down)
-    window.addEventListener('keydown', esc, true)
-    return () => {
-      el.removeEventListener('pointerover', over); el.removeEventListener('pointerout', out)
-      el.removeEventListener('focusin', focusIn); el.removeEventListener('focusout', hide); el.removeEventListener('pointerdown', down)
-      window.removeEventListener('keydown', esc, true)
-      window.clearTimeout(timer.current); window.clearTimeout(hideTimer.current)
-    }
-  }, [root])
-  if (!tip) return null
-  return (
-    <OverlayPortal>
-      <div
-        role="tooltip"
-        data-testid="bar-icon-tip"
-        onPointerEnter={() => { onTip.current = true; window.clearTimeout(hideTimer.current) }}
-        onPointerLeave={() => { onTip.current = false; setTip(null) }}
-        className="fixed z-[9999] -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-card px-2.5 py-1 text-[13px] font-medium text-text shadow-lg"
-        style={{ left: tip.x, top: tip.y }}
-      >
-        {tip.text}
-      </div>
-    </OverlayPortal>
   )
 }

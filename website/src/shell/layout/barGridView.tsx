@@ -40,7 +40,7 @@ import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
 import { useBareAreas } from './pickedTemplate'
 import { isSideEdge } from './barMove'
-import { BarIconTips, GroupMenuButton, useCompactPicked } from './compactMenus'
+import { GroupMenuButton } from './compactMenus'
 import { useBarContextMenu } from './barContextMenu'
 
 const WIDGETS = new Set<string>(WIDGET_ITEMS)
@@ -344,8 +344,6 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // Checkpoint 99: a bar standing on a side edge is one column of icons with
   // no More (barMove.css); its width says nothing about what fits.
   const standing = isSideEdge(useBarEdges()[zone])
-  // Checkpoint 100: Compact names every top-bar icon on hover and focus.
-  const compactTips = useCompactPicked() && zone === 'top'
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
@@ -617,7 +615,6 @@ export function BarGrid({ zone, shell, renderStatus }: {
     >
       {barMenu.menu}
       {BAR_GROUPS.map(group)}
-      {compactTips && !editing && <BarIconTips root={rootRef} />}
       {chooserFor && chooserAnchor && (
         <BarStyleChooser
           id={chooserFor}
