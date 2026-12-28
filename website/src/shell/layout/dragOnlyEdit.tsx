@@ -220,7 +220,8 @@ export function PageHideZone() {
   const style = { gridArea: 'content', zIndex: option === 'panel' ? 55 : 65, pointerEvents: 'none' } as const
   // Checkpoint 92, 1b: a plain page with one lock in its middle. The lock is
   // an image with a name, so screen readers hear why the page is still.
-  if (option === 'toolbar') {
+  // Checkpoint 96: 1a and Edit in a list too, in place of the "Page" word.
+  if (option === 'toolbar' || option === 'drag' || option === 'panel') {
     const name = i18nT('nav.layout_quiet_page_locked')
     return (
       <div data-layout-outline="page" style={style} className="relative m-3 flex items-center justify-center rounded-2xl bg-text/[0.03]" data-testid="layout-locked-page">
@@ -238,11 +239,7 @@ export function PageHideZone() {
       </div>
     )
   }
-  return (
-    <div aria-hidden="true" data-layout-outline="page" style={style} className="relative m-3 flex items-center justify-center rounded-2xl bg-text/5">
-      <span className="text-[13px] text-muted">{i18nT('nav.layout_preview_page')}</span>
-    </div>
-  )
+  return null
 }
 
 /** Checkpoint 91 (1b), checkpoint 92 (1c): the page as quiet shapes, like the standalone
@@ -303,7 +300,7 @@ export function DragOnlyBar() {
   useEffect(() => {
     if (!on) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented) setLayoutEditing(false)
+      if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented && !document.documentElement.hasAttribute('data-chat-focused-open')) setLayoutEditing(false)
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && removedStack.length) {
         const t = e.target
         if (t instanceof Element && t.closest('input, textarea, [contenteditable="true"]')) return

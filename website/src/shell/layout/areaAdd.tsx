@@ -146,13 +146,18 @@ export function AreaAddButton({ zone, onAdd, className = '', style }: {
 
 /** Checkpoint 86: exported for option 4's toolbar Add, which opens it
  *  upward from the toolbar (`above`) and adds to the sidebar. */
-export function AddList({ zone, anchor, onAdd, onClose, above = false }: {
+export function AddList({ zone: zoneProp, anchor, onAdd, onClose, above = false, zones }: {
   zone: ShellZone
   anchor: React.RefObject<HTMLButtonElement | null>
-  onAdd: (id: string) => void
+  onAdd: (id: string, zone: ShellZone) => void
   onClose: () => void
   above?: boolean
+  /** Checkpoint 96 (1b): offer an "Add to" choice of these places, starting
+   *  at `zone`. Tab then moves inside the list; leaving it closes it. */
+  zones?: readonly ShellZone[]
 }) {
+  const [zone, setZone] = useState<ShellZone>(zoneProp)
+  const zoneGroupId = useId()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   // Bumped after each add, so the list drops what was just added.
@@ -224,7 +229,7 @@ export function AddList({ zone, anchor, onAdd, onClose, above = false }: {
   }, [active])
 
   const pick = (x: AddItem) => {
-    onAdd(x.id)
+    onAdd(x.id, zone)
     announceLayout(i18nT('nav.layout_added', { item: x.label, place: zoneLabel(zone) }))
     setQuery('')
     setTick(t => t + 1)
@@ -238,7 +243,7 @@ export function AddList({ zone, anchor, onAdd, onClose, above = false }: {
       e.preventDefault()
       const x = results[active]
       if (x) pick(x)
-    } else if (e.key === 'Tab') {
+    } else if (e.key === 'Tab' && !zones) {
       onClose()
     }
   }
@@ -247,10 +252,25 @@ export function AddList({ zone, anchor, onAdd, onClose, above = false }: {
     <OverlayPortal>
       <div
         ref={popRef}
-        data-testid={`layout-area-add-list-${zone}`}
+        data-testid={`layout-area-add-list-${zoneProp}`}
+        // With the "Add to" choice, Tab moves inside; focus leaving closes it.
+        onBlur={zones ? e => { const to = e.relatedTarget as Node | null; if (to && !popRef.current?.contains(to)) onClose() } : undefined}
         className="fixed z-[86] flex w-[260px] flex-col overflow-hidden rounded-xl border border-border bg-bg-elevated text-text shadow-2xl"
         style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight } : { visibility: 'hidden' }}
       >
+        {zones && (
+          <div role="radiogroup" aria-labelledby={zoneGroupId} className="mx-2 mt-2 flex items-center gap-2" data-testid="layout-add-where">
+            <span id={zoneGroupId} className="shrink-0 text-[12px] text-muted">{i18nT('nav.layout_add_to')}</span>
+            <div className="flex min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
+              {zones.map((z, i) => (
+                <label key={z} className={`flex flex-1 cursor-pointer items-center justify-center px-1.5 py-1 text-[12px] focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent ${i ? 'border-l border-border' : ''} ${z === zone ? 'bg-accent-subtle text-text-strong' : 'text-text hover:bg-bg-hover'}`}>
+                  <input type="radio" name={zoneGroupId} value={z} checked={z === zone} onChange={() => setZone(z)} className="sr-only" />
+                  {zoneLabel(z)}
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
         <label className="m-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
           <input

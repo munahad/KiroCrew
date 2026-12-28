@@ -73,7 +73,8 @@ describe('option 1: on the window', () => {
     const page = document.querySelector<HTMLElement>('[data-layout-outline="page"]')!
     expect(page.style.pointerEvents).toBe('none')
     fireEvent.drop(page)
-    expect(page.textContent).toBe(i18nT('nav.layout_preview_page'))
+    // Checkpoint 96: the page shows a named lock, not the word "Page".
+    expect(page.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(i18nT('nav.layout_quiet_page_locked'))
   })
 })
 

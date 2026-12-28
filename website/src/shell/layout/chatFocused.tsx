@@ -23,10 +23,15 @@ import { railWidthFor } from '../../hooks/useRailWidth'
 import type { AppShell } from '../appShell'
 import { RailHeaderGlyph } from '../nav/railChrome'
 import { ShellNavRail } from '../nav/navRail'
+import { readHeldItem } from './keyboardMove'
 
 const PANEL_ID = 'chat-focused-sidebar'
 
-export function ChatFocusedLauncher({ shell }: { shell: AppShell }) {
+/** Marked on <html> while the sidebar is open, so edit mode's own Escape
+ *  (Cancel) leaves it to this one (toolbarEdit.tsx, dragOnlyEdit.tsx). */
+export const CHAT_FOCUSED_OPEN_ATTR = 'data-chat-focused-open'
+
+export function ChatFocusedLauncher({ shell, editing = false }: { shell: AppShell; editing?: boolean }) {
   const [open, setOpen] = useState(false)
   const [shown, setShown] = useState(false)
   const btn = useRef<HTMLButtonElement>(null)
@@ -56,25 +61,40 @@ export function ChatFocusedLauncher({ shell }: { shell: AppShell }) {
 
   useEffect(() => {
     if (!open) return
+    document.documentElement.setAttribute(CHAT_FOCUSED_OPEN_ATTR, '')
+    return () => document.documentElement.removeAttribute(CHAT_FOCUSED_OPEN_ATTR)
+  }, [open])
+  // Edit mode opens and closes it fresh; nothing carries over.
+  useEffect(() => { setOpen(false) }, [editing])
+
+  useEffect(() => {
+    if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // A held item's Escape puts the item back; the sidebar stays.
+      if (e.key !== 'Escape' || e.defaultPrevented || readHeldItem()) return
       e.preventDefault()
+      e.stopPropagation()
       close()
     }
     const away = (e: PointerEvent) => {
+      // Checkpoint 96: in edit mode it stays open until the logo or Escape,
+      // so items can be moved and the toolbar used beside it.
+      if (editing) return
       const t = e.target as Node
       if (panel.current?.contains(t) || btn.current?.contains(t)) return
       // A menu or dialog the sidebar opened (the You menu) is not "outside".
       if (t instanceof Element && t.closest('[role="menu"], [role="dialog"], [data-radix-popper-content-wrapper]')) return
       close(false)
     }
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     window.addEventListener('pointerdown', away, true)
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', away, true) }
+    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', away, true) }
   })
 
   // Picking an item that is an action (New session, Terminal) closes it too.
   const onPanelClick = (e: React.MouseEvent) => {
+    // In edit mode a click on an item selects it; the sidebar stays open.
+    if (editing) return
     const t = e.target as Element
     // Checkpoint 95: Account & Settings opens its own menu; the sidebar stays
     // open under it (picking Edit layout or a page from that menu closes it).
@@ -109,7 +129,7 @@ export function ChatFocusedLauncher({ shell }: { shell: AppShell }) {
             id={PANEL_ID}
             data-testid="chat-focused-sidebar"
             onClick={onPanelClick}
-            className={`fixed bottom-0 left-0 z-[94] flex flex-col pb-2 pt-2 transition-transform [&>nav]:flex-1 [&>nav]:min-h-0 duration-[180ms] ease-out motion-reduce:transition-none ${shown ? 'translate-x-0' : '-translate-x-full'}`}
+            className={`fixed bottom-0 left-0 z-[94] flex flex-col pb-2 ${editing ? 'pt-12' : 'pt-2'} transition-transform [&>nav]:flex-1 [&>nav]:min-h-0 duration-[180ms] ease-out motion-reduce:transition-none ${shown ? 'translate-x-0' : '-translate-x-full'}`}
             style={{ width, top: 'var(--edit-band-h, 36px)' }}
           >
             {/* Always drawn expanded: it opens to show every item by name. */}

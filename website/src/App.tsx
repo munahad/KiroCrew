@@ -517,7 +517,8 @@ export default function App() {
   const hideTop = !isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.bars)) && !topHasContent
   // Checkpoint 94: Chat focused hides the sidebar outside edit mode, items
   // and all; the Crew logo opens it over the page (chatFocused.tsx).
-  const chatFocused = !isMobile && !focusActive && !layoutEditing && templateHides.chatFocused
+  // Checkpoint 96: in options 1a, 1b and 1c edit mode too, as soon as it is picked.
+  const chatFocused = !isMobile && !focusActive && (!layoutEditing || hideEmptyInEdit) && templateHides.chatFocused
   const hideNav = chatFocused || (!isMobile && !focusActive && (!layoutEditing || (hideEmptyInEdit && templateHides.sidebar)) && !sidebarHasContent)
   // Design exploration (checkpoint 58): chrome treatment A, Shared frame. The
   // frame follows the layout: chromeA.css insets the page panel where an area
@@ -1121,7 +1122,7 @@ export default function App() {
       )}
 
       {!hideNav && <ShellNavRail shell={shell} />}
-      {chatFocused && <ChatFocusedLauncher shell={shell} />}
+      {chatFocused && <ChatFocusedLauncher shell={shell} editing={layoutEditing} />}
 
       {/* Content */}
       <div

@@ -25,7 +25,7 @@
  * hides with Delete; every change is read out (WCAG 2.1.1, 2.5.7, 4.1.3).
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, EyeOff, MoreHorizontal, Plus, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, EyeOff, MoreHorizontal, Plus, Search, X, Lock } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import { OverlayPortal } from '../../components/overlayRoot'
@@ -1007,7 +1007,10 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
                   <div ref={sideScrollRef} style={{ gridColumn: '1', gridRow: '2' }} className="min-h-0 overflow-y-auto overscroll-contain" data-testid="preview-sidebar-scroll">{zoneBody('sidebar')}</div>
                   {/* The page: a plain area (removing an item is a menu choice). */}
                   <div style={{ gridColumn: '2', gridRow: '2' }} data-drawing-page="" className="flex items-center justify-center rounded-lg bg-text/5">
-                    <span className="pointer-events-none text-[11px] text-muted">{i18nT('nav.layout_preview_page')}</span>
+                    {/* Checkpoint 96: the lock 1b shows, not the word "Page". */}
+                    <span role="img" aria-label={i18nT('nav.layout_quiet_page_locked')} title={i18nT('nav.layout_quiet_page_locked')} data-testid="preview-page-lock" className="pointer-events-none flex h-7 w-7 items-center justify-center rounded-full border border-border bg-bg-elevated text-muted shadow-sm">
+                      <Lock size={13} aria-hidden="true" />
+                    </span>
                   </div>
                   <div style={{ gridColumn: '1 / 3', gridRow: '3' }}>{zoneBody('bottom')}</div>
                 </div>

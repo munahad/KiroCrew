@@ -53,7 +53,7 @@ import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
   FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
-  NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  LAYOUT_RESET_EVENT, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
@@ -63,10 +63,14 @@ import {
   useDragOnlyEditing, type LayoutSnapshot,
 } from './dragOnlyEdit'
 import { AddList } from './areaAdd'
+import { AddDialog } from './addDialog'
 import { moveInto, readHeldItem, useHeldItem } from './keyboardMove'
 import { useNativeDragging } from './layoutZones'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 import './toolbarEdit.css'
+
+/** Where 1b's Add can put an item. A hidden bar comes back when it gets one. */
+const ADD_ZONES = ['top', 'sidebar', 'bottom'] as const
 
 const same = (a: LayoutSnapshot, b: LayoutSnapshot) => a.length === b.length && a.every((v, i) => v === b[i])
 
@@ -226,14 +230,28 @@ function TemplateMenuItems({ onApply, onReset }: { onApply: (name: string, run: 
       </DropdownMenuRadioGroup>
       {onReset && <>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onReset}><span className="w-4 shrink-0" />{i18nT('nav.rail_reset')}</DropdownMenuItem>
+        {/* Checkpoint 96 (Muna): "Reset to default" stays as it is, and is
+            the checked row while the layout is the default. */}
+        <DropdownMenuRadioGroup value={name ?? ''}>
+          <DropdownMenuRadioItem value={i18nT(RESET_NAME_KEY)} onSelect={onReset} data-testid="layout-tpl-reset">
+            <span className="flex w-4 shrink-0 justify-center">{name === i18nT(RESET_NAME_KEY) && <Check size={14} aria-hidden="true" />}</span>
+            {i18nT('nav.rail_reset')}
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
       </>}
     </>
   )
 }
 
-/** Name of the template Reset to default matches. */
-const RESET_NAME_KEY = 'nav.layout_tb_tpl_classic'
+/** Checkpoint 96: the name Reset to default shows, and the menu's own
+ *  "Default" entry (the layout a person starts with). Not Developer classic,
+ *  which is a template of its own. The words live in one string,
+ *  nav.layout_tb_tpl_default, so they are easy to change. */
+const RESET_NAME_KEY = 'nav.layout_tb_tpl_default'
+// Checkpoint 96: every Reset to default, in any option (it raises
+// LAYOUT_RESET_EVENT), names the default, so the template button never keeps
+// an old pick. A template's own reset is followed by its own name.
+if (typeof window !== 'undefined') window.addEventListener(LAYOUT_RESET_EVENT, () => notePicked(i18nT(RESET_NAME_KEY)))
 
 /** Checkpoint 92: option 1a's template menu, beside its Reset to default
  *  (so no Reset inside). A pick clears 1a's Undo list, as Reset does. */
@@ -619,6 +637,8 @@ export function ToolbarEditBar() {
       const typing = t instanceof Element && !!t.closest('input, textarea, [contenteditable="true"]')
       if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented) {
         if (movingRef.current) return
+        // Checkpoint 96: Escape closes Chat focused's open sidebar first.
+        if (document.documentElement.hasAttribute('data-chat-focused-open')) return
         // An open list, popover or menu closes on its own Escape; edit mode stays.
         if (addOpenRef.current || helpOpenRef.current) return
         if (t instanceof Element && t.closest('[role="menu"]')) return
@@ -855,7 +875,9 @@ export function ToolbarEditBar() {
         <span id={lineId} className={kbdHelp === 'under' ? 'pointer-events-auto text-[12px] text-muted' : 'sr-only'} data-testid="layout-tb-kbd-line">{kbdLine}</span>
         </div>
       </div>
-      {addOpen && <AddList zone="sidebar" above anchor={addRef} onAdd={id => moveInto(id, 'sidebar', 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
+      {/* Checkpoint 96: 1b's list asks where to add; 1c opens a dialog. */}
+      {addOpen && option !== 'quiet' && <AddList zone="sidebar" zones={ADD_ZONES} above anchor={addRef} onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
+      {addOpen && option === 'quiet' && <AddDialog onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); requestAnimationFrame(() => addRef.current?.focus()) }} />}
       {helpOpen && kbdHelp === 'icon' && <HelpPopover anchor={helpRef} text={kbdLine} onClose={() => { setHelpOpen(false); helpRef.current?.focus() }} />}
       <Modal open={sheetOpen} onClose={() => { setSheetOpen(false); requestAnimationFrame(() => helpRef.current?.focus()) }} title={i18nT('nav.layout_tb_help')} maxWidth={420}
         footer={<Btn primary onClick={() => { setSheetOpen(false); requestAnimationFrame(() => helpRef.current?.focus()) }}>{i18nT('nav.layout_tb_close')}</Btn>}>
@@ -887,7 +909,7 @@ export function ToolbarEditBar() {
       </Modal>
       <TemplateNameDialog
         open={nameOpen}
-        taken={name => [...BUILTIN_TEMPLATES.map(t => i18nT(t.nameKey)), ...saved.map(t => t.name)].some(n => n.toLowerCase() === name.toLowerCase())}
+        taken={name => [i18nT(RESET_NAME_KEY), ...BUILTIN_TEMPLATES.map(t => i18nT(t.nameKey)), ...saved.map(t => t.name)].some(n => n.toLowerCase() === name.toLowerCase())}
         onClose={() => setNameOpen(false)}
         onSave={name => {
           const next = [...saved, { name, layout: snapshotLayout() }]
