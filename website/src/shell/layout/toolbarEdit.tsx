@@ -53,7 +53,7 @@ import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
   FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
-  LAYOUT_RESET_EVENT, NOTIFY_ITEM, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
@@ -103,6 +103,10 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       moveItem('schedule', null)
       moveItem(SEARCH_ITEM, null)
       moveItem(NOTIFY_ITEM, 'sidebar')
+      // Checkpoint 97: Muna's frame edits live here now, not in Default: the
+      // You menu with Customize, Connect your phone, Send feedback (for the
+      // Request a Feature pill), Star us, Discord, Switch remote and Sign out.
+      setFrameStyle('menu')
     },
   },
   { key: 'classic', nameKey: 'nav.layout_tb_tpl_classic', apply: resetAll },
@@ -270,7 +274,9 @@ export function TemplateMenu() {
         </Btn>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="min-w-[200px]">
-        <TemplateMenuItems onApply={apply} />
+        {/* Checkpoint 97 (cp96 test F2): the same Reset to default row as 1b
+            and 1c, checked while the layout is the default. */}
+        <TemplateMenuItems onApply={apply} onReset={() => { resetAll(); clearRemovedStack(); announceLayout(i18nT('nav.layout_reset_done')) }} />
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -764,7 +770,7 @@ export function ToolbarEditBar() {
       <FocusHint on={kbdHelp === 'sheet'} />
       {tip.view}
       <div
-        className="pointer-events-none fixed right-0 z-[60] flex flex-col items-center gap-1.5 px-4"
+        className="pointer-events-none fixed right-2 z-[60] flex flex-col items-center gap-1.5 px-4"
         // Where option 1's bar sits: above the bottom bar, with room for the
         // bottom-bar items' arrows and "⋯".
         style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}

@@ -53,7 +53,7 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
       role="toolbar"
       data-shell-bottom-bar=""
       aria-label={zoneLabel('bottom')}
-      className="flex items-center pr-2 text-muted border-t border-border"
+      className="flex items-center pr-2 text-muted"
       style={{ gridArea: 'status', height: editing ? STATUS_BAR_EDIT_HEIGHT : STATUS_BAR_HEIGHT, paddingLeft: padLeft }}
     >
       <BarGrid zone="bottom" shell={shell} />

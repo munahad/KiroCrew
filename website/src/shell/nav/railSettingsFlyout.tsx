@@ -10,7 +10,8 @@ import Modal from '../../components/Modal'
 import { Btn } from '../../components/ui'
 import { Popover, PopoverAnchor, PopoverContent } from '../../components/ui/popover'
 import { i18nT } from '../../i18n/t'
-import { sendFeedback } from '../../lib/shellLayout'
+import { sendFeedback, useFrameStyle } from '../../lib/shellLayout'
+import { RailCommunityLinks } from './railChrome'
 import { surfaceLabel } from '../../surfaces/registry'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { NAV_ITEMS } from './navItems'
@@ -262,12 +263,15 @@ export function ShellProfileMenu({ shell, collapsed = false, compact }: {
   collapsed?: boolean
   compact?: 'top' | 'bottom'
 }) {
+  const frame = useFrameStyle()
   const s = NAV_ITEMS.find(n => n.id === 'settings')!
   const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
   const dot = compact ? 'absolute top-0.5 right-0.5 w-2 h-2 bg-accent rounded-full' : collapsed ? 'absolute top-1 right-1 w-2 h-2 bg-accent rounded-full z-10' : 'absolute top-1/2 -translate-y-1/2 right-2 w-2 h-2 bg-accent rounded-full z-10'
   const badge = shell.updateAvailable
     ? <span title={i18nT('app.update_available')} role="status" aria-label={i18nT('app.update_available_2')} className={dot} />
     : undefined
+  // Checkpoint 97: the Default layout draws production's own foot.
+  if (frame === 'production') return <ProductionAccount shell={shell} collapsed={collapsed} compact={compact} badge={badge} />
   return (
     <RailSettingsFlyout
       settings={{ path: s.path, label: surfaceLabel(s), icon: s.icon }}
@@ -281,5 +285,85 @@ export function ShellProfileMenu({ shell, collapsed = false, compact }: {
       compact={compact}
       usage={shell.kiroUsageState ?? null}
     />
+  )
+}
+
+/**
+ * Checkpoint 97: production Crew's foot, for the Default layout
+ * (upstream navRail.tsx 396-455), in production's order: Connect your phone
+ * (when it can pair), Customize, Account & Settings (opens Settings, no
+ * menu), then the Star us, Report issue and Discord row. Drawn at the rail's
+ * bottom, like production. `withAccount` false: the account row is drawn in
+ * the sidebar column instead (edit mode, where it is a movable item) or in a
+ * bar, so only the fixed parts are here.
+ */
+export function ProductionFoot({ shell, collapsed, withAccount }: {
+  shell: Pick<AppShell, 'activePath' | 'hasRenderableMobileConnect' | 'setMobileConnectOpen' | 'closeMobileNav' | 'setReportProblemOpen' | 'updateAvailable'> & Partial<Pick<AppShell, 'kiroUsageState'>>
+  collapsed: boolean
+  withAccount: boolean
+}) {
+  const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
+  const isOn = (path: string) => shell.activePath === path || shell.activePath.startsWith(path + '/')
+  return (
+    <div className="flex w-full flex-col gap-0.5" data-production-foot="">
+      {shell.hasRenderableMobileConnect && (
+        <NavItem
+          path="#"
+          label={i18nT('app.connect_your_phone')}
+          icon={<Smartphone size={20} />}
+          active={false}
+          collapsed={collapsed}
+          onClick={shell.closeMobileNav}
+          onClickOverride={() => shell.setMobileConnectOpen(true)}
+          {...uiLocation('shell.connect-phone')}
+        />
+      )}
+      <NavItem path={cap.path} label={surfaceLabel(cap)} icon={cap.icon} active={isOn(cap.path)} collapsed={collapsed} onClick={shell.closeMobileNav} />
+      {withAccount && <ShellProfileMenu shell={shell} collapsed={collapsed} />}
+      <RailCommunityLinks effectiveCollapsed={collapsed} setReportProblemOpen={shell.setReportProblemOpen} />
+    </div>
+  )
+}
+
+/** Production's Account & Settings: a row (or, in a bar, the avatar) that
+ *  opens Settings. No menu. */
+function ProductionAccount({ shell, collapsed, compact, badge }: {
+  shell: Pick<AppShell, 'activePath' | 'closeMobileNav'> & Partial<Pick<AppShell, 'kiroUsageState'>>
+  collapsed: boolean
+  compact?: 'top' | 'bottom'
+  badge?: ReactNode
+}) {
+  const navigate = useNavigate()
+  const s = NAV_ITEMS.find(n => n.id === 'settings')!
+  const isOn = (path: string) => shell.activePath === path || shell.activePath.startsWith(path + '/')
+  const usage = shell.kiroUsageState ?? null
+  if (compact) {
+    return (
+      <div data-you-row="">
+        <button
+          type="button"
+          onClick={() => navigate(s.path)}
+          aria-label={i18nT('nav.account_and_settings')}
+          title={i18nT('nav.account_and_settings')}
+          className="relative flex items-center justify-center w-7 h-7 rounded-full bg-transparent border-none cursor-pointer hover:bg-bg-hover"
+        >
+          <ProfileAvatar size={22} usage={usage} />
+          {badge}
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div data-you-row="" className="w-full">
+      <NavItem
+        path={s.path}
+        label={i18nT('nav.account_and_settings')}
+        icon={<ProfileAvatar usage={usage} size={collapsed ? 24 : 22} />}
+        active={isOn(s.path)}
+        collapsed={collapsed}
+        onClick={shell.closeMobileNav}
+        badge={badge}
+      />
+    </div>
   )
 }

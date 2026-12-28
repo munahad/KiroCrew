@@ -1,0 +1,20 @@
+/*
+ * Checkpoint 97: the edit-mode alignment spec
+ * (docs/edit-mode-alignment-spec.md). 8px gutters and gaps, 16px card
+ * corners, one right edge, page and sidebar tops on the top bar's line.
+ */
+
+/* T3, T5, T7: with a bottom bar, the sidebar card, the page box and the
+   sidebar's edit line touch it, as they touch the top bar (8px without it). */
+[data-bottom-bar] nav.focus-chrome-rail { margin-bottom: 0 !important; }
+[data-bottom-bar] [data-layout-outline="page"] { margin-bottom: 0 !important; }
+[data-bottom-bar] [data-layout-outline="sidebar"] { margin-bottom: 0 !important; }
+
+/* A5 (1a): the dashed line sits on the sidebar card's edge, so the card's own
+   solid border steps aside: one line, not two. */
+html[data-edit-1a] nav.focus-chrome-rail { border-color: transparent !important; }
+
+/* T2 (production issue P2): an empty actions cell (only its size probe in it)
+   gives back the 6px gap before it, so the top bar ends 8px from the window,
+   as it starts. */
+[data-topbar-actions]:not(:has(> :not(.tb-metrics-probe))) { margin-left: -6px; }

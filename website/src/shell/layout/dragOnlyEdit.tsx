@@ -36,6 +36,7 @@ import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import { putBack, readHeldItem, spotOf, useHeldItem, type ItemSpot } from './keyboardMove'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 import { TemplateMenu, notePickedReset } from './toolbarEdit'
+import './editAlignment.css'
 import { Lock } from 'lucide-react'
 
 /** True while Edit layout is on and option 1 (on the window) or option 4
@@ -76,6 +77,8 @@ const STORES: readonly [key: string, event: string][] = [
   [BAR_GROUPS_KEY, BAR_GROUPS_EVENT],
   ['mc-bar-item-style', 'mc:bar-item-style-changed'],
   ['mc-search-style', 'mc:search-style-changed'],
+  // Checkpoint 97: production frame or Muna's You menu frame.
+  ['mc-frame-style', 'mc:frame-style-changed'],
 ]
 
 /** Every layout store's change event, for an editor that follows every
@@ -224,7 +227,7 @@ export function PageHideZone() {
   if (option === 'toolbar' || option === 'drag' || option === 'panel') {
     const name = i18nT('nav.layout_quiet_page_locked')
     return (
-      <div data-layout-outline="page" style={style} className="relative m-3 flex items-center justify-center rounded-2xl bg-text/[0.03]" data-testid="layout-locked-page">
+      <div data-layout-outline="page" style={style} className="relative mr-2 mb-2 flex items-center justify-center rounded-xl border border-border bg-text/[0.03]" data-testid="layout-locked-page">
         <span role="img" aria-label={name} title={name} data-testid="layout-page-lock" className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border border-border bg-bg-elevated text-muted shadow-md">
           <Lock size={18} aria-hidden="true" />
         </span>
@@ -234,7 +237,7 @@ export function PageHideZone() {
   // Checkpoint 92, 1c: the muted page 1b had in checkpoint 91.
   if (option === 'quiet') {
     return (
-      <div aria-hidden="true" data-layout-outline="page" style={style} className="relative m-3 overflow-hidden rounded-2xl bg-text/[0.03]" data-testid="layout-muted-page">
+      <div aria-hidden="true" data-layout-outline="page" style={style} className="relative mr-2 mb-2 overflow-hidden rounded-xl border border-border bg-text/[0.03]" data-testid="layout-muted-page">
         <MutedPage />
       </div>
     )
@@ -257,7 +260,7 @@ function MutedPage() {
         <div className={`${mine} h-10 w-[40%]`} />
         <div className={`${bubble} h-20 w-[70%]`} />
       </div>
-      <div className="mx-auto mb-24 h-14 w-full max-w-[760px] rounded-xl border border-text/10 bg-text/[0.06]" />
+      <div className="mx-auto mb-24 h-14 w-full max-w-[720px] rounded-xl border border-text/10 bg-text/[0.06]" />
     </div>
   )
 }
@@ -313,6 +316,12 @@ export function DragOnlyBar() {
   }, [on])
   // Undo never outlives edit mode.
   useEffect(() => { if (!on) clearRemovedStack() }, [on])
+  // Checkpoint 97 (alignment spec A5): 1a's own mark, for its one-line sidebar.
+  useEffect(() => {
+    if (!on) return
+    document.documentElement.setAttribute('data-edit-1a', '')
+    return () => document.documentElement.removeAttribute('data-edit-1a')
+  }, [on])
   // Note 18: a drag (either drag system) is recorded when it ends, once the
   // drop has been applied: the item's spot from the drag's start is kept.
   const dragId = useChromeDrag().id
@@ -356,7 +365,7 @@ export function DragOnlyBar() {
       {/* Note 106: the window's one Undo spot, above this bar, in the snackbar's look. */}
       {last && shownAt !== null && <SnackbarSpot><UndoMessage stack={stack} onPause={setPaused} /></SnackbarSpot>}
       <div
-        className="pointer-events-none fixed right-0 z-[60] flex flex-col items-center gap-2 px-4"
+        className="pointer-events-none fixed right-2 z-[60] flex flex-col items-center gap-2 px-4"
         // Above the bottom bar (drawn while editing, 42px), with room between for
         // the bottom-bar items' arrows and "⋯", which show just above them.
         style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}

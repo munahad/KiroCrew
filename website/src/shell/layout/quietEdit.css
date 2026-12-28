@@ -52,3 +52,13 @@ html[data-edit-quiet] [data-layout-item] {
 html[data-edit-quiet] [data-layout-zone] svg.lucide-grip-vertical {
   opacity: 0.45;
 }
+
+/* Checkpoint 97 (spec C1): no raised line on the logo or group headers. */
+html[data-edit-quiet] [data-layout-item="shell:logo"],
+html[data-edit-quiet] [data-layout-item^="rail-group:"] {
+  box-shadow: none;
+}
+/* No dashed cell lines in the bars at rest. */
+html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group] {
+  outline-color: transparent !important;
+}

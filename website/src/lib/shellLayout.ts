@@ -464,6 +464,36 @@ export function adoptDefaultLayout(): void {
 }
 if (!IN_TEST && typeof window !== 'undefined') adoptDefaultLayout()
 
+/* ── Frame style (checkpoint 97) ──
+   production — the frame as production Crew draws it: an Account & Settings
+                row that opens Settings, Customize and Connect your phone rows,
+                the Star us / Report issue / Discord row, and the Request a
+                Feature pill in the top bar. The Default layout.
+   menu       — Muna's frame: the You menu holds those (and Edit layout,
+                Switch remote, Sign out); Send feedback replaces the pill.
+                The Simplest template sets it.
+   Part of the layout, so templates, Undo and Cancel carry it. */
+export type FrameStyle = 'production' | 'menu'
+export const FRAME_STYLE_KEY = 'mc-frame-style'
+export const FRAME_STYLE_EVENT = 'mc:frame-style-changed'
+export function readFrameStyle(): FrameStyle {
+  return safeGetItem(FRAME_STYLE_KEY) === 'menu' ? 'menu' : 'production'
+}
+export function setFrameStyle(v: FrameStyle): void {
+  if (v === 'production') safeRemoveItem(FRAME_STYLE_KEY); else safeSetItem(FRAME_STYLE_KEY, v)
+  window.dispatchEvent(new Event(FRAME_STYLE_EVENT))
+}
+export function useFrameStyle(): FrameStyle {
+  const [v, setV] = useState(readFrameStyle)
+  useEffect(() => {
+    const sync = () => setV(readFrameStyle())
+    window.addEventListener(FRAME_STYLE_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(FRAME_STYLE_EVENT, sync); window.removeEventListener('storage', sync) }
+  }, [])
+  return v
+}
+
 /** Every customization back to the shipped canvas: default sidebar, empty bars. */
 export function resetShellLayout(): void {
   window.dispatchEvent(new Event(LAYOUT_RESET_EVENT))
@@ -472,6 +502,8 @@ export function resetShellLayout(): void {
   safeRemoveItem(SEARCH_STYLE_KEY)
   safeRemoveItem(LOGO_KEY)
   safeRemoveItem(BAR_GROUPS_KEY)
+  safeRemoveItem(FRAME_STYLE_KEY)
+  window.dispatchEvent(new Event(FRAME_STYLE_EVENT))
   window.dispatchEvent(new Event(BAR_GROUPS_EVENT))
   window.dispatchEvent(new Event(LOGO_EVENT))
   window.dispatchEvent(new Event(PLACE_EVENT))

@@ -1,8 +1,8 @@
 import { surfaceLabel } from '../../surfaces/registry'
-import { ShellProfileMenu } from './railSettingsFlyout'
+import { ProductionFoot, ShellProfileMenu } from './railSettingsFlyout'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { FOCUS_INSET } from '../../hooks/useFocusMode'
-import { Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Compass, KeyRound, LayoutGrid, SquareTerminal, Search as SearchIcon } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toggleBottomTerminal } from '../../hooks/useBottomTerminal'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
@@ -17,7 +17,7 @@ import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
   CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useWidgetsIn,
-  SAMPLE_BADGES,
+  SAMPLE_BADGES, useFrameStyle, useProfilePlace,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
 import { DragOwnedByParent } from '../layout/dragOwner'
@@ -38,7 +38,7 @@ const railWideDropProps = {
     if (id && pinAtPoint(id, e.clientY)) { removeFromBars(id); setSidebarMembership(id, true) }
   },
 }
-import { DEMO_APP_IDS, defaultGroupOf, isDemoApp } from '../../lib/railLayout'
+import { DEMO_APP_IDS, defaultGroupOf, isDemoApp, useRailLayout } from '../../lib/railLayout'
 import { readAppNavHidden, toggleAppNavHidden } from '../../lib/appNavHidden'
 import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
@@ -64,6 +64,33 @@ const railDefaultGroup = (id: string) => (railDefaultIsStatic(id) ? defaultGroup
  * which share one body. Mostly markup: apart from the docked mates and the app
  * list's scroll-edge cue, every value it reads comes from {@link useAppShell}.
  */
+/** Checkpoint 97: production's app row marks (#31959): an update waiting
+ *  (accent circle with ↑) and needs attention (⚠). Prototype sample data,
+ *  like SAMPLE_BADGES: Release Notes has an update, Standup Bot a warning.
+ *  Same look and names as production's AppStatusMarks (navRow.tsx). */
+function SampleAppMarks({ id, collapsed }: { id: string; collapsed: boolean }) {
+  if (!SAMPLE_BADGES) return null
+  if (id === 'demo-app:release-notes') {
+    const label = i18nT('app.app_rail_update_available', { version: '1.4.0' })
+    return (
+      <span role="status" aria-label={label} title={label} data-testid="app-rail-update-mark"
+        className={`${collapsed ? 'absolute top-0.5 left-0 z-10 w-[11px] h-[11px]' : 'shrink-0 w-[14px] h-[14px]'} rounded-full bg-accent text-accent-fg flex items-center justify-center`}>
+        <ArrowUp size={collapsed ? 8 : 10} strokeWidth={3} aria-hidden />
+      </span>
+    )
+  }
+  if (id === 'demo-app:standup-bot') {
+    const label = i18nT('app.app_rail_backend_failing')
+    return (
+      <span role="status" aria-label={label} title={label} data-testid="app-rail-attention-mark"
+        className={`${collapsed ? 'absolute bottom-0.5 left-0 z-10' : 'shrink-0'} flex items-center text-warn`}>
+        <AlertTriangle size={collapsed ? 10 : 12} strokeWidth={2.5} aria-hidden />
+      </span>
+    )
+  }
+  return null
+}
+
 export function ShellNavRail({ shell }: { shell: AppShell }) {
   const {
     terminalEnabled, terminalPoppedOut, bottomTerminalOpen, getActiveSlotProject, navigate, branding, botName, avatar,
@@ -83,6 +110,13 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // Design exploration: the widgets placed in the sidebar, drawn as rows.
   const sidebarWidgets: string[] = useWidgetsIn('sidebar')
   const layoutEditing = useLayoutEditing()
+  const frame = useFrameStyle()
+  // Checkpoint 97: production draws the starred Bots section after the last
+  // page row (Artifacts); Muna's frame keeps it under the Bots row (note 55).
+  const railLayout = useRailLayout()
+  const artifactsShown = railLayout.groups.some(g => g.items.includes('artifacts'))
+  const botsHostId = frame === 'production' && artifactsShown ? 'artifacts' : 'members'
+  const profilePlace = useProfilePlace()
   const logoShown = useLogoShown()
   const [attachDrawerScroller, drawerEdges, , attachDrawerContent] = useScrollEdgesY<HTMLDivElement>()
 
@@ -200,6 +234,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               {/* Round 1: the logo is optional, and the collapse button is its
                   own control, so a collapsed sidebar can always be expanded. */}
               <RailHeader effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} />
+              {/* Checkpoint 97: production's hairline under the expanded header (upstream navRail.tsx:197). */}
+              {frame === 'production' && logoShown && !effectiveCollapsed && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
             </>
           )}
           {/* Hairline under the expanded header (collapsed rail has none —
@@ -309,7 +345,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   return (
                     // Note 93: main's pop-out button on hover, as installed apps have, not a pin glyph.
                     <div className={`relative group/approw ${!feature && !narrow && !layoutEditing && !isMobile ? '[&>.nav-item]:pr-9' : ''}`}>
-                      <NavItem navId={id} path={feature ? '#' : '/apps'} label={label ?? m.label} icon={m.icon} active={false} collapsed={narrow} onClick={closeMobileNav} {...(feature ? { onClickOverride: () => {} } : {})} />
+                      <NavItem navId={id} path={feature ? '#' : '/apps'} label={label ?? m.label} icon={m.icon} active={false} collapsed={narrow} onClick={closeMobileNav} badge={<SampleAppMarks id={id} collapsed={narrow} />} {...(feature ? { onClickOverride: () => {} } : {})} />
                       {!feature && !narrow && !layoutEditing && !isMobile && (
                         <AppRowPopoutAction route="/apps" label={label ?? m.label} active={false} />
                       )}
@@ -331,7 +367,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 if (!n) return null
                 // Note 55: starred Bots sit under the Bots row, wherever it is
                 // in the sidebar; not a movable item of their own.
-                if (id === 'members' && !layoutEditing) return (
+                if (id === botsHostId && !layoutEditing) return (
                   <>
                     {renderNavRow(n, label, covered, expanded)}
                     <div className="-mx-2"><DockMatesSection collapsed={narrow} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={() => {}} /></div>
@@ -355,6 +391,11 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           // (statusbar/shellStatusBar.tsx). The phone drawer keeps every row.
           if (!isMobile) return (
             <div className="shrink-0 grid gap-0.5 px-2 pt-1 pb-2">
+              {/* Checkpoint 97: the Default (production) frame's fixed foot:
+                  phone, Customize, Account & Settings and the links row. Outside
+                  edit mode the account row is drawn here (the column skips it),
+                  as production draws it. */}
+              {frame === 'production' && <ProductionFoot shell={shell} collapsed={effectiveCollapsed} withAccount={!layoutEditing && profilePlace === 'sidebar'} />}
               {/* Design exploration: terminal, phone, feedback and focus mode
                   when Edit layout puts them in the sidebar. Status and "You"
                   are ordinary rows now, wherever they were placed above. */}

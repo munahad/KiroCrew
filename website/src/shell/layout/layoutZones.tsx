@@ -128,10 +128,13 @@ function ZoneOutline({ zone, area, dragging, nativeDrag, allowed, over, lineX, f
       className={flat
         // Flat: a dashed outline as strong as option 2's (2px, 40%) so it reads
         // in dark mode too, but no lift; the drop target still lights up.
-        ? `relative rounded-lg border-2 border-dashed transition-[border-color,background-color] ${zone === 'sidebar' ? 'mx-1 mb-1' : 'mx-1 my-0.5'} ${
-          unavailable ? 'border-border bg-bg-hover/60' : over ? 'border-text/70 bg-text/5' : 'border-text/40'}`
-        : `relative rounded-lg border-2 border-dashed transition-[border-color,background-color,box-shadow] ${
-        zone === 'sidebar' ? 'mx-1 mb-1' : 'mx-1 my-0.5'
+        // Checkpoint 97 (alignment spec T7, T8, A1, A2): one 1px line on the
+        // sidebar card's edge (16px corners); the bars' cells carry their own
+        // line, so the bar ring shows only while an item is dragged.
+        ? `relative ${zone === 'sidebar' ? 'rounded-xl mx-2 mb-2' : 'rounded-md mx-2 my-0.5'} border border-dashed transition-[border-color,background-color] ${
+          unavailable ? 'border-border bg-bg-hover/60' : over ? 'border-text/70 bg-text/5' : zone !== 'sidebar' && !dragging ? 'border-transparent' : 'border-text/40'}`
+        : `relative ${zone === 'sidebar' ? 'rounded-xl' : 'rounded-md'} border border-dashed transition-[border-color,background-color,box-shadow] ${
+        zone === 'sidebar' ? 'mx-2 mb-2' : 'mx-2 my-0.5'
       } ${unavailable
         ? `${minimal ? 'border-transparent' : 'border-border'} bg-bg-hover/60 shadow-none`
         : over

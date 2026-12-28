@@ -48,7 +48,9 @@ export function useGatewayAutoUpdateEffect(): Effect {
  */
 export function useIsPolicyGoverned(info?: { policyGoverned?: boolean } | null): boolean {
   const statusGoverned = useAppSelector(selectPolicyGoverned)
-  const { data: updateState } = useQuery<UpdateState | null>({ queryKey: ['update-state'], enabled: false })
+  // Checkpoint 97: a queryFn like every other reader of this key. Without
+  // one, React Query logged "No queryFn was passed" on every page load.
+  const { data: updateState } = useQuery<UpdateState | null>({ queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity })
   // The update-state broadcast carries the most recent main-process verdict.
   // If it explicitly confirms governance is active, trust it over any older snapshot.
   if (updateState?.policyGoverned === true) return true

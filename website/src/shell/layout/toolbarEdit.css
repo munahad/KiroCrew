@@ -8,7 +8,9 @@ html[data-edit-dotted] [data-layout-zone],
 html[data-edit-dotted] [data-sidebar-column] {
   background-image: radial-gradient(color-mix(in srgb, var(--text) 16%, transparent) 1px, transparent 1px);
   background-size: 12px 12px;
-  background-position: 6px 6px;
+  /* Checkpoint 97 (spec B1): one dot grid for the whole window. */
+  background-position: 0 0;
+  background-attachment: fixed;
 }
 /* The sidebar's drop host already holds the column; one layer of dots. */
 html[data-edit-dotted] [data-layout-zone] [data-sidebar-column] {
@@ -19,4 +21,10 @@ html[data-edit-dotted] [data-layout-zone] [data-sidebar-column] {
    outlines come back while an item is dragged, as drop targets. */
 html[data-edit-dotted]:not([data-edit-dragging]) [data-layout-outline]:not([data-layout-outline="page"]) {
   border-color: transparent !important;
+}
+
+/* Checkpoint 97 (spec B2, cp96 test F1): no dashed cell lines in the bars at
+   rest either; the dots show the areas. */
+html[data-edit-dotted]:not([data-edit-dragging]) [data-bar-group] {
+  outline-color: transparent !important;
 }

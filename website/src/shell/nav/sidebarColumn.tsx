@@ -208,7 +208,9 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       // holds its starred Bots list below it; counting that gave every row
       // the Bots row's height after any re-measure (a resize, collapse, band
       // switch), which spread the rows out and pushed them into "N more".
-      const heights = [...el.querySelectorAll<HTMLElement>('[data-column-row] [data-rail-item]')]
+      // Checkpoint 97: production's foot (Customize, Account & Settings and the
+      // links in one row) is taller on purpose; it takes extra height instead.
+      const heights = [...el.querySelectorAll<HTMLElement>('[data-column-row]:not([data-column-row="shell:profile"]) [data-rail-item]')]
         .map(r => (r.firstElementChild ?? r).getBoundingClientRect().height)
         .filter(h => h > 0)
       const content = el.querySelector<HTMLElement>('[data-column-row] [data-column-row-content]')

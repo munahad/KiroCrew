@@ -18,6 +18,7 @@ import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 import { i18nT } from '../../i18n/t'
 import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
 import { useLayoutEditing } from '../../lib/shellLayout'
+import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
 import {
   DISCLOSURE_STYLES, GRID_STYLES, MAIN_EDIT_OPTIONS, OLDER_EDIT_OPTIONS, type EditOption, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
   EDIT_THEMES, setEditTheme, useEditTheme, usesEditTheme, PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
@@ -245,6 +246,18 @@ export function EditOptionSwitcher() {
         {/* A page with its own side panel beside the sidebar, for judging A
             with two side panels open (pages/prototypeSidePanelPage.tsx). */}
         {inRouter && <TwoPanelsLink />}
+        {/* Checkpoint 97: the Default layout is production's frame, whose
+            Account & Settings opens Settings (no You menu). This prototype
+            button opens Edit layout from every layout, by mouse or keyboard. */}
+        <button
+          type="button"
+          data-testid="prototype-edit-layout"
+          onClick={() => window.dispatchEvent(new Event(OPEN_RAIL_CUSTOMIZE_EVENT))}
+          className="whitespace-nowrap rounded-md px-3 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4"
+          style={{ border: `1.5px solid ${INK}`, outlineColor: INK, background: 'transparent', color: INK }}
+        >
+          {i18nT('nav.rail_customize_title')}
+        </button>
       </div>
     )
   }

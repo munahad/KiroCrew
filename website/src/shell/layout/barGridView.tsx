@@ -20,10 +20,11 @@ import { i18nT } from '../../i18n/t'
 import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, MORE_PX, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useLayoutEditing, useSearchStyle,
+  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
+import FeedbackPill from '../../components/FeedbackPill'
 import type { AppShell } from '../appShell'
 import { BarItemButton, startItemDrag, useBarItemActions, zoneLabel } from './barItems'
 import { NotificationsBellButton } from '../topbar/shellHeader'
@@ -375,7 +376,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // dashed edge (pl-[11px] below), so the edge does not run close beside a chip.
   // Note 163: 11 px plus the chip's 5 px inset puts the first chip's button
   // 16 px from the edge, on the 4/8 px grid.
-  if (dragOnly && zone === 'bottom' && editing) extra.left += 7
+  // Checkpoint 97 (alignment spec A4): no extra left room in the bottom bar.
   // Note 137: while editing, the bar overflows at the same point as after
   // Done: the split is worked out from each item's width outside edit mode
   // (measured before Edit layout opened), with no edit padding. Only the
@@ -463,6 +464,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
     return nameless ? (id === SEARCH_ITEM || WIDGETS.has(id) || id === LOGO_ITEM ? layoutItemLabel(id) : meta(id)?.label ?? layoutItemLabel(id)) : null
   }
 
+  const frame = useFrameStyle()
   const render = (id: string): ReactNode => {
     switch (id) {
       case SEARCH_ITEM:
@@ -470,6 +472,14 @@ export function BarGrid({ zone, shell, renderStatus }: {
       case STATUS_ITEM:
         return renderStatus ? renderStatus() : <SidebarStatus shell={shell} collapsed={false} />
       case NOTIFY_ITEM:
+        // Checkpoint 97: production's "Request a Feature" pill sits just
+        // before the bell in the top bar, in the Default (production) frame.
+        if (zone === 'top' && frame === 'production') return (
+          <span className="flex items-center gap-1.5">
+            <span className="tb-drop-feedback flex items-center"><FeedbackPill onRequestFeature={() => { void shell.requestFeature() }} onReportProblem={() => shell.setReportProblemOpen(true)} /></span>
+            <NotificationsBellButton />
+          </span>
+        )
         return <NotificationsBellButton />
       case REMOTE_ITEM:
         return <RemoteCrewSwitcher />
@@ -553,10 +563,10 @@ export function BarGrid({ zone, shell, renderStatus }: {
         data-bar-hidden-before={before.join(',')}
         data-testid={`bar-group-${zone}-${g}`}
         className={`relative flex h-full min-w-0 items-center gap-1.5 ${GROUP_JUSTIFY[g]} ${g === 'center' ? '' : '[overflow-x:clip]'} ${
-          editing ? `rounded-md ${dragOnly && zone === 'bottom' && g === 'left' ? 'pl-[11px] pr-1' : 'px-1'} transition-colors ${empty ? 'min-w-[48px]' : ''} ${
+          editing ? `rounded-md px-1 transition-colors ${empty ? 'min-w-[48px]' : ''} ${
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1'
               : minimal ? (empty ? 'bg-text/5' : '')
-                : 'outline-dashed outline-1 outline-text/25 -outline-offset-1'}` : ''}`}
+                : 'outline-dashed outline-1 outline-text/40 -outline-offset-1'}` : ''}`}
       >
         {out}
         {/* Note 152: option 1, like option 3's drawing: an empty group says

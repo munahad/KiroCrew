@@ -918,6 +918,8 @@ export default function App() {
       data-chrome-no-top={chromeA && hideTop ? '' : undefined}
       data-chrome-no-nav={chromeA && hideNav ? '' : undefined}
       data-chrome-no-bottom={chromeA && !showBottomBar ? '' : undefined}
+      // Checkpoint 97: cards touch the bottom bar when it shows (editAlignment.css).
+      data-bottom-bar={!isMobile && !focusActive && showBottomBar ? '' : undefined}
       data-chrome-dock={chromeA && bottomDock ? 'bottom' : undefined}
       className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe ${isMacElectron || isMacPreview ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto_auto]' : 'grid-rows-[42px_minmax(0,1fr)_auto]'}`}
       // Retire the entrance animation once it has played, so re-showing this

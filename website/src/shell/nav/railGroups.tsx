@@ -12,11 +12,13 @@ import {
   useRailLayout, writeRailLayout, type RailGroup,
 } from '../../lib/railLayout'
 import { SortableAppNavRow } from './appRail'
+import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { ChevronRight } from 'lucide-react'
 import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
-  HISTORY_ITEM, NOTIFY_ITEM, announceLayout, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
+  HISTORY_ITEM, NOTIFY_ITEM, announceLayout, PROFILE_ITEM, useFrameStyle, REMOTE_ITEM, SEARCH_ITEM, SIDEBAR_MEMBERSHIP_EVENT, STATUS_ITEM, barZoneAt, isSampleExtra, isWidgetItem, moveItem,
   setChromeDrag, setLayoutEditing, useChromeDrag, useLayoutEditing, type SidebarMembership,
 } from '../../lib/shellLayout'
 import { styleInBar } from '../../lib/barGrid'
@@ -201,6 +203,14 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
   const [activeId, setActiveId] = useState<string | null>(null)
   // "Edit layout" edits the real canvas in place (design exploration).
   const editing = useLayoutEditing()
+  // Checkpoint 97: the Apps header folds its rows (production #51672); edit mode shows them all.
+  const [appsOpen, setAppsOpen] = usePersistedBool('mc-rail-apps-open', true)
+  const toggleApps = () => setAppsOpen(v => !v)
+  const appsIds = new Set(allGroups.find(g => g.id === APPS_GROUP_ID)?.items ?? [])
+  // Checkpoint 97: in the Default (production) frame the account row is drawn
+  // in the rail's fixed foot outside edit mode, so the column leaves it out.
+  const frame = useFrameStyle()
+  const columnSkip = (id: string) => (skip?.(id) ?? false) || (!appsOpen && !editing && appsIds.has(id) && !isWidgetItem(id)) || (frame === 'production' && !editing && id === PROFILE_ITEM)
   const dragOnly = useDragOnlyEditing()
   const barDrag = useChromeDrag()
   // The profile menu opens the same editor from outside this component.
@@ -355,7 +365,7 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     {!phone && (
       <SidebarColumn
         groups={groups}
-        skip={skip}
+        skip={columnSkip}
         isActive={isActive}
         hasBadge={hasBadge}
         collapsed={collapsed}
@@ -366,7 +376,21 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
           <div role="presentation" className="w-full">
             {collapsed
               ? <div aria-hidden="true" className="h-px bg-border mx-2" />
-              : (
+              : g.id === APPS_GROUP_ID && !editing && renamingGroup !== g.id
+                // Checkpoint 97: production's Apps header folds its rows with › (#51672).
+                ? (
+                  <button
+                    type="button"
+                    data-testid="apps-section-toggle"
+                    onClick={toggleApps}
+                    aria-expanded={appsOpen}
+                    className="nav-section flex w-full items-center justify-between gap-1 border-none bg-transparent pl-3 pr-1 cursor-pointer"
+                  >
+                    <span title={groupTitle(g)} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>
+                    <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-muted transition-transform duration-200 motion-reduce:transition-none ${appsOpen ? 'rotate-90' : ''}`} />
+                  </button>
+                )
+                : (
                 <div className="nav-section flex items-center pl-3 pr-1">
                   {renamingGroup === g.id
                     ? <GroupNameInput initial={g.title ?? ''} onSave={name => saveGroupName(g.id, name)} onCancel={() => saveGroupName(g.id, null)} />
