@@ -13,11 +13,12 @@ import { isAppNavId } from '../../appNotificationBadges'
 import { isChatRoute } from './routeActive'
 import { RailBrandToggle, RailHeader } from './railChrome'
 import { useBareAreas } from '../layout/pickedTemplate'
+import { BarMoveGrip } from '../layout/barMove'
 import { PinnedRailGroups } from './railPins'
 import { forwardRailContextMenu, pinAtPoint } from './railPinDrop'
 import { RAIL_PIN_MIME } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useLayoutEditing, useLogoShown, useWidgetsIn,
+  CREW_BOARD_ITEM, FEATURE2_ITEM, SAMPLE_EXTRA_IDS, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, removeFromBars, setSidebarMembership, useBarEdges, useLayoutEditing, useLogoShown, useWidgetsIn,
   SAMPLE_BADGES, useFrameStyle, useProfilePlace,
 } from '../../lib/shellLayout'
 import { ShellWidget } from '../layout/shellWidgets'
@@ -119,6 +120,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   const botsHostId = frame === 'production' && artifactsShown ? 'artifacts' : 'members'
   const profilePlace = useProfilePlace()
   const logoShown = useLogoShown()
+  const barEdges = useBarEdges()
   // Checkpoint 98 (Muna): All in top bar's sidebar, brought back by an item,
   // holds only its items (pickedTemplate.ts).
   const bare = useBareAreas().sidebar && !isMobile
@@ -235,6 +237,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                top bar. Expanded they share one row; collapsed, the logo is the
                expand control and the arrows stack under it. */
             <>
+              {/* Checkpoint 99 (1c): the bar's move grip, at its start. */}
+              <BarMoveGrip bar="sidebar" />
               {/* Round 1: the logo is optional, and the collapse button is its
                   own control, so a collapsed sidebar can always be expanded. */}
               {/* Checkpoint 98: a bare sidebar keeps only a logo brought back
@@ -373,7 +377,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 if (!n) return null
                 // Note 55: starred Bots sit under the Bots row, wherever it is
                 // in the sidebar; not a movable item of their own.
-                if (id === botsHostId && !layoutEditing) return (
+                // Checkpoint 99: a bare sidebar (pickedTemplate.ts) draws Bots
+                // alone, without the starred Bots section under it.
+                if (id === botsHostId && !layoutEditing && !bare) return (
                   <>
                     {renderNavRow(n, label, covered, expanded)}
                     <div className="-mx-2"><DockMatesSection collapsed={narrow} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={() => {}} /></div>
@@ -524,6 +530,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           <nav
             ref={railPeekSurface}
             className="focus-chrome-rail relative bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-0 mb-2 shadow-sm z-50 overflow-hidden"
+            // Checkpoint 99 (1c): this bar's window edge, and its move grip's bar.
+            data-move-bar="sidebar"
+            data-edge={barEdges.sidebar}
             // Focus mode: same overlay treatment as the header. The rail's own
             // `mx-2` means translateX(-100%) would leave its 8px left margin
             // showing as a sliver, hence the extra 12px of travel. Width has to

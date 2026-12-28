@@ -18,7 +18,7 @@ import { GripVertical } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { APPS_GROUP_ID, RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/railLayout'
 import {
-  LOGO_ITEM, announceLayout, isWidgetItem, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
+  LOGO_ITEM, announceLayout, isWidgetItem, useBarEdges, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
@@ -26,7 +26,7 @@ import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, 
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
 import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
-import { ItemMoreButton, moveInto, registerSidebarGroups, useCanvasEditing, useLayoutItemProps } from '../layout/keyboardMove'
+import { ItemMoreButton, forgetSidebarGroups, moveInto, registerSidebarGroups, useCanvasEditing, useLayoutItemProps } from '../layout/keyboardMove'
 import { AreaAddButton } from '../layout/areaAdd'
 import { useBareAreas } from '../layout/pickedTemplate'
 import { startItemDrag, zoneLabel } from '../layout/barItems'
@@ -155,6 +155,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // brought back holds only its items, from the top: no group titles, no "+"
   // (navRail.tsx drops the header's collapse button and the foot).
   const bare = useBareAreas().sidebar && !phone
+  const barEdges = useBarEdges()
   const skip = bare ? (id: string) => isHeaderId(id) || (skipProp?.(id) ?? false) : skipProp
   // Window toggles placed in the sidebar (the terminal, by default) are drawn
   // in the column just above the foot rows, so "You" stays last, as in
@@ -165,6 +166,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     : footAt < 0 ? [...ids, ...tools] : [...ids.slice(0, footAt), ...tools, ...ids.slice(footAt)]
   const isFoot = (id: string) => isFootItem(id) || tools.includes(id)
   registerSidebarGroups(groups)
+  // Checkpoint 99 (cp98 test F1): gone from screen, its groups go stale.
+  useEffect(() => () => forgetSidebarGroups(), [])
   // Checkpoint 80 (notes 170-174): the Apps section folds after 6 apps.
   const [appsExpanded, setAppsExpandedState] = useAppsExpanded()
   const appsGroup = groups.find(g => g.id === APPS_GROUP_ID)
@@ -234,7 +237,10 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     window.addEventListener('resize', measure)
     return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
   }, [collapsed])
-  const n = frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
+  // Checkpoint 99: lying on the top or bottom edge the sidebar is one row
+  // (barMove.css), so every row is drawn and none goes to More.
+  const lying = !phone && ['top', 'bottom'].includes(barEdges.sidebar)
+  const n = lying ? Math.max(16, ids.length + 4) : frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
   // Note 90: a row taller than the pitch (Bots with its starred Bots under it)
   // takes the extra height, and the rows below move down by it, so nothing
   // overlaps. Measured each render, set only when it changed.

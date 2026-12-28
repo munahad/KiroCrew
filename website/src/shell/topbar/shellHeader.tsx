@@ -34,7 +34,8 @@ import { relayHeaderInFront } from '../../store/instancesSlice'
 import { zoneLabel } from '../layout/barItems'
 import { forwardBarContextMenu } from '../layout/barContextMenu'
 import { BarGrid } from '../layout/barGridView'
-import { SAMPLE_BADGES, SEND_FEEDBACK_EVENT, useStatusPlace } from '../../lib/shellLayout'
+import { SAMPLE_BADGES, SEND_FEEDBACK_EVENT, useBarEdges, useStatusPlace } from '../../lib/shellLayout'
+import { BarMoveGrip } from '../layout/barMove'
 
 // Lazy, like App.tsx's update-found popup: the pill renders nothing without an update,
 // so its code rides the on-demand chunk instead of the app core.
@@ -184,6 +185,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
     requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen,
   } = shell
+  const barEdges = useBarEdges()
   // Design exploration: the profile menu's "Send feedback" starts the same
   // feature-request flow the top bar's pill used to.
   useEffect(() => {
@@ -385,6 +387,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         // handle cannot land on the title (useSelectionInertOverlays).
         {...{ [SELECTION_INERT_ATTR]: '' }}
         data-relay-pane-header={paneForm ? '' : undefined}
+        // Checkpoint 99 (1c): this bar's window edge, and its move grip's bar.
+        data-move-bar={isMobile ? undefined : 'top'}
+        data-edge={isMobile ? undefined : barEdges.top}
         data-relay-tab-strip-only={tabStripOnly ? '' : undefined}
         // Both z-indexes come from lib/themeDecorLayer.ts, which derives the
         // theme-overlay ceiling from them — the header must outrank pack
@@ -531,6 +536,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
           // item grid) opens the bar's menu, so Edit layout is always reachable.
           // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- mouse-only forwarding; the grid's own items take Shift+F10
           <div data-topbar-overlay className="h-full flex items-center gap-1.5 min-w-0" style={{ gridColumn: '1 / -1' }} onContextMenu={forwardBarContextMenu}>
+          <BarMoveGrip bar="top" />
           {isWinElectron && <WindowsTitlebarMenu />}
           <div role="toolbar" aria-label={zoneLabel('top')} className="flex-1 min-w-0 h-full">
             <BarGrid

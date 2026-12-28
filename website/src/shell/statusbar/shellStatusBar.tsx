@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 
-import { useLayoutEditing } from '../../lib/shellLayout'
+import { useBarEdges, useLayoutEditing } from '../../lib/shellLayout'
+import { BarMoveGrip, isSideEdge, useBarMoveOn } from '../layout/barMove'
 import { zoneLabel } from '../layout/barItems'
 import { BarGrid } from '../layout/barGridView'
 import type { AppShell } from '../appShell'
@@ -22,6 +23,9 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
   // places you can drop into read as equals rather than the bottom one as a
   // thin strip.
   const editing = useLayoutEditing()
+  const edge = useBarEdges().bottom
+  const side = isSideEdge(edge)
+  const moveOn = useBarMoveOn()
   // Note 136: the first item's icon sits on the sidebar's icon column: the
   // bar's left padding is measured from the sidebar's first row icon.
   const ref = useRef<HTMLDivElement>(null)
@@ -52,10 +56,14 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
       ref={ref}
       role="toolbar"
       data-shell-bottom-bar=""
+      data-move-bar="bottom"
+      data-edge={edge}
       aria-label={zoneLabel('bottom')}
-      className="flex items-center pr-2 text-muted"
-      style={{ gridArea: 'status', height: editing ? STATUS_BAR_EDIT_HEIGHT : STATUS_BAR_HEIGHT, paddingLeft: padLeft }}
+      className="relative flex items-center pr-2 text-muted"
+      // Checkpoint 99: on a side edge the bar stands up (editAlignment.css).
+      style={side ? { gridArea: 'status' } : { gridArea: 'status', height: editing ? STATUS_BAR_EDIT_HEIGHT : STATUS_BAR_HEIGHT, paddingLeft: moveOn ? 8 : padLeft }}
     >
+      <BarMoveGrip bar="bottom" />
       <BarGrid zone="bottom" shell={shell} />
     </div>
   )

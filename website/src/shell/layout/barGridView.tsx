@@ -20,7 +20,7 @@ import { i18nT } from '../../i18n/t'
 import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, MORE_PX, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
+  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, useBarEdges, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
@@ -39,6 +39,7 @@ import { layoutItemLabel, useDragOnlyEditing } from './dragOnlyEdit'
 import { RailHeaderGlyph } from '../nav/railChrome'
 import { AreaAddButton, registerShellApps } from './areaAdd'
 import { useBareAreas } from './pickedTemplate'
+import { isSideEdge } from './barMove'
 import { useBarContextMenu } from './barContextMenu'
 
 const WIDGETS = new Set<string>(WIDGET_ITEMS)
@@ -339,16 +340,19 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // after every render; a window resize re-flows items in and out of More.
   const rootRef = useRef<HTMLDivElement>(null)
   const [barWidth, setBarWidth] = useState(0)
+  // Checkpoint 99: a bar standing on a side edge is one column of icons with
+  // no More (barMove.css); its width says nothing about what fits.
+  const standing = isSideEdge(useBarEdges()[zone])
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
-    const read = () => setBarWidth(el.getBoundingClientRect().width)
+    const read = () => setBarWidth(standing ? 100000 : el.getBoundingClientRect().width)
     read()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(read)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [standing])
   const styleOf = useItemStyle()
   const searchStyle = useSearchStyle()
   const mode = dragOnly ? 'edit1' : editing ? 'edit' : 'view'

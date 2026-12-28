@@ -498,6 +498,51 @@ export function useFrameStyle(): FrameStyle {
   return v
 }
 
+/* ── Bar edges (checkpoint 99, option 1c) ──
+   Which window edge each whole bar sits on. One bar per edge: moving a bar
+   to an edge another bar holds swaps the two. Part of the layout. */
+export type BarKind = 'top' | 'sidebar' | 'bottom'
+export type WindowEdge = 'top' | 'bottom' | 'left' | 'right'
+export type BarEdges = Record<BarKind, WindowEdge>
+export const DEFAULT_BAR_EDGES: BarEdges = { top: 'top', sidebar: 'left', bottom: 'bottom' }
+export const BAR_EDGES_KEY = 'mc-bar-edges'
+export const BAR_EDGES_EVENT = 'mc:bar-edges-changed'
+const EDGES: readonly WindowEdge[] = ['top', 'bottom', 'left', 'right']
+export function readBarEdges(): BarEdges {
+  try {
+    const v = JSON.parse(safeGetItem(BAR_EDGES_KEY) ?? 'null') as Partial<BarEdges> | null
+    if (!v) return DEFAULT_BAR_EDGES
+    const out = { ...DEFAULT_BAR_EDGES }
+    for (const k of Object.keys(out) as BarKind[]) if (EDGES.includes(v[k] as WindowEdge)) out[k] = v[k] as WindowEdge
+    // A broken store with two bars on one edge reads as the default.
+    return new Set(Object.values(out)).size === 3 ? out : DEFAULT_BAR_EDGES
+  } catch {
+    return DEFAULT_BAR_EDGES
+  }
+}
+/** Put `bar` on `edge`; a bar already there takes `bar`'s old edge. */
+export function moveBarTo(bar: BarKind, edge: WindowEdge): void {
+  const cur = readBarEdges()
+  if (cur[bar] === edge) return
+  const next = { ...cur }
+  const other = (Object.keys(cur) as BarKind[]).find(k => cur[k] === edge)
+  if (other) next[other] = cur[bar]
+  next[bar] = edge
+  const isDefault = (Object.keys(next) as BarKind[]).every(k => next[k] === DEFAULT_BAR_EDGES[k])
+  if (isDefault) safeRemoveItem(BAR_EDGES_KEY); else safeSetItem(BAR_EDGES_KEY, JSON.stringify(next))
+  window.dispatchEvent(new Event(BAR_EDGES_EVENT))
+}
+export function useBarEdges(): BarEdges {
+  const [v, setV] = useState(readBarEdges)
+  useEffect(() => {
+    const sync = () => setV(readBarEdges())
+    window.addEventListener(BAR_EDGES_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(BAR_EDGES_EVENT, sync); window.removeEventListener('storage', sync) }
+  }, [])
+  return v
+}
+
 /** Every customization back to the shipped canvas: default sidebar, empty bars. */
 export function resetShellLayout(): void {
   window.dispatchEvent(new Event(LAYOUT_RESET_EVENT))
@@ -507,7 +552,9 @@ export function resetShellLayout(): void {
   safeRemoveItem(LOGO_KEY)
   safeRemoveItem(BAR_GROUPS_KEY)
   safeRemoveItem(FRAME_STYLE_KEY)
+  safeRemoveItem(BAR_EDGES_KEY)
   window.dispatchEvent(new Event(FRAME_STYLE_EVENT))
+  window.dispatchEvent(new Event(BAR_EDGES_EVENT))
   window.dispatchEvent(new Event(BAR_GROUPS_EVENT))
   window.dispatchEvent(new Event(LOGO_EVENT))
   window.dispatchEvent(new Event(PLACE_EVENT))

@@ -79,6 +79,8 @@ const STORES: readonly [key: string, event: string][] = [
   ['mc-search-style', 'mc:search-style-changed'],
   // Checkpoint 97: production frame or Muna's You menu frame.
   ['mc-frame-style', 'mc:frame-style-changed'],
+  // Checkpoint 99 (1c): which edge each whole bar sits on.
+  ['mc-bar-edges', 'mc:bar-edges-changed'],
 ]
 
 /** Every layout store's change event, for an editor that follows every
@@ -179,7 +181,10 @@ export function noteMoved(id: string, label: string, before: ItemSpot | null, kn
   // `known`: the caller knows it moved (Add to sidebar, note 47); the
   // sidebar column re-registers its rows only on its next draw.
   const now = known ? null : spotOf(id)
-  if (!known && (!now || sameSpot(now, before))) return
+  // Checkpoint 99 (cp98 test F2): no spot yet is still a move. Moved into
+  // the sidebar, the item has no row until the column draws again, and
+  // dropping the record lost Undo's way back to the bar (All in sidebar).
+  if (!known && now && sameSpot(now, before)) return
   setRemovedStack([...removedStack, { id, label, spot: before, at: ++changeSeq, kind: 'moved' }])
 }
 

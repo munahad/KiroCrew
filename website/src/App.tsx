@@ -117,7 +117,7 @@ import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
-import { useAreaHasContent, useBarHasContent, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
+import { useAreaHasContent, useBarEdges, useBarHasContent, type BarKind, type WindowEdge, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
 import { isFootItem, isHeaderId } from './lib/sidebarGrid'
 import { readPhoneDrawerOrder } from './shell/layout/phoneDrawerOrder'
 import { useBarItemMeta } from './shell/layout/shellItems'
@@ -524,6 +524,35 @@ export default function App() {
   // frame follows the layout: chromeA.css insets the page panel where an area
   // is hidden or empty (data-chrome-no-*). Checkpoint 65 (note 17): edit mode
   // keeps the frame too, so the groups and More are judged on its colour.
+  // Checkpoint 99 (1c): each whole bar on its own window edge (one bar per
+  // edge). The default edges keep the shipped grid below untouched.
+  // shortcut: not with the terminal docked at the bottom (bottomDock) or a
+  // relay pane; those keep the shipped edges.
+  const barEdges = useBarEdges()
+  const edgesMoved = !isMobile && !bottomDock && !focusActive && !paneWithoutHeader
+    && (barEdges.top !== 'top' || barEdges.sidebar !== 'left' || barEdges.bottom !== 'bottom')
+  const barAt = (e: WindowEdge) => (Object.keys(barEdges) as BarKind[]).find(k => barEdges[k] === e)
+  const barHidden = (k: BarKind) => (k === 'top' ? hideTop : k === 'sidebar' ? hideNav : !showBottomBar)
+  const edgeEmpty = (e: WindowEdge) => { const k = barAt(e); return !k || barHidden(k) }
+  const EDGE_AREA: Record<BarKind, string> = { top: 'topbar', sidebar: 'nav', bottom: 'status' }
+  const edgeArea = (e: WindowEdge) => { const k = barAt(e); return k ? EDGE_AREA[k] : '.' }
+  const edgeSize = (e: WindowEdge) => {
+    const k = barAt(e)
+    if (!k || barHidden(k)) return '0px'
+    const side = e === 'left' || e === 'right'
+    if (k === 'top') return side ? '52px' : '42px'
+    if (k === 'sidebar') return side ? `${railWidthFor({ isMobile, collapsed: effectiveCollapsed })}px` : 'auto'
+    return 'auto'
+  }
+  const movedGrid = edgesMoved ? {
+    gridTemplateAreas: [
+      Array(4).fill(edgeArea('top')).join(' '),
+      `${edgeArea('left')} content actbar ${edgeArea('right')}`,
+      Array(4).fill(edgeArea('bottom')).join(' '),
+    ].map(r => `"${r}"`).join(' '),
+    gridTemplateColumns: `${edgeSize('left')} minmax(0,1fr) auto ${edgeSize('right')}`,
+    gridTemplateRows: `${edgeSize('top')} minmax(0,1fr) ${edgeSize('bottom')}`,
+  } : null
   const chromeLook = useChromeLook()
   const chromeA = !isMobile && !focusActive && chromeLook !== 'current' ? chromeLook : null
   // The You menu's Edit layout must work with the sidebar (whose rail usually
@@ -915,9 +944,11 @@ export default function App() {
       data-testid="dashboard-shell"
       data-layout-locked={windowLocked ? '' : undefined}
       data-chrome={chromeA ?? undefined}
-      data-chrome-no-top={chromeA && hideTop ? '' : undefined}
-      data-chrome-no-nav={chromeA && hideNav ? '' : undefined}
-      data-chrome-no-bottom={chromeA && !showBottomBar ? '' : undefined}
+      data-chrome-no-top={chromeA && (movedGrid ? edgeEmpty('top') : hideTop) ? '' : undefined}
+      data-chrome-no-nav={chromeA && (movedGrid ? edgeEmpty('left') : hideNav) ? '' : undefined}
+      data-chrome-no-bottom={chromeA && (movedGrid ? edgeEmpty('bottom') : !showBottomBar) ? '' : undefined}
+      // Checkpoint 99: a bar on the right edge; the page meets it there.
+      data-bar-right={movedGrid && !edgeEmpty('right') ? '' : undefined}
       // Checkpoint 97: cards touch the bottom bar when it shows (editAlignment.css).
       data-bottom-bar={!isMobile && !focusActive && showBottomBar ? '' : undefined}
       data-chrome-dock={chromeA && bottomDock ? 'bottom' : undefined}
@@ -968,6 +999,8 @@ export default function App() {
         ...(paneWithoutHeader && {
           gridTemplateRows: bottomDock ? '0px minmax(0,1fr) auto' : '0px minmax(0,1fr)',
         }),
+        // Checkpoint 99: the bars on the edges they were moved to.
+        ...movedGrid,
       }}
     >
       {/* Theme decoration slot (#7377). ThemeExperienceLayer portals a pack's

@@ -644,6 +644,8 @@ export function ToolbarEditBar() {
       const typing = t instanceof Element && !!t.closest('input, textarea, [contenteditable="true"]')
       if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented) {
         if (movingRef.current) return
+        // Checkpoint 99: Escape during a whole-bar drag cancels the drag only (barMove.tsx).
+        if (document.documentElement.hasAttribute('data-bar-dragging')) return
         // Checkpoint 96: Escape closes Chat focused's open sidebar first.
         if (document.documentElement.hasAttribute('data-chat-focused-open')) return
         // An open list, popover or menu closes on its own Escape; edit mode stays.

@@ -31,7 +31,7 @@ import { i18nT } from '../../i18n/t'
 import { editsOnWindow, useEditOption } from '../../lib/editOption'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
-import { insertPin, isDemoApp, type RailGroup, updateRail } from '../../lib/railLayout'
+import { insertPin, isDemoApp, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
 import {
   CREW_BOARD_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
   setSearchStyle, setSidebarMembership, useLayoutEditing, useSearchStyle, zoneOf, type ShellZone,
@@ -43,9 +43,19 @@ import { hideFromCanvas, noteMoved, restoreLayout, snapshotLayout, trackMove, ty
 
 /* ── The sidebar's groups, as last drawn (the column registers them) ── */
 
-let sidebarGroups: readonly RailGroup[] = []
+let sidebarGroups: readonly RailGroup[] | null = []
 export function registerSidebarGroups(groups: readonly RailGroup[]): void { sidebarGroups = groups }
-export function readSidebarGroups(): readonly RailGroup[] { return sidebarGroups }
+/** Checkpoint 99 (cp98 test F1): the sidebar stopped drawing (an "All in"
+ *  template hid it again after Undo or Remove). Its last groups are stale
+ *  then: they still held the item that left, so Add skipped it and the next
+ *  add wrote it back. Read from the stores until a sidebar draws again. */
+export function forgetSidebarGroups(): void { sidebarGroups = null }
+export function readSidebarGroups(): readonly RailGroup[] {
+  if (sidebarGroups) return sidebarGroups
+  const rail = readRailLayout()
+  const placement = readShellPlacement()
+  return rail.groups.map(g => ({ ...g, items: g.items.filter(id => !rail.hidden.includes(id) && zoneOf(id, placement, true) === 'sidebar') }))
+}
 
 /** True while items on the window can be edited: edit mode is on, and the
  *  option shown is not 2 (edit panel), whose window is locked behind its list. */
@@ -104,25 +114,25 @@ export function moveInto(id: string, zone: ShellZone, at: 'start' | 'end' | numb
   if (isWindowToggle(id) || isWidgetItem(id)) moveItem(id, 'sidebar')
   else {
     removeFromBars(id)
-    updateRail(l => insertPin(l, id, sidebarGroups[0]?.id ?? l.groups[0]?.id ?? '', null))
+    updateRail(l => insertPin(l, id, readSidebarGroups()[0]?.id ?? l.groups[0]?.id ?? '', null))
     setSidebarMembership(id, true)
   }
-  const ids = columnIdsOf(sidebarGroups)
+  const ids = columnIdsOf(readSidebarGroups())
   const all = ids.includes(id) ? ids : [...ids, id]
   if (isWindowToggle(id)) return
   const row = at === 'start' ? 0 : at === 'end' ? readSidebarRowCount() - 1 : at
-  commitColumn(sidebarGroups, all, placeInSidebar(all, id, row))
+  commitColumn(readSidebarGroups(), all, placeInSidebar(all, id, row))
 }
 
 /** Where an item is now: its area, and its row (sidebar) or its index in
  *  its group (bars, `group`). */
 export interface ItemSpot { zone: ShellZone; pos: number; group?: BarGroup }
 export function spotOf(id: string): ItemSpot | null {
-  const onSidebar = columnIdsOf(sidebarGroups).includes(id)
+  const onSidebar = columnIdsOf(readSidebarGroups()).includes(id)
   const zone = zoneOf(id, readShellPlacement(), onSidebar)
   if (!zone) return null
   if (zone === 'top' || zone === 'bottom') { const g = groupOf(zone, id); return { zone, pos: g?.index ?? 0, group: g?.group ?? ADD_GROUP[zone] } }
-  const ids = columnIdsOf(sidebarGroups)
+  const ids = columnIdsOf(readSidebarGroups())
   return { zone, pos: ids.includes(id) ? resolveColumn(ids, readSidebarRows(), readSidebarRowCount())[id] ?? 0 : 0 }
 }
 
@@ -140,7 +150,7 @@ export function putBack(id: string, spot: ItemSpot): void {
  *  (a list of the items, options 2 and 3): past the next item in the list,
  *  gaps and group titles skipped, so every press shows a move, and never out
  *  of the area (checkpoint 57). `groups`: the sidebar groups that list draws. */
-export function stepItem(id: string, zone: ShellZone, key: string, byOrder = false, groups: readonly RailGroup[] = sidebarGroups): ShellZone | null {
+export function stepItem(id: string, zone: ShellZone, key: string, byOrder = false, groups: readonly RailGroup[] = readSidebarGroups()): ShellZone | null {
   if (zone === 'top' || zone === 'bottom') {
     if (key === 'ArrowLeft' || key === 'ArrowRight') return stepInBar(zone, id, key === 'ArrowLeft' ? -1 : 1) ? zone : null
     if ((zone === 'top' && key === 'ArrowDown') || (zone === 'bottom' && key === 'ArrowUp')) {
@@ -156,11 +166,11 @@ export function stepItem(id: string, zone: ShellZone, key: string, byOrder = fal
     if (moveWithinBar(id, delta)) return 'sidebar'
   } else if (byOrder) {
     return swapInSidebar(groups, id, delta) ? 'sidebar' : null
-  } else if (appStepBlocked(sidebarGroups, id, delta)) {
+  } else if (appStepBlocked(readSidebarGroups(), id, delta)) {
     // Note 28: an app stops above Terminal and "You", as at an end.
     return null
-  } else if (canShiftInSidebar(sidebarGroups, id, delta)) {
-    shiftInSidebar(sidebarGroups, id, delta)
+  } else if (canShiftInSidebar(readSidebarGroups(), id, delta)) {
+    shiftInSidebar(readSidebarGroups(), id, delta)
     return 'sidebar'
   }
   // Past the column's edge: into the bar on that side.
@@ -171,7 +181,7 @@ export function stepItem(id: string, zone: ShellZone, key: string, byOrder = fal
 }
 
 /** Whether `stepItem(…, byOrder = true)` can move `id` one step in its list. */
-export function canStepInList(id: string, zone: ShellZone, delta: -1 | 1, groups: readonly RailGroup[] = sidebarGroups): boolean {
+export function canStepInList(id: string, zone: ShellZone, delta: -1 | 1, groups: readonly RailGroup[] = readSidebarGroups()): boolean {
   if (zone === 'top' || zone === 'bottom') return canStepInBar(zone, id, delta)
   const side = readShellPlacement().side
   if (side.includes(id)) { const i = side.indexOf(id); return i + delta >= 0 && i + delta < side.length }
@@ -238,7 +248,7 @@ function canStepItem(id: string, zone: ShellZone, d: -1 | 1): boolean {
   if (zone === 'top' || zone === 'bottom') return canStepInBar(zone, id, d)
   const side = readShellPlacement().side
   if (side.includes(id)) { const i = side.indexOf(id); return i + d >= 0 && i + d < side.length }
-  return !appStepBlocked(sidebarGroups, id, d) && canShiftInSidebar(sidebarGroups, id, d)
+  return !appStepBlocked(readSidebarGroups(), id, d) && canShiftInSidebar(readSidebarGroups(), id, d)
 }
 
 /**
@@ -462,7 +472,11 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   if (inline) {
     const side = 'top-full pt-1'
     return (
-      <span className={`${fade} ${side} left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
+      // Checkpoint 99 (cp98 test F3): a hidden strip takes no clicks. In a
+      // full top bar (All in top bar) the strips are wider than the icons and
+      // overlap: a neighbour's invisible strip sat on top of Bots' ⋯ and took
+      // the click. As the bottom bar's strip above.
+      <span className={`${fade} ${side} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
         <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
         {arrows}{more}
       </span>

@@ -1,0 +1,194 @@
+/*
+ * Checkpoint 99 (option 1c): a whole bar on another window edge
+ * (barMove.tsx, App.tsx's moved grid). Each bar carries data-move-bar and
+ * data-edge. The top and bottom bars stand up on the left or right edge (one
+ * column of icons); the sidebar lies down on the top or bottom edge (one row).
+ * shortcut: CSS overrides on the bars' own layout, good enough to judge the
+ * idea; a shipped version would give each bar a real vertical/horizontal form.
+ */
+
+/* ── Hover or focus on a grip: a light tint on the whole bar ── */
+[data-move-bar][data-bar-tint]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* An empty bar 1c hides (quietEdit.css) keeps its grip, so it can move. */
+[data-testid^="layout-bar-grip-"] { visibility: visible; }
+
+/* ── Top or bottom bar on a side edge ── */
+header.topbar[data-edge="left"],
+header.topbar[data-edge="right"] {
+  display: flex !important;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 0 !important;
+}
+[data-shell-bottom-bar][data-edge="left"],
+[data-shell-bottom-bar][data-edge="right"] {
+  flex-direction: column;
+  height: 100%;
+  width: 52px;
+  padding: 8px 0 !important;
+  gap: 6px;
+}
+[data-move-bar][data-edge="left"] [data-topbar-overlay],
+[data-move-bar][data-edge="right"] [data-topbar-overlay] {
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+[data-move-bar][data-edge="left"] [role="toolbar"],
+[data-move-bar][data-edge="right"] [role="toolbar"] {
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+[data-move-bar][data-edge="left"] [data-bar-grid],
+[data-move-bar][data-edge="right"] [data-bar-grid] {
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  height: 100% !important;
+  width: 100%;
+  gap: 6px;
+  padding: 0 !important;
+}
+[data-move-bar][data-edge="left"] [data-bar-group],
+[data-move-bar][data-edge="right"] [data-bar-group] {
+  flex-direction: column;
+  height: auto !important;
+  width: 100%;
+  min-height: 0;
+  padding: 2px 0 !important;
+  overflow: visible !important;
+}
+[data-move-bar][data-edge="left"] [data-bar-group="center"],
+[data-move-bar][data-edge="right"] [data-bar-group="center"] {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+[data-move-bar][data-edge="left"] [data-bar-group="right"],
+[data-move-bar][data-edge="right"] [data-bar-group="right"] {
+  justify-content: flex-end;
+}
+/* Wide items (search, the remote switcher, the status capsule, the
+   feedback pill) show their start only: one 44px column. */
+[data-move-bar][data-edge="left"] [data-bar-group] > *,
+[data-move-bar][data-edge="right"] [data-bar-group] > *,
+[data-move-bar][data-edge="left"] [data-topbar-actions] > *,
+[data-move-bar][data-edge="right"] [data-topbar-actions] > * {
+  max-width: 44px;
+  overflow: hidden;
+  flex: none;
+  margin-inline: auto;
+}
+/* Icons only: the labels (Search, Dev box, Request a Feature) drop out. */
+[data-move-bar][data-edge="left"] [data-bar-group] > * *:not(svg, svg *),
+[data-move-bar][data-edge="right"] [data-bar-group] > * *:not(svg, svg *),
+[data-move-bar][data-edge="left"] [data-topbar-actions] > * *:not(svg, svg *),
+[data-move-bar][data-edge="right"] [data-topbar-actions] > * *:not(svg, svg *) {
+  font-size: 0 !important;
+}
+header.topbar[data-edge="left"],
+header.topbar[data-edge="right"],
+[data-shell-bottom-bar][data-edge="left"],
+[data-shell-bottom-bar][data-edge="right"] {
+  overflow: hidden;
+  align-items: center;
+}
+[data-move-bar][data-edge="left"] [data-topbar-actions],
+[data-move-bar][data-edge="right"] [data-topbar-actions] {
+  flex-direction: column;
+  height: auto;
+}
+
+/* ── Sidebar on the top or bottom edge: one row ── */
+nav.focus-chrome-rail[data-edge="top"],
+nav.focus-chrome-rail[data-edge="bottom"] {
+  flex-direction: row !important;
+  align-items: center;
+  margin: 4px 8px !important;
+  min-height: 48px;
+}
+nav[data-edge="top"] .sidebar-top,
+nav[data-edge="bottom"] .sidebar-top {
+  flex-direction: row;
+  align-items: center;
+  padding: 4px 4px 4px 8px;
+}
+nav[data-edge="top"] [data-testid="sidebar-header"],
+nav[data-edge="bottom"] [data-testid="sidebar-header"] { margin-bottom: 0; }
+nav[data-edge="top"] [data-sidebar-scroll],
+nav[data-edge="bottom"] [data-sidebar-scroll] {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  padding: 4px;
+}
+nav[data-edge="top"] [data-sidebar-scroll] > div,
+nav[data-edge="bottom"] [data-sidebar-scroll] > div,
+nav[data-edge="top"] [data-layout-zone="sidebar"],
+nav[data-edge="bottom"] [data-layout-zone="sidebar"] {
+  display: flex !important;
+  padding-bottom: 0 !important;
+}
+nav[data-edge="top"] [data-sidebar-column],
+nav[data-edge="bottom"] [data-sidebar-column] {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  height: auto !important;
+}
+nav[data-edge="top"] [data-rail-group],
+nav[data-edge="bottom"] [data-rail-group] {
+  position: static !important;
+  display: contents !important;
+}
+nav[data-edge="top"] [data-sidebar-column] [data-column-row],
+nav[data-edge="bottom"] [data-sidebar-column] [data-column-row],
+nav[data-edge="top"] [data-sidebar-column] > div:not([data-rail-group]),
+nav[data-edge="bottom"] [data-sidebar-column] > div:not([data-rail-group]) {
+  position: relative !important;
+  inset: auto !important;
+  top: auto !important;
+  height: 36px !important;
+  width: max-content !important;
+  flex: none;
+}
+nav[data-edge="top"] [data-column-row] > *,
+nav[data-edge="bottom"] [data-column-row] > * {
+  position: relative !important;
+  inset: auto !important;
+  height: 100%;
+}
+nav[data-edge="top"] [data-column-row] .nav-item,
+nav[data-edge="bottom"] [data-column-row] .nav-item { width: auto; padding-right: 12px; }
+nav[data-edge="top"] > div:last-child,
+nav[data-edge="bottom"] > div:last-child {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+}
+nav[data-edge="top"] [data-production-foot],
+nav[data-edge="bottom"] [data-production-foot] {
+  flex-direction: row;
+  align-items: center;
+  width: auto;
+  gap: 8px;
+}
+nav[data-edge="top"] [data-production-foot] > div,
+nav[data-edge="bottom"] [data-production-foot] > div { max-height: none; }
+nav[data-edge="top"] [data-production-foot] .border-t,
+nav[data-edge="bottom"] [data-production-foot] .border-t { border-top: 0; padding-top: 0; padding-bottom: 0; }
+
+/* The page meets a bar on the right edge (chromeA.css keeps an 8px gutter). */
+[data-chrome][data-bar-right] > [data-chrome-page] { margin-right: 0; }
