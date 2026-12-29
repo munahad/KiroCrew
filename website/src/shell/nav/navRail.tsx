@@ -123,7 +123,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   const barEdges = useBarEdges()
   // Checkpoint 107: lying on the top or bottom edge, the sidebar's rows are
   // icons (a tool window bar's look, JetBrains), named on hover.
-  const railNarrow = effectiveCollapsed || (!isMobile && (barEdges.sidebar === 'top' || barEdges.sidebar === 'bottom'))
+  const lyingRail = !isMobile && (barEdges.sidebar === 'top' || barEdges.sidebar === 'bottom')
+  const railNarrow = effectiveCollapsed || lyingRail
   // Checkpoint 98 (Muna): All in top bar's sidebar, brought back by an item,
   // holds only its items (pickedTemplate.ts).
   const bare = useBareAreas().sidebar && !isMobile
@@ -387,7 +388,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 // in the sidebar; not a movable item of their own.
                 // Checkpoint 99: a bare sidebar (pickedTemplate.ts) draws Bots
                 // alone, without the starred Bots section under it.
-                if (id === botsHostId && !layoutEditing && (!bare || isFirstStart())) return (
+                // Checkpoint 108: lying on the top or bottom edge the row holds icons
+                // only (JetBrains tool window bar), so the starred Bots list is
+                // left out there; the Bots page still lists them.
+                if (id === botsHostId && !layoutEditing && !lyingRail && (!bare || isFirstStart())) return (
                   <>
                     {renderNavRow(n, label, covered, expanded)}
                     <div className="-mx-2"><DockMatesSection collapsed={narrow} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={() => {}} /></div>

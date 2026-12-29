@@ -78,7 +78,9 @@ export const BAR_CONTROLS_PX = 0
  *  element inside its wrapper, not inside it, so each is its own Tab stop.
  *  Option 1 (`inline`): the handle, the item and its ‹ › ⋯ sit side by side
  *  inside the bar, never over the item and never hanging below the bar. */
-function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPointerEnter, onPointerLeave, onPick, controls, children }: {
+function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, standing, onPointerEnter, onPointerLeave, onPick, controls, children }: {
+  /** Checkpoint 108: the bar stands on a side edge; the item is one icon cell of its column. */
+  standing: boolean
   /** Option 1: drawn as a small outlined chip, like option 3's drawing. */
   chip: boolean
   /** Option 1: the controls take their own space beside the item. */
@@ -100,7 +102,10 @@ function BarItem({ id, zone, label, cellRef, editing, chip, inline, faded, onPoi
       onPointerLeave={editing ? onPointerLeave : undefined}
       data-bar-item={id}
       // In a More list the row, not the cell, places the controls (note 82).
-      className={`${inMoreList ? '' : 'relative'} flex shrink-0 items-center ${chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''}`}
+      // Checkpoint 108: standing, a cell is an icon's height and the column's
+      // width, centered, so the items stack one under another (JetBrains tool
+      // window bar on a side), never stretched to the bar's height.
+      className={`${inMoreList ? '' : 'relative'} flex shrink-0 items-center ${standing && !inMoreList ? 'min-h-9 w-full justify-center' : chip ? 'h-[calc(100%-8px)]' : 'h-full'} ${editing ? 'group/edit' : ''}`}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
           path (Space, arrows, Delete, Shift+F10); lint cannot see the spread role. */}
@@ -161,6 +166,7 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
   const btn = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const drag = useChromeDrag()
+  const edge = useBarEdges()[zone]
   useEffect(() => {
     if (!open) return
     const away = (e: PointerEvent) => {
@@ -190,6 +196,8 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
   }, [open, editing])
   const close = () => { setOpen(false); btn.current?.focus() }
   const r = open ? btn.current?.getBoundingClientRect() : undefined
+  // The bar's own box: a list beside a standing bar starts past its edge.
+  const barBox = open ? (btn.current?.closest('[data-move-bar]') ?? btn.current)?.getBoundingClientRect() : undefined
   // "More in Top bar": told apart from each item's own "More actions".
   const label = i18nT('nav.layout_bar_more_menu', { place: zoneLabel(zone) })
   /** Outside edit mode the list is a menu: arrow keys, Home and End move
@@ -241,7 +249,14 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
             className={`fixed z-[83] flex min-w-[200px] max-w-[320px] flex-col gap-0.5 rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-xl ${drag.id !== null ? 'pointer-events-none opacity-60' : ''}`}
             // Note 149: under the ⋯ button, its right edge on the button's
             // (the menu's usual spot for a trigger at the window's end).
-            style={{ right: Math.max(8, window.innerWidth - r.right), ...(zone === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }}
+            // Checkpoint 108: a bar standing on a side edge opens its list
+            // beside the button, toward the page, its foot on the button's
+            // foot, so it never runs past the window's bottom (a menu stays
+            // inside the window: Material menus, "position"). It scrolls when
+            // taller than the window.
+            style={{ maxHeight: window.innerHeight - 16, overflowY: 'auto', ...(isSideEdge(edge)
+              ? { bottom: Math.max(8, window.innerHeight - r.bottom), ...(edge === 'left' ? { left: (barBox ?? r).right + 4 } : { right: window.innerWidth - (barBox ?? r).left + 4 }) }
+              : { right: Math.max(8, window.innerWidth - r.right), ...(edge === 'bottom' ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) }) }}
           >
             {sections.filter(x => x.ids.length > 0).map(sec => (
               // Small Left / Center / Right headings (note 133).
@@ -366,7 +381,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const el = rootRef.current
-    if (!el) return
+    // Checkpoint 108: standing widths are an icon column's, not the row's.
+    if (!el || standing) return
     let changed = false
     for (const c of el.querySelectorAll<HTMLElement>('[data-bar-group] > [data-bar-item]')) {
       const k = `${zone}:${mode}:${c.dataset.barItem}`
@@ -403,16 +419,23 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // height go behind the bar's More, as an app bar's overflow menu does
   // (Material top app bar: showAsAction ifRoom / never).
   const standSplit = (): typeof viewSplit => {
-    const ICON = 36
-    const fits = Math.max(0, Math.floor((barWidth - ICON) / ICON))
+    // One icon cell (36 px) plus the column's 6 px gap; room is kept for More
+    // and the bar's 8 px padding at each end.
+    const ICON = 36, PITCH = ICON + 6
+    const fits = Math.max(0, Math.floor((barWidth - 16 - PITCH) / PITCH))
     let left = fits
     const out = {} as typeof viewSplit
     for (const g of BAR_GROUPS) {
       const shownG: string[] = []
       for (const id of visibleGroups[g]) {
         // Measured widths are clamped while standing, so wide items are named.
-        const wide = id === REMOTE_ITEM || id === STATUS_ITEM || (id === SEARCH_ITEM && searchStyle !== 'icon') || (id === LOGO_ITEM && styleOf(id) !== 'icon') || guessItemWidth(id, styleOf(id) === 'icon') > 56
-        if (!wide && left > 0) { shownG.push(id); left-- }
+        // Checkpoint 108: an item with a label stands as its icon (barMove.css
+        // drops the label; the hover tip and aria name keep it). Only items
+        // with no icon form go behind More.
+        const wide = id === REMOTE_ITEM || id === STATUS_ITEM
+        // Back and Forward stand as two icons, one above the other.
+        const cost = id === HISTORY_ITEM ? 2 : 1
+        if (!wide && left >= cost) { shownG.push(id); left -= cost }
       }
       out[g] = { shown: shownG, more: visibleGroups[g].filter(id => !shownG.includes(id)) }
     }
@@ -500,13 +523,19 @@ export function BarGrid({ zone, shell, renderStatus }: {
   const render = (id: string): ReactNode => {
     switch (id) {
       case SEARCH_ITEM:
-        return <SearchTrigger variant="top" onOpen={shell.commandPalette.openPalette} launcherOwned={!!shell.slotOwners['quick-search']} />
+        // Checkpoint 108: standing on a side edge, search is its magnifier
+        // button (the collapsed sidebar's form), named by its tip.
+        return standing
+          ? <SearchTrigger variant="sidebar" collapsed onOpen={shell.commandPalette.openPalette} launcherOwned={!!shell.slotOwners['quick-search']} />
+          : <SearchTrigger variant="top" onOpen={shell.commandPalette.openPalette} launcherOwned={!!shell.slotOwners['quick-search']} />
       case STATUS_ITEM:
         return renderStatus ? renderStatus() : <SidebarStatus shell={shell} collapsed={false} />
       case NOTIFY_ITEM:
         // Checkpoint 97: production's "Request a Feature" pill sits just
         // before the bell in the top bar, in the Default (production) frame.
-        if (zone === 'top' && frame === 'production') return (
+        // Checkpoint 108: standing on a side edge the bar holds icons only,
+        // so the pill (a labelled button) is left out there.
+        if (zone === 'top' && frame === 'production' && !standing) return (
           <span className="flex items-center gap-1.5">
             <span className="tb-drop-feedback flex items-center"><FeedbackPill onRequestFeature={() => { void shell.requestFeature() }} onReportProblem={() => shell.setReportProblemOpen(true)} /></span>
             <NotificationsBellButton />
@@ -516,7 +545,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
       case REMOTE_ITEM:
         return <RemoteCrewSwitcher />
       case HISTORY_ITEM:
-        return <NavHistoryArrows />
+        return <NavHistoryArrows vertical={standing} />
       case PROFILE_ITEM:
         return <ShellProfileMenu shell={shell} compact={zone} />
       case LOGO_ITEM:
@@ -546,6 +575,7 @@ export function BarGrid({ zone, shell, renderStatus }: {
       chip={dragOnly && !CHIPLESS.has(id)}
       inline={dragOnly}
       faded={dragging && id === drag.id}
+      standing={standing}
       onPointerEnter={() => hoverOn(id)}
       onPointerLeave={hoverOff}
       onPick={() => setFresh(id)}

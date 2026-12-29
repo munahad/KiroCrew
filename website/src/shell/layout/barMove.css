@@ -152,6 +152,19 @@ nav[data-edge="bottom"] [data-production-foot] {
 }
 nav[data-edge="top"] [data-production-foot] > div,
 nav[data-edge="bottom"] [data-production-foot] > div { max-height: none; }
+/* Checkpoint 108: lying down, the foot is icons only. The community links
+   (hidden in the narrow column too, max-h-0) take no room, and "You" is one
+   icon wide instead of the column's width. */
+nav[data-edge="top"] [data-production-foot] > .overflow-hidden,
+nav[data-edge="bottom"] [data-production-foot] > .overflow-hidden { display: none; }
+nav[data-edge="top"] [data-you-row],
+nav[data-edge="bottom"] [data-you-row] { width: auto; }
+/* A group's divider stands up between icons in a row, as a toolbar
+   separator does (WAI-ARIA separator, vertical in a horizontal toolbar). */
+nav[data-edge="top"] [data-column-row] .h-px.bg-border,
+nav[data-edge="bottom"] [data-column-row] .h-px.bg-border {
+  width: 1px; height: 20px; margin: 0 auto !important;
+}
 nav[data-edge="top"] [data-production-foot] .border-t,
 nav[data-edge="bottom"] [data-production-foot] .border-t { border-top: 0; padding-top: 0; padding-bottom: 0; }
 
