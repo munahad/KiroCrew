@@ -18,7 +18,7 @@ import { GripVertical } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { APPS_GROUP_ID, RAIL_PIN_MIME, insertPin, updateRail, type RailGroup } from '../../lib/railLayout'
 import {
-  LOGO_ITEM, announceLayout, isWidgetItem, useBarEdges, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
+  LOGO_ITEM, announceLayout, barRowsOnEdge, isWidgetItem, useBarBeside, useBarEdges, useBarOrder, isWindowToggle, moveItem, readChromeDrag, removeFromBars, setSidebarMembership, useLayoutEditing, useShellPlacement,
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
@@ -171,6 +171,13 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const barEdges = useBarEdges()
   // Checkpoint 107: on the top or bottom edge the column lies down (one row).
   const lying = !phone && ['top', 'bottom'].includes(barEdges.sidebar)
+  // Checkpoint 110 (cp109 test F1): sharing its row or column with another
+  // bar (side by side), the sidebar has about half its room, so even while
+  // editing the rows that do not fit go behind its More, as every other bar's
+  // do; the foot rows (Terminal, Account and settings) stay on screen.
+  useBarOrder(); useBarBeside()
+  const shared = !phone && barRowsOnEdge(barEdges.sidebar).some(r => r.length > 1 && r.includes('sidebar'))
+  const fold = !live || shared
   const skip = bare ? (id: string) => isHeaderId(id) || (skipProp?.(id) ?? false) : skipProp
   // Window toggles placed in the sidebar (the terminal, by default) are drawn
   // in the column just above the foot rows, so "You" stays last, as in
@@ -394,7 +401,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const order = colIds.filter(id => !folded.includes(id) && !skipped.includes(id)).sort((a, b) => at[a] - at[b])
   const foot = order.filter(isFoot)
   const bodyEnd = order.filter(id => !isFoot(id)).reduce((m, id) => Math.max(m, (at[id] ?? 0) + 1), 0)
-  const overflow = !live && frame > 0 && bodyEnd + foot.length > fit
+  const overflow = fold && frame > 0 && bodyEnd + foot.length > fit
   const more: string[] = []
   let moreRow = -1
   if (overflow) {
@@ -406,7 +413,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // lists that section unfolded (it is tall and scrolls).
     for (const id of order) if (!isFoot(id) && at[id] >= moreRow) more.push(...(id === FOLD_ROW ? folded : [id]))
     foot.forEach((id, i) => { at[id] = moreRow + 1 + i })
-  } else if (!live && frame > 0) {
+  } else if (fold && frame > 0) {
     // Everything fits: the foot rows sit at the bottom of what is on screen.
     foot.forEach((id, i) => { if (at[id] >= fit - foot.length + i) at[id] = Math.max(bodyEnd + i, fit - foot.length + i) })
   }
@@ -418,7 +425,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   useEffect(() => { if (!phone && !live) writePhoneDrawerOrder(drawerKey ? drawerKey.split('\n') : []) }, [drawerKey, phone, live])
   // Note 222: rows in More are not drawn, so they add no height (the column
   // was taller than its frame and scrolled the top rows under the header).
-  const last = overflow || (!live && frame > 0) ? Math.max(fit - 1, ...colIds.filter(id => !more.includes(id) && (id !== FOLD_ROW || foldShown)).map(id => at[id] ?? 0)) : Math.max(n - 1, ...colIds.map(id => at[id] ?? 0))
+  const last = overflow || (fold && frame > 0) ? Math.max(fit - 1, ...colIds.filter(id => !more.includes(id) && (id !== FOLD_ROW || foldShown)).map(id => at[id] ?? 0)) : Math.max(n - 1, ...colIds.map(id => at[id] ?? 0))
   // Note 179: in Edit layout every app is drawn, and the rows from the first
   // app behind the fold down sit FOLD_GAP lower, making room for the line.
   const editApps = live ? appsItems.filter(id => at[id] !== undefined && at[id] >= 0).sort((a, b) => at[a] - at[b]) : []
@@ -429,7 +436,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   const rowH = (id: string) => pitch + (extra[id] ?? 0)
   // Note 135: outside Edit layout the foot rows (Terminal, Account &
   // Settings) sit at the very bottom of the sidebar, with no empty rows below.
-  const anchorFoot = !live && frame > 0
+  const anchorFoot = fold && frame > 0
   const footTop = (id: string) => frame - bottomPad - (foot.length - foot.indexOf(id)) * pitch
   const topOfRow = (id: string) => (anchorFoot && foot.includes(id) ? Math.max(yOf(at[id]), footTop(id)) : yOf(at[id]))
   const height = anchorFoot ? Math.max(yOf(last + 1), frame - bottomPad) : yOf(last + 1)
@@ -764,7 +771,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       {more.length > 0 && (
         // Checkpoint 82 (note 215): a hidden app with a badge puts the dot on
         // "⋯ More" too, and the panel names the apps it lists.
-        <SidebarMore ids={more} appIds={more.filter(id => appsItems.includes(id))} dot={more.some(id => appsItems.includes(id) && hasBadge(id))} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
+        <SidebarMore ids={more} appIds={more.filter(id => appsItems.includes(id))} dot={more.some(id => appsItems.includes(id) && hasBadge(id))} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} editing={editing} labelOf={labelOf} />
       )}
     </div>
     </LyingContext.Provider>
@@ -778,14 +785,34 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
  * stays open until a row is opened, Escape, or a press outside. The control
  * is the Apps list's own "N more" toggle (appRail.tsx).
  */
-function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, renderRow }: {
+/** Checkpoint 110: a row in the sidebar's More while editing: still a movable
+ *  item (its keyboard path and its ⋯ menu, keyboardMove.tsx), as the bars'
+ *  More lists keep theirs. shortcut: no pointer drag out of the list; the ⋯
+ *  menu's Move to and Space + arrows move it; add drag if testers miss it. */
+function MoreEditRow({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  const kbd = useLayoutItemProps(id, 'sidebar', label)
+  return (
+    <div className="group/edit relative flex items-center pr-8">
+      <div {...kbd} className="relative min-w-0 flex-1 rounded-lg outline-none hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent">
+        <div className="[&_*]:pointer-events-none" {...{ inert: '' }}>{children}</div>
+      </div>
+      <ItemMoreButton id={id} zone="sidebar" label={label} inRow />
+    </div>
+  )
+}
+
+function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, renderRow, editing = false, labelOf }: {
   ids: readonly string[]; top: number; height: number; collapsed: boolean; renderRow: (id: string) => ReactNode
+  /** Checkpoint 110: edit mode is on here; the rows stay movable. */
+  editing?: boolean
+  labelOf?: (id: string) => string
   /** Note 215: the listed rows that are apps, shown under an "Apps" heading. */
   appIds?: readonly string[]
   /** Note 215: a hidden app has a badge. */
   dot?: boolean
 }) {
   const lying = useContext(LyingContext)
+  const row = (id: string) => editing && labelOf ? <MoreEditRow id={id} label={labelOf(id)}>{renderRow(id)}</MoreEditRow> : renderRow(id)
   const [open, setOpen] = useState(false)
   const [box, setBox] = useState<{ left: number; top: number; bottom: number } | null>(null)
   const anchor = useRef<HTMLDivElement>(null)
@@ -802,7 +829,8 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
     requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('a, button, [tabindex="0"]')?.focus())
     const away = (e: PointerEvent) => {
       const t = e.target as Node
-      if (!panel.current?.contains(t) && !anchor.current?.contains(t)) setOpen(false)
+      // An item's own menu (edit mode, checkpoint 110) is not "outside".
+      if (!panel.current?.contains(t) && !anchor.current?.contains(t) && !(t as Element).closest?.('[data-testid="layout-item-menu"]')) setOpen(false)
     }
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); anchor.current?.querySelector('button')?.focus() } }
     const shut = () => setOpen(false)
@@ -829,17 +857,17 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
             className="fixed z-[60] w-[240px] flex flex-col rounded-xl border border-border bg-bg-elevated shadow-lg overflow-hidden"
             style={{ left: box.left, top: box.top, bottom: box.bottom }}
             // Opening a row closes the panel (after the row has handled the click).
-            onClick={e => { if ((e.target as Element).closest('a, button')) setTimeout(() => setOpen(false)) }}
+            onClick={e => { if (!editing && (e.target as Element).closest('a, button')) setTimeout(() => setOpen(false)) }}
           >
             <div className="shrink-0 px-3 pt-3 pb-2 text-[13px] font-semibold text-text">{i18nT('nav.sidebar_more_title')}</div>
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 grid content-start gap-0.5">
-              {ids.filter(id => !appIds.includes(id)).map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
+              {ids.filter(id => !appIds.includes(id)).map(id => <div key={id} data-more-row={id}>{row(id)}</div>)}
               {/* Note 215: the sidebar's own "Apps" title, in its look. Built like the
                   sidebar's section titles (railGroups): the clip sits on the inner span, so
                   the scrolling grid can't shrink the row away (note 217), and the text
                   takes text-muted, not the dark .nav-section colour (note 218). */}
               {appIds.length > 0 && <div data-testid="sidebar-more-apps-title" className="nav-section flex items-center pl-3 pr-1 pt-3 pb-1"><span className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{i18nT('app.apps')}</span></div>}
-              {appIds.map(id => <div key={id} data-more-row={id}>{renderRow(id)}</div>)}
+              {appIds.map(id => <div key={id} data-more-row={id}>{row(id)}</div>)}
             </div>
           </div>
         </OverlayPortal>

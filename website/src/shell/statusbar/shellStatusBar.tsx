@@ -23,7 +23,13 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
   // places you can drop into read as equals rather than the bottom one as a
   // thin strip.
   const editing = useLayoutEditing()
-  const edge = useBarEdges().bottom
+  const barEdges = useBarEdges()
+  const edge = barEdges.bottom
+  // Checkpoint 110: the icon line-up with the sidebar's column only makes
+  // sense with the sidebar standing on the left above this bar. Anywhere else
+  // (the sidebar beside it in the bottom row, say) the line-up pushed the
+  // bar's items out past its half.
+  const alignToSidebar = barEdges.sidebar === 'left' && edge === 'bottom'
   const side = isSideEdge(edge)
   const moveOn = useBarMoveOn()
   // Note 136: the first item's icon sits on the sidebar's icon column: the
@@ -31,6 +37,8 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
   const ref = useRef<HTMLDivElement>(null)
   const [padLeft, setPadLeft] = useState(8)
   const padRef = useRef(8)
+  const alignRef = useRef(true)
+  alignRef.current = alignToSidebar
   useLayoutEffect(() => {
     const measure = () => {
       // Note 144: the target is a page row's icon (a nav row), not the first
@@ -41,6 +49,7 @@ export function ShellStatusBar({ shell }: { shell: AppShell }) {
       // The bar's own first icon, measured, so its item's width and the
       // group padding need no guess.
       const own = ref.current?.querySelector('[data-bar-group="left"] [data-bar-item] svg')?.getBoundingClientRect()
+      if (!alignRef.current) { if (padRef.current !== 8) { padRef.current = 8; setPadLeft(8) } return }
       if (!icon || icon.width === 0 || !own || own.width === 0) return
       const next = Math.max(4, Math.round(padRef.current + (icon.left + icon.width / 2) - (own.left + own.width / 2)))
       if (next !== padRef.current) { padRef.current = next; setPadLeft(next) }
