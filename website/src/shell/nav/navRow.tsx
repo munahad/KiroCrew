@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, type ForwardedRef } from 'react'
+import { createContext, forwardRef, useContext, useLayoutEffect, useRef, useState, type ForwardedRef } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -224,6 +224,17 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active: 
   const badge = editing ? null : badgeProp
   const iconEl = <span className={`app-icon-nav w-5 h-5 [&>*]:!w-5 [&>*]:!h-5 flex items-center justify-center shrink-0 transition-opacity ${active ? 'opacity-100 text-accent is-lit' : 'opacity-70'}`}>{icon}</span>
   const { tip, tipOn, rowRef, showTip, hideTip, pointerProps: tipPointerProps } = useNavTip<HTMLDivElement>(collapsed)
+  // Checkpoint 112: the flyout grows right from the row. A row near the
+  // window's right edge (the end of a sidebar lying on the top or bottom, or
+  // a sidebar on the right) grows it left instead, from the row's right edge,
+  // so its label stays on screen (cp112 owner screenshot: "Ac..." cut off).
+  const tipEl = useRef<HTMLDivElement>(null)
+  const [tipFlip, setTipFlip] = useState(false)
+  useLayoutEffect(() => {
+    if (!tip || !tipEl.current) return
+    const w = tipEl.current.getBoundingClientRect().width
+    setTipFlip(tip.left + w > window.innerWidth - 8)
+  }, [tip])
   // Derived from the shortcut registry by route, so a row with a bound panel
   // chord advertises it and a row without one is untouched. Null when the user
   // has turned shortcuts off. See useNavShortcutHint for why this resolves per
@@ -383,8 +394,9 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active: 
       {badge}
       {collapsed && tip && <OverlayPortal>
         <div
-          className={`fixed flex items-center gap-2.5 pl-2.5 pr-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
-          style={{ top: tip.top, left: tip.left, height: tip.height }}
+          ref={tipEl}
+          className={`fixed flex items-center gap-2.5 ${tipFlip ? 'flex-row-reverse pr-2.5 pl-3' : 'pl-2.5 pr-3'} rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
+          style={tipFlip ? { top: tip.top, right: Math.max(8, window.innerWidth - tip.left - tip.width), height: tip.height } : { top: tip.top, left: tip.left, height: tip.height }}
         >
           <span className={`app-icon-nav w-5 h-5 [&>*]:!w-5 [&>*]:!h-5 flex items-center justify-center shrink-0 ${active ? 'text-accent is-lit' : ''}`}>{icon}</span>
           {label}

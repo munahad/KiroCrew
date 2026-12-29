@@ -10,7 +10,7 @@ import Modal from '../../components/Modal'
 import { Btn } from '../../components/ui'
 import { Popover, PopoverAnchor, PopoverContent } from '../../components/ui/popover'
 import { i18nT } from '../../i18n/t'
-import { sendFeedback, useFrameStyle } from '../../lib/shellLayout'
+import { sendFeedback, useBarEdges, useFrameStyle, type WindowEdge } from '../../lib/shellLayout'
 import { RailCommunityLinks } from './railChrome'
 import { surfaceLabel } from '../../surfaces/registry'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -101,6 +101,28 @@ function FlyoutLink({ icon, label, href, title }: { icon: ReactNode; label: stri
   )
 }
 
+/** Checkpoint 112: which way the account menu opens, toward the page from
+ *  the edge its bar sits on (the sidebar, or the bar in `compact`), so it
+ *  opens inside the window on every edge; Radix still flips it on collision. */
+function useMenuSide(compact?: 'top' | 'bottom'): 'top' | 'bottom' | 'left' | 'right' {
+  const edges = useBarEdges()
+  const edge: WindowEdge = compact ? edges[compact] : edges.sidebar
+  return edge === 'top' ? 'bottom' : edge === 'bottom' ? 'top' : edge === 'right' ? 'left' : 'right'
+}
+
+/** Up, Down, Home and End move between a menu's items (WAI-ARIA menu). */
+function menuArrows(e: React.KeyboardEvent<HTMLDivElement>) {
+  const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
+  if (!keys.includes(e.key)) return
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(x => !x.hasAttribute('disabled') && x.offsetParent !== null)
+  if (!items.length) return
+  e.preventDefault()
+  const i = items.indexOf(document.activeElement as HTMLElement)
+  const to = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+    : e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+  items[to]?.focus()
+}
+
 export function RailSettingsFlyout({ settings, customize, collapsed, activePath, badge, phone, onNavigate, reportProblem, compact, usage = null }: {
   /** The account reading, for the initials (null: still reading). */
   usage?: KiroAccountUsage
@@ -126,6 +148,7 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
   const isOn = (path: string) => activePath === path || activePath.startsWith(path + '/')
   const go = (path: string) => { setOpen(false); onNavigate?.(); navigate(path) }
   const narrow = useIsMobile()
+  const side = useMenuSide(compact)
   const openMock = (which: 'sign-out' | 'remote') => { setOpen(false); setMock(which) }
 
   return (<>
@@ -166,9 +189,10 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         </div>
       </PopoverAnchor>
       <PopoverContent
-        side={compact === 'top' ? 'bottom' : compact === 'bottom' ? 'top' : 'right'}
+        side={side}
         align="end"
         sideOffset={10}
+        collisionPadding={8}
         variant="list"
         className="w-64"
         role="menu"
@@ -177,17 +201,7 @@ export function RailSettingsFlyout({ settings, customize, collapsed, activePath,
         onInteractOutside={e => { if (anchor.current?.contains(e.target as Node)) e.preventDefault() }}
         // Checkpoint 95: a WAI-ARIA menu moves with Up, Down, Home and End,
         // so Edit layout is reachable by keyboard (it only had Tab).
-        onKeyDown={e => {
-          const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
-          if (!keys.includes(e.key)) return
-          const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(x => !x.hasAttribute('disabled') && x.offsetParent !== null)
-          if (!items.length) return
-          e.preventDefault()
-          const i = items.indexOf(document.activeElement as HTMLElement)
-          const to = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
-            : e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
-          items[to]?.focus()
-        }}
+        onKeyDown={menuArrows}
       >
         {/* Who you are, before what you can do. */}
         <div className="flex items-center gap-2.5 px-2.5 py-2">
@@ -305,7 +319,14 @@ export function ProductionFoot({ shell, collapsed, withAccount }: {
   const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
   const isOn = (path: string) => shell.activePath === path || shell.activePath.startsWith(path + '/')
   return (
-    <div className="flex w-full flex-col gap-0.5" data-production-foot="">
+    // Checkpoint 112 (cp110/cp111 test N1): min-w-0 keeps the foot inside the
+    // icon strip. The hidden community row (max-h-0, whitespace-nowrap) still
+    // gave the grid track its 136 px min-content width, so Customize and
+    // Account and settings drew wider than the 58 px strip. Collapsed, they are
+    // icon-only NavItems, as production's rail foot is (upstream
+    // website/src/shell/nav/navRail.tsx, the capabilities row and the
+    // Account and settings NavItem with collapsed={effectiveCollapsed}).
+    <div className="flex w-full min-w-0 flex-col gap-0.5" data-production-foot="">
       {shell.hasRenderableMobileConnect && (
         <NavItem
           path="#"
@@ -325,8 +346,10 @@ export function ProductionFoot({ shell, collapsed, withAccount }: {
   )
 }
 
-/** Production's Account & Settings: a row (or, in a bar, the avatar) that
- *  opens Settings. No menu. */
+/** Production's Account & Settings: a row (or, in a bar, the avatar).
+ *  Checkpoint 112 (Muna): in Default it opens a small menu, Edit layout and
+ *  Settings (the page it opened before), in the You menu's style, placement
+ *  and keys; everything else stays production. */
 function ProductionAccount({ shell, collapsed, compact, badge }: {
   shell: Pick<AppShell, 'activePath' | 'closeMobileNav'> & Partial<Pick<AppShell, 'kiroUsageState'>>
   collapsed: boolean
@@ -337,33 +360,64 @@ function ProductionAccount({ shell, collapsed, compact, badge }: {
   const s = NAV_ITEMS.find(n => n.id === 'settings')!
   const isOn = (path: string) => shell.activePath === path || shell.activePath.startsWith(path + '/')
   const usage = shell.kiroUsageState ?? null
-  if (compact) {
-    return (
-      <div data-you-row="">
-        <button
-          type="button"
-          onClick={() => navigate(s.path)}
-          aria-label={i18nT('nav.account_and_settings')}
-          title={i18nT('nav.account_and_settings')}
-          className="relative flex items-center justify-center w-7 h-7 rounded-full bg-transparent border-none cursor-pointer hover:bg-bg-hover"
-        >
-          <ProfileAvatar size={22} usage={usage} />
-          {badge}
-        </button>
-      </div>
-    )
-  }
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLDivElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const narrow = useIsMobile()
+  const side = useMenuSide(compact)
+  const label = i18nT('nav.account_and_settings')
+  const toggle = () => setOpen(o => !o)
+  // Escape closes the menu and puts focus back on the account button.
+  const back = () => anchor.current?.querySelector<HTMLElement>('button, [role="button"], a, [tabindex="0"]')?.focus()
   return (
-    <div data-you-row="" className="w-full">
-      <NavItem
-        path={s.path}
-        label={i18nT('nav.account_and_settings')}
-        icon={<ProfileAvatar usage={usage} size={collapsed ? 24 : 22} />}
-        active={isOn(s.path)}
-        collapsed={collapsed}
-        onClick={shell.closeMobileNav}
-        badge={badge}
-      />
-    </div>
+    <Popover open={open} onOpenChange={setOpen} modal={false}>
+      <PopoverAnchor asChild>
+        <div ref={anchor} data-you-row="" className={compact ? '' : 'w-full'}>
+          {compact ? (
+            <button
+              type="button"
+              onClick={toggle}
+              aria-label={label}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              title={label}
+              className="relative flex items-center justify-center w-7 h-7 rounded-full bg-transparent border-none cursor-pointer hover:bg-bg-hover"
+            >
+              <ProfileAvatar size={22} usage={usage} />
+              {badge}
+            </button>
+          ) : (
+            <NavItem
+              path={s.path}
+              label={label}
+              icon={<ProfileAvatar usage={usage} size={collapsed ? 24 : 22} />}
+              active={open || isOn(s.path)}
+              collapsed={collapsed}
+              onClickOverride={toggle}
+              badge={badge}
+            />
+          )}
+        </div>
+      </PopoverAnchor>
+      <PopoverContent
+        side={side}
+        align="end"
+        sideOffset={10}
+        collisionPadding={8}
+        variant="list"
+        className="w-56"
+        role="menu"
+        aria-label={i18nT('nav.profile_menu_label')}
+        onInteractOutside={e => { if (anchor.current?.contains(e.target as Node)) e.preventDefault() }}
+        onEscapeKeyDown={() => requestAnimationFrame(back)}
+        ref={menu}
+        onOpenAutoFocus={e => { e.preventDefault(); requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()) }}
+        onKeyDown={menuArrows}
+      >
+        {/* Edit layout does nothing at phone width (note 71), so the phone leaves it out. */}
+        {!narrow && <FlyoutRow icon={<Settings2 size={16} />} label={i18nT('nav.rail_customize')} onClick={() => { setOpen(false); openRailCustomize() }} />}
+        <FlyoutRow icon={s.icon} label={surfaceLabel(s)} active={isOn(s.path)} onClick={() => { setOpen(false); shell.closeMobileNav?.(); navigate(s.path) }} />
+      </PopoverContent>
+    </Popover>
   )
 }
