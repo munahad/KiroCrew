@@ -5754,6 +5754,13 @@
     "layout_bar_moved": "{{bar}} moved to the {{edge}}.",
     "layout_bar_moved_outside": "{{bar}} moved to the {{edge}}, at the window's edge beside the {{other}}.",
     "layout_bar_moved_inside": "{{bar}} moved to the {{edge}}, between the {{other}} and the page.",
+    "layout_bar_moved_beside": "{{bar}} moved to the {{edge}}, next to the {{other}}.",
+    "layout_bar_place_row": "{{edge}}: new row",
+    "layout_bar_place_column": "{{edge}}: new column",
+    "layout_bar_place_beside": "{{edge}}: next to {{other}}",
+    "layout_bar_preview_row": "New row",
+    "layout_bar_preview_column": "New column",
+    "layout_bar_preview_beside": "Side by side",
     "layout_add_dialog_title": "Add an item",
     "layout_add_dialog_hint": "Choose a bar, then select an item to add it there. Or drag an item onto the window.",
     "layout_tb_tpl_default": "Default"

@@ -528,7 +528,13 @@ export function useFrameStyle(): FrameStyle {
    "the docking order of a command bar in relation to other command bars in
    the same docking area"). `order` ranks the bars: on a shared edge, the bar
    earlier in it sits nearer the window's edge (RowIndex: lower numbers dock
-   first). No swap any more. */
+   first). No swap any more.
+   Checkpoint 109 (Muna): a bar may also share a ROW (or column) with the
+   bar before it, side by side, each taking part of the length, as Office
+   command bars with the same RowIndex share one row in order, and as Adobe
+   panels dropped in a panel's edge zone dock beside it and both resize
+   (helpx.adobe.com, "Adjust panels"). `beside` lists the bars that join the
+   row of the bar before them on their edge. */
 export type BarKind = 'top' | 'sidebar' | 'bottom'
 export type WindowEdge = 'top' | 'bottom' | 'left' | 'right'
 export type BarEdges = Record<BarKind, WindowEdge>
@@ -537,17 +543,18 @@ export const BAR_EDGES_KEY = 'mc-bar-edges'
 export const BAR_EDGES_EVENT = 'mc:bar-edges-changed'
 const EDGES: readonly WindowEdge[] = ['top', 'bottom', 'left', 'right']
 const BAR_KINDS: readonly BarKind[] = ['top', 'sidebar', 'bottom']
-interface StoredEdges { edges: BarEdges; order: BarKind[] }
+interface StoredEdges { edges: BarEdges; order: BarKind[]; beside: BarKind[] }
 function readStored(): StoredEdges {
-  const fallback = { edges: DEFAULT_BAR_EDGES, order: [...BAR_KINDS] }
+  const fallback = { edges: DEFAULT_BAR_EDGES, order: [...BAR_KINDS], beside: [] }
   try {
-    const v = JSON.parse(safeGetItem(BAR_EDGES_KEY) ?? 'null') as (Partial<BarEdges> & { order?: unknown }) | null
+    const v = JSON.parse(safeGetItem(BAR_EDGES_KEY) ?? 'null') as (Partial<BarEdges> & { order?: unknown; beside?: unknown }) | null
     if (!v) return fallback
     const edges = { ...DEFAULT_BAR_EDGES }
     for (const k of BAR_KINDS) if (EDGES.includes(v[k] as WindowEdge)) edges[k] = v[k] as WindowEdge
     const given = Array.isArray(v.order) ? v.order.filter((k): k is BarKind => BAR_KINDS.includes(k as BarKind)) : []
     const order = [...new Set([...given, ...BAR_KINDS])]
-    return { edges, order }
+    const beside = Array.isArray(v.beside) ? v.beside.filter((k): k is BarKind => BAR_KINDS.includes(k as BarKind)) : []
+    return { edges, order, beside }
   } catch {
     return fallback
   }
@@ -558,21 +565,52 @@ export function barsOnEdge(edge: WindowEdge, edges: BarEdges = readBarEdges(), o
   return order.filter(k => edges[k] === edge)
 }
 export function readBarOrder(): BarKind[] { return readStored().order }
-/** Put `bar` on `edge`. A bar already there stays and they stack: `place`
- *  'outer' puts `bar` nearer the window's edge (msoBarRowFirst), 'inner'
- *  nearer the page (msoBarRowLast). */
-export function moveBarTo(bar: BarKind, edge: WindowEdge, place: 'outer' | 'inner' = 'outer'): void {
+export function readBarBeside(): BarKind[] { return readStored().beside }
+/** Checkpoint 109: the rows (or columns) on `edge`, the one nearest the
+ *  window's edge first; each row's bars in order from its start (left or
+ *  top). A bar in `beside` joins the row of the bar before it. Bars `skip`
+ *  leaves out (not drawn now) take no room; their row-mates keep the row. */
+export function barRowsOnEdge(edge: WindowEdge, edges: BarEdges = readBarEdges(), order: readonly BarKind[] = readStored().order, beside: readonly BarKind[] = readStored().beside, skip: (k: BarKind) => boolean = () => false): BarKind[][] {
+  const rows: BarKind[][] = []
+  for (const k of barsOnEdge(edge, edges, order)) {
+    if (beside.includes(k) && rows.length) rows[rows.length - 1].push(k)
+    else rows.push([k])
+  }
+  return rows.map(r => r.filter(k => !skip(k))).filter(r => r.length > 0)
+}
+/** Where a moved bar lands on an edge: its own row nearer the window's edge
+ *  ('outer', msoBarRowFirst) or nearer the page ('inner', msoBarRowLast); or
+ *  in `target`'s row, before it ('start') or after it ('end'). */
+export type BarPlace = 'outer' | 'inner' | 'start' | 'end'
+/** Put `bar` on `edge` at `place` (see BarPlace). */
+export function moveBarTo(bar: BarKind, edge: WindowEdge, place: BarPlace = 'outer', target?: BarKind): void {
   const cur = readStored()
-  const others = barsOnEdge(edge, cur.edges, cur.order).filter(k => k !== bar)
+  // Take `bar` out first. A bar that started a row hands the row to the
+  // next bar in it, so its row-mate keeps its row.
+  let beside = cur.beside.filter(k => k !== bar)
+  const from = barsOnEdge(cur.edges[bar], cur.edges, cur.order)
+  const next = from[from.indexOf(bar) + 1]
+  if (!cur.beside.includes(bar) && next && beside.includes(next)) beside = beside.filter(k => k !== next)
   const order = cur.order.filter(k => k !== bar)
-  if (others.length) {
-    const at = place === 'outer' ? order.indexOf(others[0]) : order.indexOf(others[others.length - 1]) + 1
+  const edges = { ...cur.edges, [bar]: edge }
+  const rows = barRowsOnEdge(edge, cur.edges, order, beside)
+  const row = (place === 'start' || place === 'end') ? (rows.find(r => target !== undefined && r.includes(target)) ?? rows[rows.length - 1]) : undefined
+  if (row) {
+    if (place === 'start') {
+      order.splice(order.indexOf(row[0]), 0, bar)
+      beside = [...beside, row[0]]
+    } else {
+      order.splice(order.indexOf(row[row.length - 1]) + 1, 0, bar)
+      beside = [...beside, bar]
+    }
+  } else if (rows.length) {
+    const flat = rows.flat()
+    const at = place === 'outer' ? order.indexOf(flat[0]) : order.indexOf(flat[flat.length - 1]) + 1
     order.splice(at, 0, bar)
   } else order.push(bar)
-  const edges = { ...cur.edges, [bar]: edge }
-  if (edges[bar] === cur.edges[bar] && order.join() === cur.order.join()) return
+  if (edges[bar] === cur.edges[bar] && order.join() === cur.order.join() && beside.slice().sort().join() === cur.beside.slice().sort().join()) return
   const isDefault = BAR_KINDS.every(k => edges[k] === DEFAULT_BAR_EDGES[k])
-  if (isDefault) safeRemoveItem(BAR_EDGES_KEY); else safeSetItem(BAR_EDGES_KEY, JSON.stringify({ ...edges, order }))
+  if (isDefault) safeRemoveItem(BAR_EDGES_KEY); else safeSetItem(BAR_EDGES_KEY, JSON.stringify({ ...edges, order, beside }))
   window.dispatchEvent(new Event(BAR_EDGES_EVENT))
 }
 export function useBarEdges(): BarEdges {
@@ -729,6 +767,18 @@ export function useBarOrder(): BarKind[] {
   const [v, setV] = useState(readBarOrder)
   useEffect(() => {
     const sync = () => setV(prev => { const n = readBarOrder(); return prev.join() === n.join() ? prev : n })
+    window.addEventListener(BAR_EDGES_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(BAR_EDGES_EVENT, sync); window.removeEventListener('storage', sync) }
+  }, [])
+  return v
+}
+
+/** Checkpoint 109: the bars sharing a row with the bar before them, kept current. */
+export function useBarBeside(): BarKind[] {
+  const [v, setV] = useState(readBarBeside)
+  useEffect(() => {
+    const sync = () => setV(prev => { const n = readBarBeside(); return prev.join() === n.join() ? prev : n })
     window.addEventListener(BAR_EDGES_EVENT, sync)
     window.addEventListener('storage', sync)
     return () => { window.removeEventListener(BAR_EDGES_EVENT, sync); window.removeEventListener('storage', sync) }

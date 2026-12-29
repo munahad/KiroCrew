@@ -16,6 +16,11 @@
  *    (mc-bar-edges is one of them, dragOnlyEdit.tsx).
  * Checkpoint 107 (Muna, "share the edge"): a bar dropped on an edge that has
  * a bar stacks with it there; nothing swaps (lib/shellLayout.ts moveBarTo).
+ * Checkpoint 109 (Muna): on a taken edge the drop spot decides between two
+ * results, as Adobe's panel drop zones do ("the drop zone decides"): over
+ * either end of a bar there, the bar joins its row side by side (each about
+ * half, Office CommandBar.RowIndex rows); elsewhere it gets its own row, as
+ * before. The preview names the result before release; the menu offers both.
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Check, GripHorizontal, GripVertical } from 'lucide-react'
@@ -27,7 +32,7 @@ import {
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { useEditOption } from '../../lib/editOption'
-import { announceLayout, barsOnEdge, moveBarTo, useBarEdges, useBarOrder, useLayoutEditing, type BarKind, type WindowEdge } from '../../lib/shellLayout'
+import { announceLayout, barRowsOnEdge, barsOnEdge, moveBarTo, useBarBeside, useBarEdges, useBarOrder, useLayoutEditing, type BarKind, type BarPlace, type WindowEdge } from '../../lib/shellLayout'
 import { zoneLabel } from './barItems'
 import './barMove.css'
 
@@ -55,16 +60,24 @@ function thickness(bar: BarKind, side: boolean, el: Element | null): number {
 
 function edgeName(e: WindowEdge): string { return i18nT(`nav.layout_bar_edge_${e}`) }
 const barName = (k: BarKind) => zoneLabel(k === 'top' ? 'top' : k === 'bottom' ? 'bottom' : 'sidebar')
+/** The rows on `edge` without `bar` (where it could go). */
+const rowsWithout = (bar: BarKind, edge: WindowEdge) => barRowsOnEdge(edge).map(r => r.filter(k => k !== bar)).filter(r => r.length > 0)
+/** A bar's drawn box, or null when it is not drawn now. */
+const boxOf = (k: BarKind) => {
+  const r = document.querySelector(`[data-move-bar="${k}"]`)?.getBoundingClientRect()
+  return r && r.width > 0 && r.height > 0 ? r : null
+}
 
 export function BarMoveGrip({ bar }: { bar: BarKind }) {
   const on = useBarMoveOn()
   const edges = useBarEdges()
   useBarOrder()
+  useBarBeside()
   const edge = edges[bar]
   const side = isSideEdge(edge)
   const [open, setOpen] = useState(false)
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null)
-  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number; w: number; h: number; near: WindowEdge; shell: DOMRect; place: 'outer' | 'inner'; stack: number } | null>(null)
+  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number; w: number; h: number; near: WindowEdge; shell: DOMRect; place: BarPlace; stack: number; row?: { at: number; depth: number; target: BarKind } } | null>(null)
   const grip = useRef<HTMLButtonElement>(null)
   const ghost = useRef<HTMLDivElement>(null)
   const barEl = () => grip.current?.closest('[data-move-bar]') ?? null
@@ -86,15 +99,16 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
     return () => window.removeEventListener('keydown', esc)
   }, [tip]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const move = (to: WindowEdge, place: 'outer' | 'inner' = 'outer') => {
+  const move = (to: WindowEdge, place: BarPlace = 'outer', target?: BarKind) => {
     const others = barsOnEdge(to).filter(k => k !== bar)
     if (to === edge && !others.length) return
-    moveBarTo(bar, to, place)
+    moveBarTo(bar, to, place, target)
     // Checkpoint 107: on a shared edge, the message names the bar it now
     // sits beside and on which side (WCAG 3.2.2: say what changed).
-    const near = others.length ? (place === 'outer' ? others[0] : others[others.length - 1]) : null
+    const beside = place === 'start' || place === 'end'
+    const near = beside ? target ?? null : others.length ? (place === 'outer' ? others[0] : others[others.length - 1]) : null
     announceLayout(near
-      ? i18nT(place === 'outer' ? 'nav.layout_bar_moved_outside' : 'nav.layout_bar_moved_inside', { bar: name, edge: edgeName(to).toLowerCase(), other: barName(near).toLowerCase() })
+      ? i18nT(beside ? 'nav.layout_bar_moved_beside' : place === 'outer' ? 'nav.layout_bar_moved_outside' : 'nav.layout_bar_moved_inside', { bar: name, edge: edgeName(to).toLowerCase(), other: barName(near).toLowerCase() })
       : i18nT('nav.layout_bar_moved', { bar: name, edge: edgeName(to).toLowerCase() }))
     // The bar keeps its element; focus goes back to its grip once it is redrawn.
     requestAnimationFrame(() => requestAnimationFrame(() => grip.current?.focus()))
@@ -125,7 +139,8 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
     const start = { x: e.clientX, y: e.clientY }
     let moved = false
     let near: WindowEdge = edge
-    let place: 'outer' | 'inner' = 'outer'
+    let place: BarPlace = 'outer'
+    let target: BarKind | undefined
     // Checkpoint 107: how deep the bars already on `e` reach in from the
     // window's edge, so the drop can go outside them or inside them.
     const stackDepth = (e: WindowEdge) => barsOnEdge(e).filter(k => k !== bar).reduce((sum, k) => {
@@ -149,7 +164,29 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
       const depth = stackDepth(near)
       const d = near === 'top' ? ev.clientY - s.top : near === 'bottom' ? s.bottom - ev.clientY : near === 'left' ? ev.clientX - s.left : s.right - ev.clientX
       place = depth > 0 && d < depth / 2 ? 'outer' : 'inner'
-      setDrag({ x: ev.clientX, y: ev.clientY, dx: start.x - r.left, dy: start.y - r.top, w: r.width, h: r.height, near, shell: s, place, stack: depth })
+      target = undefined
+      // Checkpoint 109: over either end quarter of a one-bar row there, the
+      // bar joins that row side by side, as a panel dropped on another
+      // panel's edge zone docks beside it (Adobe). The quarter is my own
+      // number (no source; closest is Adobe's zone at the panel's edge).
+      let row: { at: number; depth: number; target: BarKind } | undefined
+      if (depth > 0 && d < depth) {
+        let at = 0
+        for (const rw of rowsWithout(bar, near)) {
+          const t = Math.max(0, ...rw.map(k => { const b = boxOf(k); return b ? (isSideEdge(near) ? b.width : b.height) : 0 }))
+          if (d >= at && d < at + t) {
+            const along = isSideEdge(near) ? (ev.clientY - s.top) / s.height : (ev.clientX - s.left) / s.width
+            if (rw.length === 1 && (along < 0.25 || along > 0.75)) {
+              place = along < 0.25 ? 'start' : 'end'
+              target = rw[0]
+              row = { at, depth: t, target: rw[0] }
+            }
+            break
+          }
+          at += t
+        }
+      }
+      setDrag({ x: ev.clientX, y: ev.clientY, dx: start.x - r.left, dy: start.y - r.top, w: r.width, h: r.height, near, shell: s, place, stack: depth, row })
     }
     const end = (commit: boolean) => {
       window.removeEventListener('pointermove', onMove, true)
@@ -160,7 +197,7 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
       window.setTimeout(() => document.documentElement.removeAttribute('data-bar-dragging'), 0)
       setDrag(null)
       if (!moved) { if (commit) setOpen(true); return }
-      if (commit) move(near, place)
+      if (commit) move(near, place, target)
       else requestAnimationFrame(() => grip.current?.focus())
     }
     const onUp = () => end(true)
@@ -171,6 +208,10 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
     document.body.style.cursor = 'grabbing'
   }
 
+  // The menu's checked row: this edge alone, its own row, or next to a bar.
+  const myRow = barRowsOnEdge(edge).find(rw => rw.includes(bar)) ?? [bar]
+  const mate = myRow.find(k => k !== bar)
+  const current = mate ? `${edge}:beside:${mate}` : rowsWithout(bar, edge).length ? `${edge}:row` : edge
   if (!on) return null
   const Icon = side ? GripHorizontal : GripVertical
   return (
@@ -194,13 +235,24 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent side={side ? 'right' : edge === 'bottom' ? 'top' : 'bottom'} align="start" className="min-w-[160px]">
           <DropdownMenuLabel>{i18nT('nav.layout_bar_move_to')}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={edge}>
-            {EDGES.map(x => (
-              <DropdownMenuRadioItem key={x} value={x} disabled={x === edge} onSelect={() => move(x)} data-testid={`layout-bar-move-${bar}-${x}`}>
-                <span className="flex w-4 shrink-0 justify-center">{x === edge && <Check size={14} aria-hidden="true" />}</span>
-                {edgeName(x)}
-              </DropdownMenuRadioItem>
-            ))}
+          {/* Checkpoint 109: an edge with a bar on it offers both results,
+              its own row or next to that bar (WCAG 2.5.7: a non-drag way to
+              every drop). */}
+          <DropdownMenuRadioGroup value={current}>
+            {EDGES.flatMap(x => {
+              const rows = rowsWithout(bar, x)
+              const item = (value: string, label: string, onPick: () => void, testid: string) => (
+                <DropdownMenuRadioItem key={value} value={value} disabled={value === current} onSelect={onPick} data-testid={testid}>
+                  <span className="flex w-4 shrink-0 justify-center">{value === current && <Check size={14} aria-hidden="true" />}</span>
+                  {label}
+                </DropdownMenuRadioItem>
+              )
+              if (!rows.length) return [item(x, edgeName(x), () => move(x), `layout-bar-move-${bar}-${x}`)]
+              return [
+                item(`${x}:row`, i18nT(isSideEdge(x) ? 'nav.layout_bar_place_column' : 'nav.layout_bar_place_row', { edge: edgeName(x) }), () => move(x, 'outer'), `layout-bar-move-${bar}-${x}`),
+                ...rows.filter(rw => rw.length === 1).map(rw => item(`${x}:beside:${rw[0]}`, i18nT('nav.layout_bar_place_beside', { edge: edgeName(x), other: barName(rw[0]).toLowerCase() }), () => move(x, 'end', rw[0]), `layout-bar-move-${bar}-${x}-beside-${rw[0]}`)),
+              ]
+            })}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -226,20 +278,35 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
               // Checkpoint 107: on a shared edge the lit area sits where the
               // bar will dock, outside or inside the bars there (Visual
               // Studio's shaded docking area).
-              const o = G + (lit && drag.place === 'inner' ? drag.stack : 0)
-              const style = x === 'top' ? { left: s.left + G, top: s.top + o, width: s.width - 2 * G, height: t }
+              const o = G + (lit && drag.row ? drag.row.at : lit && drag.place === 'inner' ? drag.stack : 0)
+              let style: { left: number; top: number; width: number; height: number } = x === 'top' ? { left: s.left + G, top: s.top + o, width: s.width - 2 * G, height: t }
                 : x === 'bottom' ? { left: s.left + G, top: s.bottom - o - t, width: s.width - 2 * G, height: t }
                   : x === 'left' ? { left: s.left + o, top: s.top + G, width: t, height: s.height - 2 * G }
                     : { left: s.right - o - t, top: s.top + G, width: t, height: s.height - 2 * G }
+              // Checkpoint 109: side by side, the lit area is the half of the
+              // row the bar will take, at that row's depth and thickness.
+              if (lit && drag.row) {
+                const th = drag.row.depth
+                if (x === 'bottom') style = { ...style, top: s.bottom - o - th }
+                if (x === 'right') style = { ...style, left: s.right - o - th }
+                style = isSideEdge(x) ? { ...style, width: th, height: style.height / 2, top: drag.place === 'start' ? style.top : style.top + style.height / 2 }
+                  : { ...style, height: th, width: style.width / 2, left: drag.place === 'start' ? style.left : style.left + style.width / 2 }
+              }
+              // The result in words, inside the lit area (no source for the
+              // label; closest is Visual Studio's docking guide, which shows
+              // the result's shape only).
+              const result = lit && drag.stack > 0 ? i18nT(drag.row ? 'nav.layout_bar_preview_beside' : isSideEdge(x) ? 'nav.layout_bar_preview_column' : 'nav.layout_bar_preview_row') : null
               return (
                 <div
                   key={x}
                   data-edge-preview={x}
                   data-near={lit ? '' : undefined}
                   data-place={lit && drag.stack > 0 ? drag.place : undefined}
-                  className={`fixed rounded-lg border-2 transition-colors ${lit ? 'border-solid border-accent bg-accent-subtle/80' : 'border-dashed border-text/25 bg-transparent'}`}
+                  className={`fixed flex items-center justify-center overflow-hidden rounded-lg border-2 transition-colors ${lit ? 'border-solid border-accent bg-accent-subtle/80' : 'border-dashed border-text/25 bg-transparent'}`}
                   style={style}
-                />
+                >
+                  {result && <span data-testid="layout-bar-drag-result" className={`rounded bg-bg-elevated px-1.5 py-0.5 text-[12px] font-medium text-text shadow ${isSideEdge(x) ? '[writing-mode:vertical-rl]' : ''}`}>{result}</span>}
+                </div>
               )
             })}
             <div

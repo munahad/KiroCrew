@@ -117,7 +117,7 @@ import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
-import { barsOnEdge, useAreaHasContent, useBarEdges, useBarHasContent, useBarOrder, type BarKind, type WindowEdge, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
+import { barRowsOnEdge, barsOnEdge, useAreaHasContent, useBarBeside, useBarEdges, useBarHasContent, useBarOrder, type BarKind, type WindowEdge, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
 import { isFootItem, isHeaderId } from './lib/sidebarGrid'
 import { readPhoneDrawerOrder } from './shell/layout/phoneDrawerOrder'
 import { useBarItemMeta } from './shell/layout/shellItems'
@@ -545,15 +545,38 @@ export default function App() {
     if (k === 'sidebar') return side ? `${railWidthFor({ isMobile, collapsed: effectiveCollapsed })}px` : 'auto'
     return side ? '52px' : 'auto'
   }
+  // Checkpoint 109: bars may share one row (or column) side by side, as
+  // command bars with one RowIndex share a row (Office) and panels docked in
+  // an edge zone sit beside each other and both resize (Adobe). The page's
+  // column (or the middle row) is split in two so each of two row-mates gets
+  // about half the length. shortcut: a row holds at most two bars here
+  // (three bars, one edge, all beside is not offered); a real layout engine
+  // would size each bar to its content.
+  const barBeside = useBarBeside()
+  const rowsOn = (e: WindowEdge) => barRowsOnEdge(e, barEdges, barOrder, barBeside, barHidden)
+  const rowSize = (r: BarKind[], side: boolean) => {
+    const sizes = r.map(k => barSize(k, side))
+    if (sizes.includes('auto')) return 'auto'
+    return `${Math.max(...sizes.map(x => parseFloat(x)))}px`
+  }
   const movedGrid = edgesMoved ? (() => {
-    const tops = onEdge('top'), bottoms = [...onEdge('bottom')].reverse()
-    const lefts = onEdge('left'), rights = [...onEdge('right')].reverse()
-    const cols = [...lefts.map(k => EDGE_AREA[k]), 'content', 'actbar', ...rights.map(k => EDGE_AREA[k])]
-    const full = (k: BarKind) => `"${cols.map(() => EDGE_AREA[k]).join(' ')}"`
+    const tops = rowsOn('top'), bottoms = [...rowsOn('bottom')].reverse()
+    const lefts = rowsOn('left'), rights = [...rowsOn('right')].reverse()
+    // Side columns: each row of a side edge is one column; a two-bar column
+    // puts its first bar in the upper middle row and its second in the lower.
+    const sideCell = (r: BarKind[], half: 0 | 1) => EDGE_AREA[r.length > 1 ? r[half] : r[0]]
+    const leftCols = (half: 0 | 1) => lefts.map(r => sideCell(r, half))
+    const rightCols = (half: 0 | 1) => rights.map(r => sideCell(r, half))
+    const middle = (half: 0 | 1) => [...leftCols(half), 'content', 'content', 'actbar', ...rightCols(half)]
+    const width = middle(0).length
+    // Top and bottom rows span the whole width; a two-bar row splits at the
+    // page's middle: the first bar to its left, the second to its right.
+    const nL = lefts.length
+    const full = (r: BarKind[]) => `"${Array.from({ length: width }, (_, i) => EDGE_AREA[r.length > 1 && i > nL ? r[1] : r[0]]).join(' ')}"`
     return {
-      gridTemplateAreas: [...tops.map(full), `"${cols.join(' ')}"`, ...bottoms.map(full)].join(' '),
-      gridTemplateColumns: [...lefts.map(k => barSize(k, true)), 'minmax(0,1fr)', 'auto', ...rights.map(k => barSize(k, true))].join(' '),
-      gridTemplateRows: [...tops.map(k => barSize(k, false)), 'minmax(0,1fr)', ...bottoms.map(k => barSize(k, false))].join(' '),
+      gridTemplateAreas: [...tops.map(full), `"${middle(0).join(' ')}"`, `"${middle(1).join(' ')}"`, ...bottoms.map(full)].join(' '),
+      gridTemplateColumns: [...lefts.map(r => rowSize(r, true)), 'minmax(0,1fr)', 'minmax(0,1fr)', 'auto', ...rights.map(r => rowSize(r, true))].join(' '),
+      gridTemplateRows: [...tops.map(r => rowSize(r, false)), 'minmax(0,1fr)', 'minmax(0,1fr)', ...bottoms.map(r => rowSize(r, false))].join(' '),
     }
   })() : null
   const chromeLook = useChromeLook()
