@@ -6,6 +6,8 @@ import './utils/lookPreviewBoot'
 // Base-path transport shims (sub-path builds only) run before any module that
 // could capture `fetch`. A no-op in the stock build. See ./lib/basePath.ts.
 import './lib/installBasePath'
+// Prototype only: sample data on the Vite dev server, no sign-in (./demo).
+import './demo/verifyOnly'
 // Extension composition root — the one file a downstream edition owns. Imported
 // before store/providers/App so seam registrations run before render.
 // Empty in the stock build. See website/src/extensions.ts.

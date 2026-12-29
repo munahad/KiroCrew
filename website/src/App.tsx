@@ -975,6 +975,10 @@ export default function App() {
       data-chrome-no-bottom={chromeA && (movedGrid ? edgeEmpty('bottom') : !showBottomBar) ? '' : undefined}
       // Checkpoint 99: a bar on the right edge; the page meets it there.
       data-bar-right={movedGrid && !edgeEmpty('right') ? '' : undefined}
+      // Checkpoint 113 (Muna): the sidebar sharing its edge with another bar
+      // (side by side or in its own row) drops its panel and draws on the
+      // bars' surface, so the bars there match (barMove.css).
+      data-sidebar-shared={movedGrid && onEdge(barEdges.sidebar).length > 1 ? barEdges.sidebar : undefined}
       // Checkpoint 97: cards touch the bottom bar when it shows (editAlignment.css).
       data-bottom-bar={!isMobile && !focusActive && showBottomBar ? '' : undefined}
       data-chrome-dock={chromeA && bottomDock ? 'bottom' : undefined}

@@ -17,7 +17,7 @@ import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
 import { PROTOTYPE_TWO_PANELS_PATH } from '../../lib/chromeLook'
-import { EDIT_MOTIONS, setEditMotion, useEditMotion } from './editMotion'
+import { EDIT_MOTIONS, SHOW_MOTION_SWITCH, setEditMotion, useEditMotion } from './editMotion'
 import { useLayoutEditing } from '../../lib/shellLayout'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
 import {
@@ -247,8 +247,9 @@ export function EditOptionSwitcher() {
         {/* A page with its own side panel beside the sidebar, for judging A
             with two side panels open (pages/prototypeSidePanelPage.tsx). */}
         {inRouter && <TwoPanelsLink />}
-        {/* Checkpoint 101: pick the motion before opening Edit layout. */}
-        <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />
+        {/* Checkpoint 101: pick the motion before opening Edit layout.
+            Checkpoint 113: hidden for now (SHOW_MOTION_SWITCH). */}
+        {SHOW_MOTION_SWITCH && <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />}
         {/* Checkpoint 97: the Default layout is production's frame, whose
             Account & Settings opens Settings (no You menu). This prototype
             button opens Edit layout from every layout, by mouse or keyboard. */}
@@ -294,8 +295,9 @@ export function EditOptionSwitcher() {
           test switch is gone; options 4 and 5 always show the line. */}
       {/* Checkpoint 91: 1a, 1b and 1c open dark; this switch shows them light. */}
       {usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_theme_label')} options={EDIT_THEMES} value={editTheme} onChange={setEditTheme} labelOf={t => i18nT(EDIT_THEME_KEY[t])} />}
-      {/* Checkpoint 101: how edit mode opens and closes (editMotion.ts). */}
-      {usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />}
+      {/* Checkpoint 101: how edit mode opens and closes (editMotion.ts).
+          Checkpoint 113: hidden for now (SHOW_MOTION_SWITCH). */}
+      {SHOW_MOTION_SWITCH && usesEditTheme(option) && <Segments label={i18nT('nav.layout_edit_motion_label')} options={EDIT_MOTIONS} value={motion} onChange={setEditMotion} labelOf={m => i18nT(EDIT_MOTION_KEY[m])} />}
       <OlderExplorations value={option} labelOf={o => i18nT(OPTION_KEY[o as keyof typeof OPTION_KEY])} />
     </div>
   )

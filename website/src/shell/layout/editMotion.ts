@@ -29,7 +29,12 @@ const KEY = 'mc-edit-motion'
 const EVENT = 'mc:edit-motion-changed'
 const IN_TEST = import.meta.env?.MODE === 'test'
 
+/** Checkpoint 113 (Muna): the band's "Test: motion" switch is hidden for
+ *  now (editOptionSwitcher.tsx). Off, edit mode plays Subtle, whatever an
+ *  earlier pick stored. Set true to bring the switch and the pick back. */
+export const SHOW_MOTION_SWITCH = false
 export function readEditMotion(): EditMotion {
+  if (!SHOW_MOTION_SWITCH) return 'subtle'
   return safeGetItem(KEY) === 'clear' ? 'clear' : 'subtle'
 }
 export function setEditMotion(v: EditMotion): void {

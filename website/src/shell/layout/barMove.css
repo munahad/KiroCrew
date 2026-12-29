@@ -170,3 +170,19 @@ nav[data-edge="bottom"] [data-production-foot] .border-t { border-top: 0; paddin
 
 /* The page meets a bar on the right edge (chromeA.css keeps an 8px gutter). */
 [data-chrome][data-bar-right] > [data-chrome-page] { margin-right: 0; }
+
+/* ── Checkpoint 113 (Muna): bars sharing an edge look the same ──
+   When the sidebar shares its edge with another bar (side by side or in
+   another row), no bar on that edge draws a surface of its own: the
+   sidebar's panel (fill, border, shadow) and the top or bottom bar's glass
+   both go, so the halves match. Alone, each keeps its own look. */
+[data-sidebar-shared] nav.focus-chrome-rail,
+[data-sidebar-shared="top"] [data-move-bar][data-edge="top"],
+[data-sidebar-shared="bottom"] [data-move-bar][data-edge="bottom"],
+[data-sidebar-shared="left"] [data-move-bar][data-edge="left"],
+[data-sidebar-shared="right"] [data-move-bar][data-edge="right"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}

@@ -5565,6 +5565,7 @@
     "layout_preview_discard": "Discard",
     "layout_preview_keep_editing": "Keep editing",
     "layout_locked_logo": "Logo",
+    "layout_logo_home": "Go to {{place}}",
     "layout_locked_toggle": "Collapse and expand sidebar",
     "layout_status_item": "Connection, usage and notifications",
     "layout_show_as": "Show as",

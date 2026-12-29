@@ -1,4 +1,7 @@
 import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { NAV_ITEMS } from './navItems'
+import { surfaceLabel } from '../../surfaces/registry'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowLeftToLine, GripVertical, PanelLeft } from 'lucide-react'
 import { GithubIcon, DiscordIcon } from '../../components/BrandIcon'
@@ -240,7 +243,45 @@ function EditableLogo({ collapsed, onExpand, children }: { collapsed: boolean; o
  * so it can always be opened. Expanded, the collapse button always shows.
  * The phone drawer keeps RailBrandToggle.
  */
-export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, botName, showLogo, noCollapse = false }: {
+/** Checkpoint 113 (Muna, docs/logo-click-research.md: NN/g, GitHub, AWS and
+ *  Atlassian send the logo home): where the logo goes when the sidebar lies
+ *  on the top or bottom edge. The one place to change it (it may become a
+ *  dashboard). */
+export const LOGO_HOME_NAV_ID = 'chat'
+function useLogoHome(): { path: string; label: string } {
+  const n = NAV_ITEMS.find(x => x.id === LOGO_HOME_NAV_ID) ?? NAV_ITEMS[0]
+  return { path: n.path, label: i18nT('nav.layout_logo_home', { place: surfaceLabel(n) }) }
+}
+
+/** The lying logo's button. Its own component so the router hook runs only
+ *  where it is drawn (the header also renders outside a router in tests). */
+function LogoHomeButton({ path, label, onGo, tipProps, buttonRef, children }: {
+  path: string; label: string; onGo: () => void
+  tipProps: React.HTMLAttributes<HTMLButtonElement>
+  buttonRef: React.Ref<HTMLButtonElement>
+  children: React.ReactNode
+}) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      onClick={() => { onGo(); navigate(path) }}
+      {...tipProps}
+      aria-label={label}
+      data-testid="sidebar-logo-home"
+      className="flex min-w-0 items-center p-0 bg-transparent border-none cursor-pointer text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      ref={buttonRef}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, botName, showLogo, noCollapse = false, lying = false }: {
+  /** Checkpoint 113 (Muna): the sidebar lies on the top or bottom edge. It has
+   *  no width to expand there, so the logo is not an expand toggle and there
+   *  is no collapse button or "Expand sidebar" tip. */
+  lying?: boolean
   /** Checkpoint 98: a bare sidebar (pickedTemplate.ts) has no collapse button. */
   noCollapse?: boolean
   effectiveCollapsed: boolean
@@ -253,23 +294,24 @@ export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, bo
   useGuideRevealScope('shell.nav-rail', !effectiveCollapsed)
   // Collapsed, the control carries no text: the same instant hover label as
   // the collapsed nav rows (#25743).
-  const { tip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps } = useNavTip<HTMLButtonElement>(effectiveCollapsed)
+  const { tip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps } = useNavTip<HTMLButtonElement>(effectiveCollapsed || lying)
   const label = effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')
+  const home = useLogoHome()
   const editing = useLayoutEditing()
   const dragEditing = useDragOnlyEditing()
   const fixedRef = useRef<HTMLSpanElement>(null)
   // Collapsed with the logo: the logo alone opens the sidebar.
-  const logoToggles = showLogo && effectiveCollapsed
+  const logoToggles = showLogo && effectiveCollapsed && !lying
   const toggle = () => { dismissTip(); toggleNav() }
   const tipProps = { ...pointerProps, onMouseEnter: showTip, onMouseLeave: hideTip, onFocus: showTip, onBlur: hideTip }
-  const expandTip = effectiveCollapsed && tip && (
+  const expandTip = (effectiveCollapsed || lying) && tip && (
     <OverlayPortal>
       <div
         data-testid="rail-expand-tip"
         className={`fixed flex items-center px-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
         style={{ top: tip.top, left: tip.left + tip.width + 4, height: tip.height }}
       >
-        {i18nT('app.expand_sidebar')}
+        {lying ? home.label : i18nT('app.expand_sidebar')}
       </div>
     </OverlayPortal>
   )
@@ -284,7 +326,15 @@ export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, bo
     <div data-testid="sidebar-header" className={`group relative flex mb-1.5 ${effectiveCollapsed ? 'flex-col items-center gap-1 mt-1' : 'items-center gap-2 min-h-7'}`}>
       {showLogo && (
         <EditableLogo collapsed={effectiveCollapsed} onExpand={toggle}>
-          {dragEditing || !logoToggles ? glyph : (
+          {/* Checkpoint 113: lying on the top or bottom, there is nothing to
+              expand, so the logo goes home (LOGO_HOME_NAV_ID); its tip and
+              its name are the same words. */}
+          {lying && !dragEditing && !editing ? (
+            <LogoHomeButton path={home.path} label={home.label} onGo={dismissTip} tipProps={tipProps} buttonRef={rowRef}>
+              {glyph}
+              {expandTip}
+            </LogoHomeButton>
+          ) : dragEditing || !logoToggles || lying ? glyph : (
             // Collapsed, the logo opens the sidebar, as in production. Expanded
             // it is not a second button: the collapse button does that, and
             // two controls with one name would read as a duplicate.
@@ -309,7 +359,7 @@ export function RailHeader({ effectiveCollapsed, toggleNav, avatar, branding, bo
         </EditableLogo>
       )}
       {!showLogo && !effectiveCollapsed && <span className="flex-1" />}
-      {!logoToggles && !noCollapse && (
+      {!logoToggles && !noCollapse && !lying && (
         // Editing (any option): the button is fixed; a faded lock where a
         // handle would sit says so on hover or focus (note 20).
         <span ref={fixedRef} className={`group/fixed relative flex shrink-0 items-center ${editing ? 'gap-0.5' : ''} ${effectiveCollapsed ? '' : 'self-start -mr-1.5'}`}>

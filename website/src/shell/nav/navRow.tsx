@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useLayoutEffect, useRef, useState, type ForwardedRef } from 'react'
+import { createContext, forwardRef, useContext, useLayoutEffect, useRef, type ForwardedRef } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -228,13 +228,18 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active: 
   // window's right edge (the end of a sidebar lying on the top or bottom, or
   // a sidebar on the right) grows it left instead, from the row's right edge,
   // so its label stays on screen (cp112 owner screenshot: "Ac..." cut off).
+  // Set on the element itself, not through state: a state update here, inside
+  // a Popover anchor (Default's Account menu), looped on a quick click
+  // (cp112 test F1, "Maximum update depth exceeded").
   const tipEl = useRef<HTMLDivElement>(null)
-  const [tipFlip, setTipFlip] = useState(false)
   useLayoutEffect(() => {
-    if (!tip || !tipEl.current) return
-    const w = tipEl.current.getBoundingClientRect().width
-    setTipFlip(tip.left + w > window.innerWidth - 8)
-  }, [tip])
+    const el = tipEl.current
+    if (!tip || !el) return
+    const flip = tip.left + el.getBoundingClientRect().width > window.innerWidth - 8
+    el.style.left = flip ? 'auto' : `${tip.left}px`
+    el.style.right = flip ? `${Math.max(8, window.innerWidth - tip.left - tip.width)}px` : 'auto'
+    el.style.flexDirection = flip ? 'row-reverse' : ''
+  })
   // Derived from the shortcut registry by route, so a row with a bound panel
   // chord advertises it and a row without one is untouched. Null when the user
   // has turned shortcuts off. See useNavShortcutHint for why this resolves per
@@ -395,8 +400,8 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active: 
       {collapsed && tip && <OverlayPortal>
         <div
           ref={tipEl}
-          className={`fixed flex items-center gap-2.5 ${tipFlip ? 'flex-row-reverse pr-2.5 pl-3' : 'pl-2.5 pr-3'} rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
-          style={tipFlip ? { top: tip.top, right: Math.max(8, window.innerWidth - tip.left - tip.width), height: tip.height } : { top: tip.top, left: tip.left, height: tip.height }}
+          className={`fixed flex items-center gap-2.5 pl-2.5 pr-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
+          style={{ top: tip.top, left: tip.left, height: tip.height }}
         >
           <span className={`app-icon-nav w-5 h-5 [&>*]:!w-5 [&>*]:!h-5 flex items-center justify-center shrink-0 ${active ? 'text-accent is-lit' : ''}`}>{icon}</span>
           {label}

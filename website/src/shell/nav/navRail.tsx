@@ -247,7 +247,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   own control, so a collapsed sidebar can always be expanded. */}
               {/* Checkpoint 98: a bare sidebar keeps only a logo brought back
                   into it, and no collapse button. */}
-              {!(bare && !logoShown) && <RailHeader effectiveCollapsed={railNarrow} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} noCollapse={bare} />}
+              {!(bare && !logoShown) && <RailHeader effectiveCollapsed={railNarrow} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} noCollapse={bare} lying={lyingRail} />}
               {/* Checkpoint 97: production's hairline under the expanded header (upstream navRail.tsx:197). */}
               {frame === 'production' && logoShown && !railNarrow && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
             </>

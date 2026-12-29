@@ -120,8 +120,11 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = f
             the rest of the row keeps its own pointer; a drag shows grabbing. */}
         {light && !collapsed && <GripVertical size={10} aria-hidden="true" data-testid="sidebar-light-grip" className="absolute -left-px top-1/2 -translate-y-1/2 z-10 text-muted opacity-0 group-hover/light:opacity-100 group-has-[:focus-visible]/light:opacity-100 cursor-grab" />}
         {/* While editing, the content moves right of the drag grip, so the grip
-            never touches the row's icon (the controls matter in edit mode). */}
-        <div data-column-row-content className={`w-full ${editing && !collapsed ? 'pl-3' : ''} ${live ? '[&_*]:pointer-events-none' : ''}`} {...(live ? { inert: '' } : {})}>
+            never touches the row's icon (the controls matter in edit mode).
+            Checkpoint 113 (cp112 test F2): the row gives back its right
+            padding instead, so the longest label ("Account and settings")
+            still shows in full, as in normal view. */}
+        <div data-column-row-content className={`w-full ${editing && !collapsed ? 'pl-3 [&_.nav-item]:!pr-0.5' : ''} ${live ? '[&_*]:pointer-events-none' : ''}`} {...(live ? { inert: '' } : {})}>
           {children}
         </div>
       </div>
