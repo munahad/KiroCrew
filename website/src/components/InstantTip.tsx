@@ -178,6 +178,13 @@ function flowFloor(el: HTMLElement): number | undefined {
  *  link's address in running text). Exported so tests advance exactly this. */
 export const OPEN_DELAY_MS = 100
 
+/** Design exploration (checkpoint 105): in the Compact layout every top-bar
+ *  icon names itself after the same ~0.5 s, its own tooltip included. Set by
+ *  shell/layout/hoverLabels.tsx; null elsewhere. */
+let compactBar: ((el: HTMLElement) => number | null) | null = null
+export function setCompactBarDelay(fn: ((el: HTMLElement) => number | null) | null): void { compactBar = fn }
+const compactBarDelay = (el: HTMLElement) => compactBar?.(el) ?? null
+
 /** How long after a touch pointer event on the anchor a `mouseenter` or
  *  `focus` there is read as the browser replaying that tap as mouse events,
  *  not as a real hover or tab stop. A tap sends its pointer events first and
@@ -471,7 +478,7 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
       timerRef.current = setTimeout(() => {
         timerRef.current = null
         if (anchorRef.current === el && el.isConnected) showFor(el)
-      }, openDelayMs)
+      }, compactBarDelay(el) ?? openDelayMs)
     },
     onMouseLeave: () => {
       pointerInRef.current = false

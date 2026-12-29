@@ -21,7 +21,8 @@
 import { useEffect, useState } from 'react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
-import { isWidgetItem, useLayoutEditing } from '../../lib/shellLayout'
+import { isLayoutEditing, isWidgetItem, useLayoutEditing } from '../../lib/shellLayout'
+import { setCompactBarDelay } from '../../components/InstantTip'
 import { useDragOnlyEditing } from './dragOnlyEdit'
 import { readPickedName } from './pickedTemplate'
 import { i18nT } from '../../i18n/t'
@@ -40,6 +41,12 @@ function namedAt(target: Element, cell: Element): HTMLElement | null {
 
 /** Icon only: the cell shows no words of its own. */
 const iconOnly = (cell: HTMLElement) => (cell.innerText || '').trim().length === 0
+
+const COMPACT_DELAY_MS = 500
+const isCompact = () => readPickedName() === i18nT('nav.layout_tb_tpl_compact')
+// Checkpoint 105: Compact's top-bar icons with their own tooltip (Back,
+// Forward, the readouts, the bell) wait the same ~0.5 s (components/InstantTip).
+setCompactBarDelay(el => (isCompact() && !isLayoutEditing() && el.closest('header.topbar-glass') ? COMPACT_DELAY_MS : null))
 
 export function HoverLabels() {
   const editing = useLayoutEditing()
@@ -106,9 +113,12 @@ export function HoverLabels() {
     if (editing) { if (!dragOnly) setTip(null); return }
     let held: HTMLElement | null = null
     let timer: number | undefined
+    const innerHeld = new Set<HTMLElement>()
     const release = () => {
       if (held?.dataset.hlTitle !== undefined) { held.setAttribute('title', held.dataset.hlTitle); delete held.dataset.hlTitle }
       held = null
+      for (const t of innerHeld) { if (t.dataset.hlTitle !== undefined) { t.setAttribute('title', t.dataset.hlTitle); delete t.dataset.hlTitle } }
+      innerHeld.clear()
     }
     const hide = () => { window.clearTimeout(timer); release(); setTip(null) }
 
@@ -116,9 +126,14 @@ export function HoverLabels() {
       const bar = target.closest<HTMLElement>('[data-bar-grid] [data-bar-item]')
       const row = bar ? null : target.closest<HTMLElement>('[data-column-row]')
       const cell = bar ?? (row && isWidgetItem(row.dataset.columnRow ?? '') ? row : null)
-      if (!cell || !iconOnly(cell)) { hide(); return }
+      // Checkpoint 105 (Compact): a top-bar icon inside a cell that also shows
+      // words (the Crews switcher's chevron, the readouts' System metrics)
+      // still names itself; elsewhere the whole cell must be icon only.
+      const compact = isCompact() && !!bar?.closest('header.topbar-glass')
+      if (!cell) { hide(); return }
       const named = namedAt(target, cell)
       if (!named) { hide(); return }
+      if (!(compact ? iconOnly(named) : iconOnly(cell))) { hide(); return }
       // Checkpoint 104 (cp101 test F4): a control with a tooltip of its own
       // (Back and Forward: HoverTip, linked by aria-describedby) shows only
       // that one, never ours beside it.
@@ -127,12 +142,16 @@ export function HoverLabels() {
       const title = named.dataset.hlTitle ?? named.getAttribute('title') ?? ''
       const text = name || title
       if (!text) { hide(); return }
-      // Hold the browser's tooltip back while ours shows.
+      // Hold the browser's tooltip back while ours shows: the named element's
+      // own title, and (checkpoint 105) any title inside the cell, such as a
+      // bar item's inner button.
       if (held !== named) { release(); if (named.hasAttribute('title')) { named.dataset.hlTitle = title; named.removeAttribute('title') }; held = named }
+      for (const t of cell.querySelectorAll<HTMLElement>('[title]')) { t.dataset.hlTitle = t.getAttribute('title') ?? ''; t.removeAttribute('title'); innerHeld.add(t) }
       const r = named.getBoundingClientRect()
       const inBottom = !!cell.closest('[data-bar-grid="bottom"]')
       const side: Tip['side'] = row ? 'right' : inBottom ? 'above' : 'below'
-      const status = name && title && title !== name ? title : undefined
+      // Compact names the icon only ("Your account", not its second name).
+      const status = !compact && name && title && title !== name ? title : undefined
       window.clearTimeout(timer)
       timer = window.setTimeout(() => setTip({
         text, status,
@@ -140,7 +159,7 @@ export function HoverLabels() {
         y: side === 'right' ? r.top + r.height / 2 : side === 'above' ? r.top - 6 : r.bottom + 6,
         side,
       // Checkpoint 104: Compact waits about 0.5 s (its spec, NN/g).
-      }), readPickedName() === i18nT('nav.layout_tb_tpl_compact') ? 500 : 250)
+      }), compact ? COMPACT_DELAY_MS : 250)
     }
     const over = (e: PointerEvent) => { if (e.target instanceof Element) show(e.target) }
     const focus = (e: FocusEvent) => { if (e.target instanceof Element && (e.target as HTMLElement).matches(':focus-visible')) show(e.target) }
@@ -154,7 +173,7 @@ export function HoverLabels() {
     window.addEventListener('focusin', focus)
     window.addEventListener('focusout', hide)
     window.addEventListener('pointerdown', hide, true)
-    window.addEventListener('keydown', key)
+    window.addEventListener('keydown', key, true)
     window.addEventListener('scroll', hide, true)
     return () => {
       hide()
@@ -163,7 +182,7 @@ export function HoverLabels() {
       window.removeEventListener('focusin', focus)
       window.removeEventListener('focusout', hide)
       window.removeEventListener('pointerdown', hide, true)
-      window.removeEventListener('keydown', key)
+      window.removeEventListener('keydown', key, true)
       window.removeEventListener('scroll', hide, true)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
