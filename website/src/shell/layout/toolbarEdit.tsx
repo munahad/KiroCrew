@@ -55,7 +55,7 @@ import { withBase } from '../../lib/basePath'
 import {
   FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, requestNewChat, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
   LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
-  useChromeDrag, useLayoutAnnouncement,
+  escapeOwnedByOverlay, useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
@@ -456,8 +456,16 @@ function useToolbarTip() {
     onFocus: (e: React.FocusEvent<HTMLElement>) => { if (e.currentTarget.matches(':focus-visible')) show(e.currentTarget) },
     onBlur: () => setTip(null),
   })
+  // Checkpoint 106: Escape hides it (WCAG 1.4.13) and goes no further.
+  useEffect(() => {
+    if (!tip) return
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setTip(null) }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [tip])
   const view = tip && (
     <div
+      data-escape-tip=""
       aria-hidden="true"
       className="pointer-events-none fixed z-[9999] -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md border border-border bg-card px-2.5 py-1 text-[13px] font-medium text-text shadow-lg"
       style={{ left: tip.x, top: tip.y }}
@@ -711,6 +719,8 @@ export function ToolbarEditBar() {
       const typing = t instanceof Element && !!t.closest('input, textarea, [contenteditable="true"]')
       if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented) {
         if (movingRef.current) return
+        // Checkpoint 106: an open tip, menu, list or dialog takes this Escape.
+        if (escapeOwnedByOverlay()) return
         // Checkpoint 99: Escape during a whole-bar drag cancels the drag only (barMove.tsx).
         if (document.documentElement.hasAttribute('data-bar-dragging')) return
         // Checkpoint 96: Escape closes Chat focused's open sidebar first.

@@ -76,6 +76,13 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
   }
   const hideTip = () => { setTip(null); tint(false) }
   useEffect(() => () => tint(false), []) // eslint-disable-line react-hooks/exhaustive-deps
+  // Checkpoint 106: Escape hides the tip (WCAG 1.4.13) and goes no further.
+  useEffect(() => {
+    if (!tip) return
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') hideTip() }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [tip]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const move = (to: WindowEdge) => {
     if (to === edge) return
@@ -179,6 +186,7 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
       {tip && !open && (
         <OverlayPortal>
           <div
+            data-escape-tip=""
             aria-hidden="true"
             className={`pointer-events-none fixed z-[9999] whitespace-nowrap rounded-md border border-border bg-card px-2.5 py-1 text-[13px] font-medium text-text shadow-lg ${side ? '-translate-y-1/2' : ''}`}
             style={{ left: tip.x, top: tip.y }}

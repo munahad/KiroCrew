@@ -41,7 +41,7 @@ import {
   updateRail, type RailGroup,
 } from '../../lib/railLayout'
 import {
-  SHELL_ITEM_MIME, CREW_BOARD_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  SHELL_ITEM_MIME, CREW_BOARD_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, FEATURE2_ITEM, IN_YOU_MENU, SAMPLE_EXTRA_IDS, isSampleExtra, FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, canRemove, placesOf, removeFromBars, STATUS_ITEM, TERMINAL_ITEM, isTwoPlaceItem, announceLayout, isWindowToggle, moveItem, readChromeDrag, resetShellLayout, escapeOwnedByOverlay, setLayoutEditing,
   setLayoutWindowLocked, setSearchStyle, useLayoutAnnouncement, useSearchStyle, useShellPlacement, zoneOf, type BarZone, type ShellZone,
 } from '../../lib/shellLayout'
 import { clearBarStyles, setBarStyle, setItemStyle, useBarStyle, useItemStyle } from '../../lib/barGrid'
@@ -212,7 +212,7 @@ export function LayoutEditPanel({ groups, hidden, meta }: {
     // Option 3's editor owns Escape (it may ask "Keep your changes?" first).
     // A control that handled Escape itself (the Add an item list closing)
     // marks it handled, and edit mode stays on.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !(readEditOption() === 'preview' && !phoneNow())) setLayoutEditing(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !escapeOwnedByOverlay() && !(readEditOption() === 'preview' && !phoneNow())) setLayoutEditing(false) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])

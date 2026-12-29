@@ -25,7 +25,7 @@ import {
 } from '../../lib/railLayout'
 import {
   HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, canRemove, announceLayout, isLayoutEditing, moveItem, removeFromBars, resetShellLayout,
-  setLayoutEditing, useChromeDrag, useLayoutAnnouncement, useLayoutEditing,
+  escapeOwnedByOverlay, setLayoutEditing, useChromeDrag, useLayoutAnnouncement, useLayoutEditing,
 } from '../../lib/shellLayout'
 import { clearBarStyles } from '../../lib/barGrid'
 import { BAR_GROUPS_EVENT, BAR_GROUPS_KEY } from '../../lib/barGroups'
@@ -308,7 +308,8 @@ export function DragOnlyBar() {
   useEffect(() => {
     if (!on) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented && !document.documentElement.hasAttribute('data-chat-focused-open')) setLayoutEditing(false)
+      // Checkpoint 106: not while a tip, menu, list or dialog is open; it takes the Escape.
+      if (e.key === 'Escape' && !readHeldItem() && !e.defaultPrevented && !document.documentElement.hasAttribute('data-chat-focused-open') && !escapeOwnedByOverlay()) setLayoutEditing(false)
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && removedStack.length) {
         const t = e.target
         if (t instanceof Element && t.closest('input, textarea, [contenteditable="true"]')) return

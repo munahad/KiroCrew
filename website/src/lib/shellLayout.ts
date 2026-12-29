@@ -596,6 +596,19 @@ let editing = false
 
 export function isLayoutEditing(): boolean { return editing }
 
+/** Checkpoint 106 (Muna): Escape closes the topmost open thing first. True
+ *  while a hover tip, a menu, a list or a dialog is open (they close on their
+ *  own Escape); only an Escape with none of them leaves edit mode or asks to
+ *  discard. A tip carries role="tooltip" or data-escape-tip. */
+export function escapeOwnedByOverlay(): boolean {
+  if (typeof document === 'undefined') return false
+  for (const el of document.querySelectorAll<HTMLElement>('[role="tooltip"], [data-escape-tip], [role="menu"], [role="dialog"], [data-escape-owner]')) {
+    const r = el.getBoundingClientRect()
+    if (r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden') return true
+  }
+  return false
+}
+
 /* Checkpoint 101: closing can wait for its motion (shell/layout/editMotion.ts). */
 let leaveDelay: (() => number) | null = null
 let leaveTimer = 0

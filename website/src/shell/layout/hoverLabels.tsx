@@ -92,6 +92,12 @@ export function HoverLabels() {
       const to = e.relatedTarget as Element | null
       if (!to || !to.closest('[data-layout-item], [data-bar-item], [data-column-row]')) hide()
     }
+    // Checkpoint 106: Escape hides the name (WCAG 1.4.13); the toolbar sees
+    // it open and does not cancel.
+    // Marked handled when a name was showing, so 1a's Escape (which may run
+    // after this one) does not also leave edit mode.
+    const key = (e: KeyboardEvent) => { if (e.key !== 'Escape') return; if (document.querySelector('[data-testid="hover-label"], [data-testid="edit-hover-label"]')) e.preventDefault(); hide() }
+    window.addEventListener('keydown', key)
     window.addEventListener('pointerover', over)
     window.addEventListener('pointerout', out)
     window.addEventListener('focusin', focus)
@@ -100,6 +106,7 @@ export function HoverLabels() {
     window.addEventListener('scroll', hide, true)
     return () => {
       hide()
+      window.removeEventListener('keydown', key)
       window.removeEventListener('pointerover', over)
       window.removeEventListener('pointerout', out)
       window.removeEventListener('focusin', focus)
@@ -195,6 +202,8 @@ export function HoverLabels() {
       <div
         role="tooltip"
         data-testid={editing ? 'edit-hover-label' : 'hover-label'}
+        // Checkpoint 106: an open name takes Escape before edit mode does.
+        data-escape-tip=""
         className="pointer-events-none fixed z-[9999] flex max-w-[320px] items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1 text-[13px] font-medium text-text shadow-lg"
         style={{ left: tip.x, top: tip.y, transform }}
       >
