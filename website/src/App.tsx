@@ -117,7 +117,7 @@ import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { ShellStatusBar } from './shell/statusbar/shellStatusBar'
-import { useAreaHasContent, useBarEdges, useBarHasContent, type BarKind, type WindowEdge, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
+import { barsOnEdge, useAreaHasContent, useBarEdges, useBarHasContent, useBarOrder, type BarKind, type WindowEdge, useLayoutEditing, useLayoutWindowLocked, setLayoutEditing, isWidgetItem, isWindowToggle, LOGO_ITEM, PROFILE_ITEM } from './lib/shellLayout'
 import { isFootItem, isHeaderId } from './lib/sidebarGrid'
 import { readPhoneDrawerOrder } from './shell/layout/phoneDrawerOrder'
 import { useBarItemMeta } from './shell/layout/shellItems'
@@ -531,28 +531,31 @@ export default function App() {
   const barEdges = useBarEdges()
   const edgesMoved = !isMobile && !bottomDock && !focusActive && !paneWithoutHeader
     && (barEdges.top !== 'top' || barEdges.sidebar !== 'left' || barEdges.bottom !== 'bottom')
-  const barAt = (e: WindowEdge) => (Object.keys(barEdges) as BarKind[]).find(k => barEdges[k] === e)
+  // Checkpoint 107 (Muna, "share the edge"): several bars may sit on one
+  // edge, stacked in their order (outer first: Office CommandBar.RowIndex).
+  // A bar not drawn now takes no track; an edge with none is empty and the
+  // page takes its room (Visual Studio docking: the frame holds what is docked).
+  const barOrder = useBarOrder()
   const barHidden = (k: BarKind) => (k === 'top' ? hideTop : k === 'sidebar' ? hideNav : !showBottomBar)
-  const edgeEmpty = (e: WindowEdge) => { const k = barAt(e); return !k || barHidden(k) }
+  const onEdge = (e: WindowEdge) => barsOnEdge(e, barEdges, barOrder).filter(k => !barHidden(k))
+  const edgeEmpty = (e: WindowEdge) => onEdge(e).length === 0
   const EDGE_AREA: Record<BarKind, string> = { top: 'topbar', sidebar: 'nav', bottom: 'status' }
-  const edgeArea = (e: WindowEdge) => { const k = barAt(e); return k ? EDGE_AREA[k] : '.' }
-  const edgeSize = (e: WindowEdge) => {
-    const k = barAt(e)
-    if (!k || barHidden(k)) return '0px'
-    const side = e === 'left' || e === 'right'
+  const barSize = (k: BarKind, side: boolean) => {
     if (k === 'top') return side ? '52px' : '42px'
     if (k === 'sidebar') return side ? `${railWidthFor({ isMobile, collapsed: effectiveCollapsed })}px` : 'auto'
-    return 'auto'
+    return side ? '52px' : 'auto'
   }
-  const movedGrid = edgesMoved ? {
-    gridTemplateAreas: [
-      Array(4).fill(edgeArea('top')).join(' '),
-      `${edgeArea('left')} content actbar ${edgeArea('right')}`,
-      Array(4).fill(edgeArea('bottom')).join(' '),
-    ].map(r => `"${r}"`).join(' '),
-    gridTemplateColumns: `${edgeSize('left')} minmax(0,1fr) auto ${edgeSize('right')}`,
-    gridTemplateRows: `${edgeSize('top')} minmax(0,1fr) ${edgeSize('bottom')}`,
-  } : null
+  const movedGrid = edgesMoved ? (() => {
+    const tops = onEdge('top'), bottoms = [...onEdge('bottom')].reverse()
+    const lefts = onEdge('left'), rights = [...onEdge('right')].reverse()
+    const cols = [...lefts.map(k => EDGE_AREA[k]), 'content', 'actbar', ...rights.map(k => EDGE_AREA[k])]
+    const full = (k: BarKind) => `"${cols.map(() => EDGE_AREA[k]).join(' ')}"`
+    return {
+      gridTemplateAreas: [...tops.map(full), `"${cols.join(' ')}"`, ...bottoms.map(full)].join(' '),
+      gridTemplateColumns: [...lefts.map(k => barSize(k, true)), 'minmax(0,1fr)', 'auto', ...rights.map(k => barSize(k, true))].join(' '),
+      gridTemplateRows: [...tops.map(k => barSize(k, false)), 'minmax(0,1fr)', ...bottoms.map(k => barSize(k, false))].join(' '),
+    }
+  })() : null
   const chromeLook = useChromeLook()
   const chromeA = !isMobile && !focusActive && chromeLook !== 'current' ? chromeLook : null
   // The You menu's Edit layout must work with the sidebar (whose rail usually

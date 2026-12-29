@@ -14,8 +14,8 @@
  *  - After a move: a live message ("Top bar moved to the left.") and focus
  *    back on the grip. Undo, Redo, Cancel and Save follow the layout stores
  *    (mc-bar-edges is one of them, dragOnlyEdit.tsx).
- * Two bars never share an edge: moving onto a taken edge swaps the two bars
- * (lib/shellLayout.ts moveBarTo).
+ * Checkpoint 107 (Muna, "share the edge"): a bar dropped on an edge that has
+ * a bar stacks with it there; nothing swaps (lib/shellLayout.ts moveBarTo).
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Check, GripHorizontal, GripVertical } from 'lucide-react'
@@ -27,7 +27,7 @@ import {
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { useEditOption } from '../../lib/editOption'
-import { announceLayout, moveBarTo, useBarEdges, useLayoutEditing, type BarKind, type WindowEdge } from '../../lib/shellLayout'
+import { announceLayout, barsOnEdge, moveBarTo, useBarEdges, useBarOrder, useLayoutEditing, type BarKind, type WindowEdge } from '../../lib/shellLayout'
 import { zoneLabel } from './barItems'
 import './barMove.css'
 
@@ -54,15 +54,17 @@ function thickness(bar: BarKind, side: boolean, el: Element | null): number {
 }
 
 function edgeName(e: WindowEdge): string { return i18nT(`nav.layout_bar_edge_${e}`) }
+const barName = (k: BarKind) => zoneLabel(k === 'top' ? 'top' : k === 'bottom' ? 'bottom' : 'sidebar')
 
 export function BarMoveGrip({ bar }: { bar: BarKind }) {
   const on = useBarMoveOn()
   const edges = useBarEdges()
+  useBarOrder()
   const edge = edges[bar]
   const side = isSideEdge(edge)
   const [open, setOpen] = useState(false)
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null)
-  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number; w: number; h: number; near: WindowEdge; shell: DOMRect } | null>(null)
+  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number; w: number; h: number; near: WindowEdge; shell: DOMRect; place: 'outer' | 'inner'; stack: number } | null>(null)
   const grip = useRef<HTMLButtonElement>(null)
   const ghost = useRef<HTMLDivElement>(null)
   const barEl = () => grip.current?.closest('[data-move-bar]') ?? null
@@ -84,10 +86,16 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
     return () => window.removeEventListener('keydown', esc)
   }, [tip]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const move = (to: WindowEdge) => {
-    if (to === edge) return
-    moveBarTo(bar, to)
-    announceLayout(i18nT('nav.layout_bar_moved', { bar: name, edge: edgeName(to).toLowerCase() }))
+  const move = (to: WindowEdge, place: 'outer' | 'inner' = 'outer') => {
+    const others = barsOnEdge(to).filter(k => k !== bar)
+    if (to === edge && !others.length) return
+    moveBarTo(bar, to, place)
+    // Checkpoint 107: on a shared edge, the message names the bar it now
+    // sits beside and on which side (WCAG 3.2.2: say what changed).
+    const near = others.length ? (place === 'outer' ? others[0] : others[others.length - 1]) : null
+    announceLayout(near
+      ? i18nT(place === 'outer' ? 'nav.layout_bar_moved_outside' : 'nav.layout_bar_moved_inside', { bar: name, edge: edgeName(to).toLowerCase(), other: barName(near).toLowerCase() })
+      : i18nT('nav.layout_bar_moved', { bar: name, edge: edgeName(to).toLowerCase() }))
     // The bar keeps its element; focus goes back to its grip once it is redrawn.
     requestAnimationFrame(() => requestAnimationFrame(() => grip.current?.focus()))
   }
@@ -117,6 +125,13 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
     const start = { x: e.clientX, y: e.clientY }
     let moved = false
     let near: WindowEdge = edge
+    let place: 'outer' | 'inner' = 'outer'
+    // Checkpoint 107: how deep the bars already on `e` reach in from the
+    // window's edge, so the drop can go outside them or inside them.
+    const stackDepth = (e: WindowEdge) => barsOnEdge(e).filter(k => k !== bar).reduce((sum, k) => {
+      const el = document.querySelector(`[data-move-bar="${k}"]`)?.getBoundingClientRect()
+      return el ? sum + (isSideEdge(e) ? el.width : el.height) : sum
+    }, 0)
     const nearest = (x: number, y: number, s: DOMRect): WindowEdge => {
       const d: [WindowEdge, number][] = [['top', y - s.top], ['bottom', s.bottom - y], ['left', x - s.left], ['right', s.right - x]]
       return d.sort((a, b) => a[1] - b[1])[0][0]
@@ -128,7 +143,13 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
       hideTip()
       const s = shellEl.getBoundingClientRect()
       near = nearest(ev.clientX, ev.clientY, s)
-      setDrag({ x: ev.clientX, y: ev.clientY, dx: start.x - r.left, dy: start.y - r.top, w: r.width, h: r.height, near, shell: s })
+      // On a shared edge the pointer picks the slot, as the docking guide's
+      // shaded area shows where it docks (Visual Studio): over the outer half
+      // of the bars there, outside them; else inside, next to the page.
+      const depth = stackDepth(near)
+      const d = near === 'top' ? ev.clientY - s.top : near === 'bottom' ? s.bottom - ev.clientY : near === 'left' ? ev.clientX - s.left : s.right - ev.clientX
+      place = depth > 0 && d < depth / 2 ? 'outer' : 'inner'
+      setDrag({ x: ev.clientX, y: ev.clientY, dx: start.x - r.left, dy: start.y - r.top, w: r.width, h: r.height, near, shell: s, place, stack: depth })
     }
     const end = (commit: boolean) => {
       window.removeEventListener('pointermove', onMove, true)
@@ -139,7 +160,7 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
       window.setTimeout(() => document.documentElement.removeAttribute('data-bar-dragging'), 0)
       setDrag(null)
       if (!moved) { if (commit) setOpen(true); return }
-      if (commit) move(near)
+      if (commit) move(near, place)
       else requestAnimationFrame(() => grip.current?.focus())
     }
     const onUp = () => end(true)
@@ -201,16 +222,21 @@ export function BarMoveGrip({ bar }: { bar: BarKind }) {
             {EDGES.map(x => {
               const s = drag.shell, G = 4
               const t = thickness(bar, isSideEdge(x), barEl())
-              const style = x === 'top' ? { left: s.left + G, top: s.top + G, width: s.width - 2 * G, height: t }
-                : x === 'bottom' ? { left: s.left + G, top: s.bottom - G - t, width: s.width - 2 * G, height: t }
-                  : x === 'left' ? { left: s.left + G, top: s.top + G, width: t, height: s.height - 2 * G }
-                    : { left: s.right - G - t, top: s.top + G, width: t, height: s.height - 2 * G }
               const lit = x === drag.near
+              // Checkpoint 107: on a shared edge the lit area sits where the
+              // bar will dock, outside or inside the bars there (Visual
+              // Studio's shaded docking area).
+              const o = G + (lit && drag.place === 'inner' ? drag.stack : 0)
+              const style = x === 'top' ? { left: s.left + G, top: s.top + o, width: s.width - 2 * G, height: t }
+                : x === 'bottom' ? { left: s.left + G, top: s.bottom - o - t, width: s.width - 2 * G, height: t }
+                  : x === 'left' ? { left: s.left + o, top: s.top + G, width: t, height: s.height - 2 * G }
+                    : { left: s.right - o - t, top: s.top + G, width: t, height: s.height - 2 * G }
               return (
                 <div
                   key={x}
                   data-edge-preview={x}
                   data-near={lit ? '' : undefined}
+                  data-place={lit && drag.stack > 0 ? drag.place : undefined}
                   className={`fixed rounded-lg border-2 transition-colors ${lit ? 'border-solid border-accent bg-accent-subtle/80' : 'border-dashed border-text/25 bg-transparent'}`}
                   style={style}
                 />

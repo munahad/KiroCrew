@@ -347,7 +347,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
-    const read = () => setBarWidth(standing ? 100000 : el.getBoundingClientRect().width)
+    // Checkpoint 107: standing on a side edge, the room is the bar's height.
+    const read = () => { const r = el.getBoundingClientRect(); setBarWidth(standing ? r.height : r.width) }
     read()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(read)
@@ -396,7 +397,29 @@ export function BarGrid({ zone, shell, renderStatus }: {
   // groups' padding). When what Done shows does not fit at those widths, a
   // few more items go into More, so chips never draw on top of each other
   // and Search stays inside Center. When it fits, the split is Done's.
-  const split = mode === 'view' ? viewSplit : (() => {
+  // Checkpoint 107: standing on a side edge (1c), the bar is one column of
+  // icons, as a tool window bar on a side is (JetBrains). Items wider than an
+  // icon (the Crews chips, search, the readouts) and items past the column's
+  // height go behind the bar's More, as an app bar's overflow menu does
+  // (Material top app bar: showAsAction ifRoom / never).
+  const standSplit = (): typeof viewSplit => {
+    const ICON = 36
+    const fits = Math.max(0, Math.floor((barWidth - ICON) / ICON))
+    let left = fits
+    const out = {} as typeof viewSplit
+    for (const g of BAR_GROUPS) {
+      const shownG: string[] = []
+      for (const id of visibleGroups[g]) {
+        // Measured widths are clamped while standing, so wide items are named.
+        const wide = id === REMOTE_ITEM || id === STATUS_ITEM || (id === SEARCH_ITEM && searchStyle !== 'icon') || (id === LOGO_ITEM && styleOf(id) !== 'icon') || guessItemWidth(id, styleOf(id) === 'icon') > 56
+        if (!wide && left > 0) { shownG.push(id); left-- }
+      }
+      out[g] = { shown: shownG, more: visibleGroups[g].filter(id => !shownG.includes(id)) }
+    }
+    out.tracks = viewSplit.tracks
+    return out
+  }
+  const split = standing && barWidth > 0 ? standSplit() : mode === 'view' ? viewSplit : (() => {
     const viewMore = BAR_GROUPS.some(g => viewSplit[g].more.length > 0)
     const s = splitOverflow({ left: viewSplit.left.shown, center: viewSplit.center.shown, right: viewSplit.right.shown }, widthOf, barWidth, viewMore ? { ...extra, right: extra.right + MORE_PX } : extra, 8, lastLanded(zone))
     for (const g of BAR_GROUPS) s[g] = { shown: s[g].shown, more: visibleGroups[g].filter(id => !s[g].shown.includes(id)) }

@@ -121,6 +121,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   const profilePlace = useProfilePlace()
   const logoShown = useLogoShown()
   const barEdges = useBarEdges()
+  // Checkpoint 107: lying on the top or bottom edge, the sidebar's rows are
+  // icons (a tool window bar's look, JetBrains), named on hover.
+  const railNarrow = effectiveCollapsed || (!isMobile && (barEdges.sidebar === 'top' || barEdges.sidebar === 'bottom'))
   // Checkpoint 98 (Muna): All in top bar's sidebar, brought back by an item,
   // holds only its items (pickedTemplate.ts).
   const bare = useBareAreas().sidebar && !isMobile
@@ -147,7 +150,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
       label={label ?? surfaceLabel(n)}
       icon={n.icon}
       active={!covered && navRowActive(n.path) && !(n.id === 'members' && openMateLit)}
-      collapsed={effectiveCollapsed && !expanded}
+      collapsed={railNarrow && !expanded}
       onClick={closeMobileNav}
       // The chat row, while chat is the page on screen, toggles the sessions
       // sidebar instead of navigating. Whether chat is STILL where the app is
@@ -167,7 +170,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           else navigate(n.path)
         }
         : undefined}
-      badge={<NavBadge navId={n.id} collapsed={effectiveCollapsed} appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} />}
+      badge={<NavBadge navId={n.id} collapsed={railNarrow} appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} />}
     />
   )
 
@@ -180,7 +183,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // Note 221: `expanded` is the More panel, which names every row even when
   // the sidebar is collapsed (Task Runner showed as a bare icon there).
   const renderAppRow = (n: Parameters<typeof renderNavRow>[0], expanded = false) => (
-    (!effectiveCollapsed || expanded) && !isMobile ? (
+    (!railNarrow || expanded) && !isMobile ? (
       <div className="relative group/approw [&>.nav-item]:pr-9">
         {renderNavRow(n, undefined, false, expanded)}
         <AppRowPopoutAction route={n.path} label={surfaceLabel(n)} active={navRowActive(n.path)} />
@@ -243,9 +246,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   own control, so a collapsed sidebar can always be expanded. */}
               {/* Checkpoint 98: a bare sidebar keeps only a logo brought back
                   into it, and no collapse button. */}
-              {!(bare && !logoShown) && <RailHeader effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} noCollapse={bare} />}
+              {!(bare && !logoShown) && <RailHeader effectiveCollapsed={railNarrow} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} showLogo={logoShown} noCollapse={bare} />}
               {/* Checkpoint 97: production's hairline under the expanded header (upstream navRail.tsx:197). */}
-              {frame === 'production' && logoShown && !effectiveCollapsed && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
+              {frame === 'production' && logoShown && !railNarrow && <div aria-hidden="true" className="h-px bg-border shrink-0 mb-[7px]" />}
             </>
           )}
           {/* Hairline under the expanded header (collapsed rail has none —
@@ -289,7 +292,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               defaultGroup={railDefaultGroup}
               // Note 91: Discover switched off in Settings closes up, no hole.
               skip={discoverInRail ? undefined : (id => id === 'apps')}
-              collapsed={effectiveCollapsed}
+              collapsed={railNarrow}
               meta={id => {
                 if (id === 'apps') return { label: i18nT('nav.discover'), icon: <Compass size={20} /> }
                 if (id === 'apps-library') return { label: i18nT('nav.library'), icon: <LayoutGrid size={20} /> }
@@ -314,7 +317,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
               isApp={id => !railDefaultIsStatic(id) && allAppGroup.some(a => a.id === id)}
               setAppPinned={(id, pinned) => { if (readAppNavHidden().has(id) === pinned) toggleAppNavHidden(id) }}
               renderItem={(id, label, covered, expanded = false) => {
-                const narrow = effectiveCollapsed && !expanded
+                const narrow = railNarrow && !expanded
                 // A window toggle in the sidebar (the terminal): a row in the column.
                 if (isWindowToggle(id)) return <SidebarTools shell={shell} collapsed={narrow} only={id} />
                 if (isWidgetItem(id)) return (
@@ -412,10 +415,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                   phone, Customize, Account & Settings and the links row. Outside
                   edit mode the account row is drawn here (the column skips it),
                   as production draws it. */}
-              {frame === 'production' && !bare && <ProductionFoot shell={shell} collapsed={effectiveCollapsed} withAccount={!layoutEditing && profilePlace === 'sidebar'} />}
+              {frame === 'production' && !bare && <ProductionFoot shell={shell} collapsed={railNarrow} withAccount={!layoutEditing && profilePlace === 'sidebar'} />}
               {/* Checkpoint 98: a bare sidebar draws no fixed foot; only an
                   Account & Settings brought back into it. */}
-              {frame === 'production' && bare && !layoutEditing && profilePlace === 'sidebar' && <ShellProfileMenu shell={shell} collapsed={effectiveCollapsed} />}
+              {frame === 'production' && bare && !layoutEditing && profilePlace === 'sidebar' && <ShellProfileMenu shell={shell} collapsed={railNarrow} />}
               {/* Design exploration: terminal, phone, feedback and focus mode
                   when Edit layout puts them in the sidebar. Status and "You"
                   are ordinary rows now, wherever they were placed above. */}

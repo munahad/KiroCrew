@@ -9,7 +9,7 @@
  * Drags are native, the same as the bars', so a row can go straight onto a bar
  * (layoutZones.tsx catches that drop) and a bar item can come back to any row.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { NavToggle } from './appRail'
@@ -63,6 +63,18 @@ const DEFAULT_PITCH = 34
  *  The row's own controls (option 1) sit beside the item element, not inside
  *  it, so each is its own Tab stop. `live`: edit mode is on, even where the
  *  rows cannot be edited (option 2's locked window): the content stays inert. */
+/* Checkpoint 107 (1c): the sidebar lying on the top or bottom edge lays its
+   rows out left to right: a row's "top" is its left, its "height" its width.
+   Its rows are icons, as a tool window bar's are (JetBrains), and what does
+   not fit goes to More, as an app bar's overflow menu does (Material). */
+const LyingContext = createContext(false)
+/** Where a row sits: down the column, or along the lying row. */
+export function rowBox(lying: boolean, top: number, height: number): CSSProperties {
+  return lying ? { left: top, top: 0, width: height, height: '100%' } : { top, height }
+}
+/** One lying row's width: an icon row (collapsed NavItem, 36 px) plus a gap. */
+const LYING_PITCH = 40
+
 function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = false, top, height, onDragStart, light, onLightPointerDown, onLightKey, children }: {
   id: string; label: string; editing: boolean; live: boolean; collapsed: boolean; chip: boolean; faded: boolean; top: number; height: number
   /** Note 180: just added past a fold that opened for it, briefly lit grey. */
@@ -75,11 +87,12 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = f
   children: ReactNode
 }) {
   const kbd = useLayoutItemProps(id, 'sidebar', label)
+  const lying = useContext(LyingContext)
   return (
     <div
       data-column-row={id}
-      className={`absolute inset-x-0 transition-[top] duration-150 motion-reduce:transition-none ${editing ? 'group/edit' : light ? 'group/light' : ''}`}
-      style={{ top, height }}
+      className={`absolute ${lying ? '' : 'inset-x-0'} transition-[top,left] duration-150 motion-reduce:transition-none ${editing ? 'group/edit' : light ? 'group/light' : ''}`}
+      style={rowBox(lying, top, height)}
     >
       {/* While editing `kbd` makes this a focusable button with its keyboard
           path (Space, arrows, Delete, Shift+F10); lint cannot see the spread role. */}
@@ -156,6 +169,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // (navRail.tsx drops the header's collapse button and the foot).
   const bare = useBareAreas().sidebar && !phone
   const barEdges = useBarEdges()
+  // Checkpoint 107: on the top or bottom edge the column lies down (one row).
+  const lying = !phone && ['top', 'bottom'].includes(barEdges.sidebar)
   const skip = bare ? (id: string) => isHeaderId(id) || (skipProp?.(id) ?? false) : skipProp
   // Window toggles placed in the sidebar (the terminal, by default) are drawn
   // in the column just above the foot rows, so "You" stays last, as in
@@ -202,6 +217,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   }, [idsKey])
 
   // How many rows fit in the sidebar's scroll frame, and how tall one is.
+  const lyingRef = useRef(false)
+  lyingRef.current = lying
   const [pitch, setPitch] = useState(DEFAULT_PITCH)
   const [frame, setFrame] = useState(0)
   const measureRef = useRef<() => void>(() => {})
@@ -210,6 +227,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     const parent = el?.closest<HTMLElement>('[data-sidebar-scroll]')
     if (!el || !parent) return
     const measure = () => {
+      // Checkpoint 107: lying on the top or bottom edge, the frame is the row's width.
+      if (lyingRef.current) { setFrame(parent.clientWidth); setPitch(LYING_PITCH); return }
       setFrame(parent.clientHeight)
       // Measure the TALLEST row's content, never the drag grip that edit mode
       // adds as each row's first child (13px). The first row is often a short
@@ -238,11 +257,8 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // it too.
     window.addEventListener('resize', measure)
     return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
-  }, [collapsed])
-  // Checkpoint 99: lying on the top or bottom edge the sidebar is one row
-  // (barMove.css), so every row is drawn and none goes to More.
-  const lying = !phone && ['top', 'bottom'].includes(barEdges.sidebar)
-  const n = lying ? Math.max(16, ids.length + 4) : frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
+  }, [collapsed, lying])
+  const n = frame > 0 ? Math.max(1, Math.floor(frame / pitch)) : Math.max(16, ids.length)
   // Note 90: a row taller than the pitch (Bots with its starred Bots under it)
   // takes the extra height, and the rows below move down by it, so nothing
   // overlaps. Measured each render, set only when it changed.
@@ -674,13 +690,14 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   }
 
   return (
-    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- a drop target; every move also has the panel's menu and Move up / Move down (WCAG 2.5.7)
+    <LyingContext.Provider value={lying}>
+    {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- a drop target; every move also has the panel's menu and Move up / Move down (WCAG 2.5.7) */}
     <div
       ref={ref}
       data-sidebar-column
       // Note 126: titles and row names cannot be text-selected.
       className={`relative select-none ${gridVars}`}
-      style={{ height }}
+      style={lying ? { width: height, height: LYING_PITCH } : { height }}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
@@ -728,7 +745,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
               more row, in the Tab order right after its last shown app (before
               the foot rows that share the group, such as Account & Settings). */}
           {[...columnIdsOf([g]).filter(shown), ...(g.id === APPS_GROUP_ID && foldShown ? [FOLD_ROW] : [])].sort((a, b) => at[a] - at[b]).map(id => (id === FOLD_ROW ? (
-            <div key={FOLD_ROW} data-testid="apps-fold" className="absolute inset-x-0 flex items-center" style={{ top: yOf(at[FOLD_ROW]), height: pitch - 2 }}>
+            <div key={FOLD_ROW} data-testid="apps-fold" className={`absolute ${lying ? '' : 'inset-x-0'} flex items-center`} style={rowBox(lying, yOf(at[FOLD_ROW]), pitch - 2)}>
               <NavToggle collapsed={collapsed} expanded={appsExpanded} hiddenCount={folded.length} onClick={toggleApps} dot={foldedBadge} />
             </div>
           ) : row(id)))}
@@ -740,7 +757,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         <FoldLine className={`absolute ${collapsed ? 'left-1 right-1' : 'left-3 right-1'}`} compact={collapsed} style={{ top: yOf(foldEditRow) - FOLD_GAP - 2, height: FOLD_GAP + 2 }} />
       )}
       {addRow >= 0 && (
-        <div className={`absolute inset-x-0 flex items-center ${collapsed ? 'justify-center' : 'pl-3'}`} style={{ top: yOf(addRow), height: pitch - 2 }}>
+        <div className={`absolute ${lying ? '' : 'inset-x-0'} flex items-center ${collapsed ? 'justify-center' : 'pl-3'}`} style={rowBox(lying, yOf(addRow), pitch - 2)}>
           <AreaAddButton zone="sidebar" onAdd={id => moveInto(id, 'sidebar', addRow)} />
         </div>
       )}
@@ -750,6 +767,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
         <SidebarMore ids={more} appIds={more.filter(id => appsItems.includes(id))} dot={more.some(id => appsItems.includes(id) && hasBadge(id))} top={yOf(moreRow)} height={pitch - 2} collapsed={collapsed} renderRow={renderOverflowRow} />
       )}
     </div>
+    </LyingContext.Provider>
   )
 }
 
@@ -767,6 +785,7 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
   /** Note 215: a hidden app has a badge. */
   dot?: boolean
 }) {
+  const lying = useContext(LyingContext)
   const [open, setOpen] = useState(false)
   const [box, setBox] = useState<{ left: number; top: number; bottom: number } | null>(null)
   const anchor = useRef<HTMLDivElement>(null)
@@ -793,7 +812,7 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
     return () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('keydown', esc); window.removeEventListener('resize', shut) }
   }, [open])
   return (
-    <div ref={anchor} data-testid="sidebar-more" className="absolute inset-x-0 flex items-center" style={{ top, height }}>
+    <div ref={anchor} data-testid="sidebar-more" className={`absolute ${lying ? '' : 'inset-x-0'} flex items-center`} style={rowBox(lying, top, height)}>
       {/* Note 178a: "More ›", no count, so it never reads like a section's Show more. */}
       <NavToggle collapsed={collapsed} expanded={open} hiddenCount={ids.length} onClick={toggle} moreLabel={{ text: i18nT('nav.sidebar_more_button'), title: i18nT('nav.sidebar_more_title') }} dot={dot} />
       {open && box && (

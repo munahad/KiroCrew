@@ -109,7 +109,10 @@ header.topbar[data-edge="right"],
   height: auto;
 }
 
-/* ── Sidebar on the top or bottom edge: one row ── */
+/* ── Sidebar on the top or bottom edge: one row ──
+   Checkpoint 107: sidebarColumn.tsx lays the rows out left to right itself
+   (icons, a JetBrains tool window bar's look); what does not fit goes to its
+   More (an app bar's overflow menu, Material). Here only the frame lies down. */
 nav.focus-chrome-rail[data-edge="top"],
 nav.focus-chrome-rail[data-edge="bottom"] {
   flex-direction: row !important;
@@ -129,49 +132,11 @@ nav[data-edge="top"] [data-sidebar-scroll],
 nav[data-edge="bottom"] [data-sidebar-scroll] {
   flex: 1 1 auto;
   min-width: 0;
-  overflow-x: auto !important;
-  overflow-y: hidden !important;
-  padding: 4px;
+  overflow: hidden !important;
+  padding: 2px 4px;
 }
-nav[data-edge="top"] [data-sidebar-scroll] > div,
-nav[data-edge="bottom"] [data-sidebar-scroll] > div,
 nav[data-edge="top"] [data-layout-zone="sidebar"],
-nav[data-edge="bottom"] [data-layout-zone="sidebar"] {
-  display: flex !important;
-  padding-bottom: 0 !important;
-}
-nav[data-edge="top"] [data-sidebar-column],
-nav[data-edge="bottom"] [data-sidebar-column] {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-  height: auto !important;
-}
-nav[data-edge="top"] [data-rail-group],
-nav[data-edge="bottom"] [data-rail-group] {
-  position: static !important;
-  display: contents !important;
-}
-nav[data-edge="top"] [data-sidebar-column] [data-column-row],
-nav[data-edge="bottom"] [data-sidebar-column] [data-column-row],
-nav[data-edge="top"] [data-sidebar-column] > div:not([data-rail-group]),
-nav[data-edge="bottom"] [data-sidebar-column] > div:not([data-rail-group]) {
-  position: relative !important;
-  inset: auto !important;
-  top: auto !important;
-  height: 36px !important;
-  width: max-content !important;
-  flex: none;
-}
-nav[data-edge="top"] [data-column-row] > *,
-nav[data-edge="bottom"] [data-column-row] > * {
-  position: relative !important;
-  inset: auto !important;
-  height: 100%;
-}
-nav[data-edge="top"] [data-column-row] .nav-item,
-nav[data-edge="bottom"] [data-column-row] .nav-item { width: auto; padding-right: 12px; }
+nav[data-edge="bottom"] [data-layout-zone="sidebar"] { padding-bottom: 0 !important; }
 nav[data-edge="top"] > div:last-child,
 nav[data-edge="bottom"] > div:last-child {
   display: flex;
@@ -183,7 +148,7 @@ nav[data-edge="bottom"] [data-production-foot] {
   flex-direction: row;
   align-items: center;
   width: auto;
-  gap: 8px;
+  gap: 4px;
 }
 nav[data-edge="top"] [data-production-foot] > div,
 nav[data-edge="bottom"] [data-production-foot] > div { max-height: none; }
