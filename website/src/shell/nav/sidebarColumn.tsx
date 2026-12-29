@@ -814,14 +814,25 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
   const lying = useContext(LyingContext)
   const row = (id: string) => editing && labelOf ? <MoreEditRow id={id} label={labelOf(id)}>{renderRow(id)}</MoreEditRow> : renderRow(id)
   const [open, setOpen] = useState(false)
-  const [box, setBox] = useState<{ left: number; top: number; bottom: number } | null>(null)
+  const [box, setBox] = useState<{ left?: number; right?: number; top: number; bottom: number } | null>(null)
   const anchor = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const toggle = () => {
     if (open) { setOpen(false); return }
     // Beside the whole sidebar (its <nav>), else beside the control itself.
     const nav = (anchor.current?.closest('nav') ?? anchor.current)?.getBoundingClientRect()
-    if (nav) setBox({ left: nav.right + 8, top: Math.max(8, nav.top), bottom: Math.max(8, window.innerHeight - nav.bottom) })
+    const a = anchor.current?.getBoundingClientRect()
+    // Checkpoint 111 (cp110 test F2): the panel opens toward the page, on
+    // whichever edge the sidebar is, and stays inside the window (a menu
+    // stays on screen: Material menus, "position"). On the right edge it
+    // opens to the sidebar's left; lying on the top or bottom, below or above.
+    const W = window.innerWidth, H = window.innerHeight, PANEL = 240
+    const edge = anchor.current?.closest('nav')?.getAttribute('data-edge') ?? 'left'
+    const x = Math.min(Math.max(8, a?.left ?? 8), W - PANEL - 8)
+    if (nav) setBox(edge === 'right' ? { right: Math.max(8, W - nav.left + 8), top: Math.max(8, nav.top), bottom: Math.max(8, H - nav.bottom) }
+      : edge === 'top' ? { left: x, top: Math.min(nav.bottom + 8, H - 160), bottom: 8 }
+        : edge === 'bottom' ? { left: x, top: 8, bottom: Math.min(H - nav.top + 8, H - 160) }
+          : { left: Math.min(nav.right + 8, W - PANEL - 8), top: Math.max(8, nav.top), bottom: Math.max(8, H - nav.bottom) })
     setOpen(true)
   }
   useEffect(() => {
@@ -855,7 +866,7 @@ function SidebarMore({ ids, appIds = [], dot = false, top, height, collapsed, re
             aria-label={i18nT('nav.sidebar_more_title')}
             data-testid="sidebar-more-panel"
             className="fixed z-[60] w-[240px] flex flex-col rounded-xl border border-border bg-bg-elevated shadow-lg overflow-hidden"
-            style={{ left: box.left, top: box.top, bottom: box.bottom }}
+            style={box}
             // Opening a row closes the panel (after the row has handled the click).
             onClick={e => { if (!editing && (e.target as Element).closest('a, button')) setTimeout(() => setOpen(false)) }}
           >

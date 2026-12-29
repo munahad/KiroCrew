@@ -175,7 +175,15 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
       setOpen(false)
     }
     window.addEventListener('pointerdown', away, true)
-    return () => window.removeEventListener('pointerdown', away, true)
+    // Checkpoint 111: Escape anywhere closes the open list (the topmost open
+    // thing) and puts focus back on its button, unless an item's own menu
+    // sits above it.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('[data-testid="layout-item-menu"]')) return
+      e.preventDefault(); e.stopPropagation(); setOpen(false); btn.current?.focus()
+    }
+    window.addEventListener('keydown', esc, true)
+    return () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('keydown', esc, true) }
   }, [open])
   // Nothing left behind More (an item was dragged out): it closes.
   useEffect(() => { if (ids.length === 0) setOpen(false) }, [ids.length])
@@ -245,6 +253,9 @@ function BarMore({ zone, sections, editing, meta, act, renderCell, renderWidget,
             role={asMenu ? 'menu' : 'group'}
             aria-label={label}
             data-testid={`bar-more-list-${zone}`}
+            // Checkpoint 111 (cp110 test F3): Escape closes this list first,
+            // not the edit session (escapeOwnedByOverlay, checkpoint 106).
+            data-escape-owner=""
             onKeyDown={onListKey}
             className={`fixed z-[83] flex min-w-[200px] max-w-[320px] flex-col gap-0.5 rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-xl ${drag.id !== null ? 'pointer-events-none opacity-60' : ''}`}
             // Note 149: under the ⋯ button, its right edge on the button's
