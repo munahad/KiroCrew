@@ -19,7 +19,7 @@ import { i18nT } from '../../i18n/t'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { editsOnWindow, noteRemoved, readEditOption, useEditOption } from '../../lib/editOption'
+import { editsOnWindow, noteRemoved, readEditOption, showsToolbar, useEditOption } from '../../lib/editOption'
 import {
   MATE_PIN_PREFIX, RAIL_LAYOUT_CHANGED_EVENT, RAIL_LAYOUT_KEY, SESSION_PIN_PREFIX, isEntityPin, removePin, updateRail,
 } from '../../lib/railLayout'
@@ -282,10 +282,12 @@ const UNDO_MS = 10_000
  *  where it was on Done (WCAG 2.4.3 Focus Order); every move, removal, add and
  *  Reset is read out through a live region (4.1.3 Status Messages). */
 export function DragOnlyBar() {
-  // Option 1 only: option 4 shows its toolbar instead (toolbarEdit.tsx).
+  // Checkpoint 114: off. 1a shows the one-row toolbar too (toolbarEdit.tsx);
+  // only 1a's own mark below stays. The bar's code is kept for the undo.
   const onWindow = useDragOnlyEditing()
   const option = useEditOption()
-  const on = onWindow && option === 'drag'
+  const mark1a = onWindow && option === 'drag'
+  const on = mark1a && !showsToolbar(option)
   const railWidth = useRailWidth()
   const announcement = useLayoutAnnouncement()
   const held = useHeldItem()
@@ -324,10 +326,10 @@ export function DragOnlyBar() {
   useEffect(() => { if (!on) clearRemovedStack() }, [on])
   // Checkpoint 97 (alignment spec A5): 1a's own mark, for its one-line sidebar.
   useEffect(() => {
-    if (!on) return
+    if (!mark1a) return
     document.documentElement.setAttribute('data-edit-1a', '')
     return () => document.documentElement.removeAttribute('data-edit-1a')
-  }, [on])
+  }, [mark1a])
   // Note 18: a drag (either drag system) is recorded when it ends, once the
   // drop has been applied: the item's spot from the drag's start is kept.
   const dragId = useChromeDrag().id

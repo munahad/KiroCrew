@@ -11,12 +11,14 @@
  * through it; Escape or a press outside closes it and focus returns.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, EyeOff, ListX, PanelBottom, PanelLeft, PanelTop, Settings2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, EyeOff, ListX, PanelBottom, PanelLeft, PanelTop, Plus, Settings2, Shapes, Type } from 'lucide-react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { barOrder, canStepInBar, stepInBar } from '../../lib/barGroups'
-import { canRemove, isLayoutEditing, placesOf, setLayoutEditing, type BarZone } from '../../lib/shellLayout'
+import { announceLayout, canRemove, isLayoutEditing, placesOf, setLayoutEditing, type BarZone } from '../../lib/shellLayout'
+import { readBarStyle, setBarStyle } from '../../lib/barGrid'
+import { openAddWindow } from './addDialog'
 import { zoneLabel } from './barItems'
 import { hideFromCanvas, layoutItemLabel } from './dragOnlyEdit'
 import { announceMoved, announceStep, groupMoves, moveInto } from './keyboardMove'
@@ -42,7 +44,14 @@ export function useBarContextMenu(zone: BarZone, editing: boolean) {
     const named = cell?.querySelector<HTMLElement>('[aria-label]')
     setAt({ zone, id, label: id ? named?.getAttribute('aria-label') ?? layoutItemLabel(id) : '', x, y, from: document.activeElement as HTMLElement | null })
   }
-  const props = editing ? {} : {
+  // Checkpoint 114: in edit mode an item keeps its own menu (keyboardMove.tsx);
+  // empty bar space opens this one, for the bar's own Show setting.
+  const props = editing ? {
+    onContextMenu: (e: MouseEvent<HTMLElement>) => {
+      if (e.defaultPrevented || (e.target as Element).closest('[data-bar-item], [data-layout-item]')) return
+      e.preventDefault(); open(e.target as Element, e.clientX, e.clientY)
+    },
+  } : {
     onContextMenu: (e: MouseEvent<HTMLElement>) => { e.preventDefault(); open(e.target as Element, e.clientX, e.clientY) },
     onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
       // An item's own menu (edit mode) took the key first.
@@ -83,8 +92,8 @@ function BarMenu({ at, close }: { at: At; close: () => void }) {
   const items: { key: string; text: string; icon: JSX.Element; run: () => void; divider?: boolean }[] = []
   if (at.id) {
     const id = at.id
-    if (canStepInBar(at.zone, id, -1)) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_move_left', { item: at.label }), run: () => { if (stepInBar(at.zone, id, -1)) announceStep(at.label, at.zone, at.zone, 'ArrowLeft') } })
-    if (canStepInBar(at.zone, id, 1)) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_move_right', { item: at.label }), run: () => { if (stepInBar(at.zone, id, 1)) announceStep(at.label, at.zone, at.zone, 'ArrowRight') } })
+    if (canStepInBar(at.zone, id, -1)) items.push({ key: 'left', icon: <ArrowLeft size={13} />, text: i18nT('nav.layout_menu_move_left'), run: () => { if (stepInBar(at.zone, id, -1)) announceStep(at.label, at.zone, at.zone, 'ArrowLeft') } })
+    if (canStepInBar(at.zone, id, 1)) items.push({ key: 'right', icon: <ArrowRight size={13} />, text: i18nT('nav.layout_menu_move_right'), run: () => { if (stepInBar(at.zone, id, 1)) announceStep(at.label, at.zone, at.zone, 'ArrowRight') } })
     for (const z of ['top', 'sidebar', 'bottom'] as const) {
       if (z === at.zone || !placesOf(id).includes(z)) continue
       const Icon = z === 'top' ? PanelTop : z === 'bottom' ? PanelBottom : PanelLeft
@@ -100,7 +109,21 @@ function BarMenu({ at, close }: { at: At; close: () => void }) {
   if (!at.id && barOrder(at.zone).filter(canRemove).length >= 2) {
     items.push({ key: 'remove-all', icon: <ListX size={13} />, text: i18nT('nav.layout_remove_all_from', { place: zoneLabel(at.zone) }), run: () => removeAllFrom(at.zone) })
   }
-  if (!isLayoutEditing()) items.push({ key: 'edit', icon: <Settings2 size={13} />, text: i18nT('nav.rail_customize'), run: () => setLayoutEditing(true), divider: items.length > 0 })
+  // Checkpoint 114 (bar-grid-icon-only-research.md): the bar's own Show
+  // setting, which every item in it follows until set on its own. In edit
+  // mode, on empty bar space.
+  if (!at.id && isLayoutEditing()) {
+    const icons = readBarStyle(at.zone) === 'icon'
+    items.push({ key: 'bar-style', icon: icons ? <Type size={13} /> : <Shapes size={13} />, text: i18nT(icons ? 'nav.layout_bar_show_labels' : 'nav.layout_bar_show_icons'), run: () => {
+      setBarStyle(at.zone, icons ? 'label' : 'icon')
+      announceLayout(i18nT(icons ? 'nav.layout_bar_now_labels' : 'nav.layout_bar_now_icons', { place: zoneLabel(at.zone) }))
+    } })
+  }
+  if (!isLayoutEditing()) {
+    // Checkpoint 114 (add-window-research.md 4c): add from the bar itself.
+    items.push({ key: 'add', icon: <Plus size={13} />, text: i18nT('nav.layout_add_item_menu'), run: () => openAddWindow(at.zone), divider: items.length > 0 })
+    items.push({ key: 'edit', icon: <Settings2 size={13} />, text: i18nT('nav.rail_customize'), run: () => setLayoutEditing(true) })
+  }
 
   // Nothing to offer (editing, and nothing here can go): no menu.
   if (items.length === 0) { queueMicrotask(close); return null }

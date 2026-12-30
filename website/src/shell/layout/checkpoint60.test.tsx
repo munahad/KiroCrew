@@ -152,8 +152,8 @@ describe('note 28 by keyboard: an app never steps below Terminal or "You"', () =
     render(<><Row /><LayoutItemKeyboard /></>)
     fireEvent.keyDown(document.querySelector(`[data-layout-item="${RN}"]`)!, { key: 'ContextMenu' })
     const menu = screen.getByTestId('layout-item-menu')
-    expect(within(menu).queryByText(i18nT('nav.layout_move_down', { item: 'Release Notes' }))).toBeNull()
-    expect(within(menu).getByText(i18nT('nav.layout_move_up', { item: 'Release Notes' }))).toBeTruthy()
+    expect(within(menu).queryByText(i18nT('nav.layout_menu_move_down'))).toBeNull()
+    expect(within(menu).getByText(i18nT('nav.layout_menu_move_up'))).toBeTruthy()
   })
 
   it('options 2 and 3: the list step stops at the last app', () => {
@@ -170,7 +170,7 @@ describe('note 28 by keyboard: an app never steps below Terminal or "You"', () =
     fireEvent.keyDown(chip, { key: 'ArrowDown' })
     expect([...document.querySelectorAll('[data-preview-zone="sidebar"] [data-preview-chip]')].map(x => x.getAttribute('data-preview-chip'))).toEqual(before)
     fireEvent.click(chip)
-    expect(within(screen.getByTestId('preview-chip-menu')).queryByText(i18nT('nav.layout_move_down', { item: 'Release Notes' }))).toBeNull()
+    expect(within(screen.getByTestId('preview-chip-menu')).queryByText(i18nT('nav.layout_menu_move_down'))).toBeNull()
   })
 })
 

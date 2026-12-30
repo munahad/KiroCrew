@@ -9,12 +9,15 @@ import { haptic } from '../../lib/haptic'
 import { i18nT } from '../../i18n/t'
 import {
   APPS_GROUP_ID, FALLBACK_GROUP_ID, applyVisibleOrder, commitRail, flattenRailGroups, isEntityPin, renameGroup, readRailLayout, removePin, resolveRailLayout, setRailLabel, updateRail,
-  useRailLayout, writeRailLayout, type RailGroup,
+  isUserSection, useRailLayout, writeRailLayout, type RailGroup,
 } from '../../lib/railLayout'
 import { SortableAppNavRow } from './appRail'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { ChevronRight } from 'lucide-react'
 import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
+import { SECTION_RENAME_EVENT, deleteSection, renameSection } from './sections'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
@@ -139,6 +142,36 @@ function GroupHeader({ group, first, collapsed, renaming = false, onRenamed }: {
   )
 }
 
+/** Checkpoint 114: a user section's ⋯ menu: Rename section, Delete section.
+ *  Always drawn (NN/g: not only on hover), muted. Presses stop here, so the
+ *  sidebar's drags never start from it. */
+function SectionMenuButton({ id, name }: { id: string; name: string }) {
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          draggable={false}
+          aria-label={i18nT('nav.rail_section_menu', { name })}
+          title={i18nT('nav.rail_section_menu', { name })}
+          onPointerDown={stop}
+          onMouseDown={stop}
+          onDragStart={e => { e.preventDefault(); e.stopPropagation() }}
+          data-testid={`section-menu-${id}`}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-none bg-transparent p-0 text-muted hover:bg-bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+        >
+          <MoreHorizontal size={14} aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="right" onMouseDown={stop} onPointerDown={stop}>
+        <DropdownMenuItem onSelect={() => renameSection(id)} data-testid="section-rename"><Pencil size={13} aria-hidden="true" />{i18nT('nav.rail_rename_section')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => deleteSection(id)} data-testid="section-delete"><Trash2 size={13} aria-hidden="true" />{i18nT('nav.rail_delete_section')}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /**
  * The layout-driven part of the rail: every group in the user's rail layout,
  * with its rows drag-reorderable within a group and across groups. `available`
@@ -245,10 +278,25 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
   const [appsExpanded, setAppsExpanded] = useAppsExpanded()
   // Design exploration: the group whose name is open for editing, if any.
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null)
+  // Checkpoint 114: a new section's name field is open; leaving it empty (or
+  // Escape) takes the new section away again (no source for that rule).
+  const freshSection = useRef<string | null>(null)
   const saveGroupName = useCallback((groupId: string, name: string | null) => {
     setRenamingGroup(null)
-    if (name !== null) commitRail(renameGroup(groups, groupId, name))
+    const fresh = freshSection.current === groupId
+    freshSection.current = null
+    if (name !== null && name.trim()) commitRail(renameGroup(groups, groupId, name))
+    else if (fresh) deleteSection(groupId, true)
   }, [groups])
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { id, fresh } = (e as CustomEvent<{ id: string; fresh: boolean }>).detail
+      if (fresh) freshSection.current = id
+      setRenamingGroup(id)
+    }
+    window.addEventListener(SECTION_RENAME_EVENT, on)
+    return () => window.removeEventListener(SECTION_RENAME_EVENT, on)
+  }, [])
   const labelOf = useCallback((id: string) => layout.labels?.[id], [layout.labels])
   const saveName = useCallback((id: string, name: string | null) => {
     setRenaming(null)
@@ -391,10 +439,12 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
                   </button>
                 )
                 : (
-                <div className="nav-section flex items-center pl-3 pr-1">
+                <div className="nav-section flex items-center pl-3 pr-1" data-rail-section={isUserSection(g.id) ? g.id : undefined}>
                   {renamingGroup === g.id
                     ? <GroupNameInput initial={g.title ?? ''} onSave={name => saveGroupName(g.id, name)} onCancel={() => saveGroupName(g.id, null)} />
-                    : <span title={groupTitle(g)} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>}
+                    : <span title={groupTitle(g)} className="min-w-0 flex-1 text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>}
+                  {/* Checkpoint 114: a user section's own ⋯ (DAE SidebarGroupAction). */}
+                  {isUserSection(g.id) && renamingGroup !== g.id && <SectionMenuButton id={g.id} name={groupTitle(g)} />}
                 </div>
               )}
           </div>

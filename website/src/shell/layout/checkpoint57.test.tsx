@@ -39,7 +39,8 @@ afterEach(() => {
 })
 
 describe('note 16: option 1 Undo lists every removal', () => {
-  it('reads "N removed · Undo ▾" and restores one in the middle on its own', () => {
+  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
+  it.skip('reads "N removed · Undo ▾" and restores one in the middle on its own', () => {
     setEditOption('drag')
     act(() => setLayoutEditing(true))
     render(<DragOnlyBar />)
@@ -179,7 +180,7 @@ describe('note 21: Move up / down in the item menus', () => {
     act(() => setLayoutEditing(true))
     column1()
     fireEvent.contextMenu(document.querySelector('[data-layout-item="a"]')!)
-    act(() => { fireEvent.click(within(screen.getByTestId('layout-item-menu')).getByText(i18nT('nav.layout_move_down', { item: 'Item a' }))) })
+    act(() => { fireEvent.click(within(screen.getByTestId('layout-item-menu')).getByText(i18nT('nav.layout_menu_move_down'))) })
     expect(readSidebarRows().a).toBeGreaterThan(readSidebarRows().b ?? 0)
     expect(drawnOrder().filter(x => x === 'a' || x === 'b')).toEqual(['b', 'a'])
   })

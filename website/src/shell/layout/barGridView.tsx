@@ -625,7 +625,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
     }
     if (lineAt >= others.length) out.push(<GroupDropLine key="line" />)
     // "+" (option 1): where a click adds, the end of this bar's add group.
-    if (dragOnly && !bare && drag.id === null && g === ADD_GROUP[zone]) {
+    // Checkpoint 114 (Muna): none at the top bar's right end any more.
+    if (dragOnly && !bare && drag.id === null && g === ADD_GROUP[zone] && zone !== 'top') {
       out.push(<AreaAddButton key="add" zone={zone} onAdd={id => placeInGroup(zone, id)} className="shrink-0" />)
     }
     if (moreBtn) out.push(moreBtn)
@@ -644,11 +645,8 @@ export function BarGrid({ zone, shell, renderStatus }: {
                 : 'outline-dashed outline-1 outline-text/40 -outline-offset-1'}` : ''}`}
       >
         {out}
-        {/* Note 152: option 1, like option 3's drawing: an empty group says
-            "Drop here" inside its own box (beside "+" in the add group). */}
-        {editing && dragOnly && !bare && empty && !moreBtn && lineAt < 0 && (
-          <span aria-hidden="true" className="pointer-events-none min-w-0 flex-1 truncate text-center text-[10px] text-muted">{i18nT('nav.layout_preview_drop_here')}</span>
-        )}
+        {/* Checkpoint 114 (Muna): no "Drop here" words; an empty group shows
+            as a drop target by its look (its dashed box) only. */}
         {/* The group's name, only while something is being dragged. */}
         {dragging && (
           <span

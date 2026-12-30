@@ -1,12 +1,14 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Pencil, PinOff, RotateCcw, Settings2 } from 'lucide-react'
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, FolderInput, FolderPlus, Pencil, PinOff, Plus, RotateCcw, Settings2, Trash2 } from 'lucide-react'
 
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from '../../components/ui/context-menu'
 import { i18nT } from '../../i18n/t'
-import type { RailGroup } from '../../lib/railLayout'
-import { canRemove } from '../../lib/shellLayout'
+import { fitsSection, isEntityPin, isUserSection, type RailGroup } from '../../lib/railLayout'
+import { canRemove, useLayoutEditing } from '../../lib/shellLayout'
+import { openAddWindow } from '../layout/addDialog'
+import { deleteSection, moveItemToSection, newSection, renameSection } from './sections'
 import { canLightStep, canMoveToSectionEnd, lightStep, moveToSectionEnd } from '../../lib/sidebarGrid'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange } from '../layout/addToSidebar'
@@ -27,6 +29,11 @@ export function groupTitle(g: RailGroup): string {
 function railItemAt(target: EventTarget | null): string | null {
   if (!(target instanceof Element)) return null
   return target.closest('[data-rail-item]')?.getAttribute('data-rail-item') ?? null
+}
+/** Checkpoint 114: the user section whose title a right-click landed on. */
+function sectionAt(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null
+  return target.closest('[data-rail-section]')?.getAttribute('data-rail-section') ?? null
 }
 
 /**
@@ -50,6 +57,8 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
   children: ReactNode
 }) {
   const [target, setTarget] = useState<string | null>(null)
+  const [section, setSection] = useState<string | null>(null)
+  const editing = useLayoutEditing()
   // Rename opens a field that takes focus; the menu must not take it back on close.
   const keepFocus = useRef(false)
   const from = target ? groups.find(g => g.items.includes(target)) : undefined
@@ -64,12 +73,14 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <div onContextMenuCapture={e => setTarget(railItemAt(e.target))} className="contents">{children}</div>
+        <div onContextMenuCapture={e => { setTarget(railItemAt(e.target)); setSection(sectionAt(e.target)) }} className="contents">{children}</div>
       </ContextMenuTrigger>
       <ContextMenuContent onCloseAutoFocus={e => { if (keepFocus.current) { keepFocus.current = false; e.preventDefault() } }}>
         {target && from && (
           <>
-            <ContextMenuItem onSelect={() => { keepFocus.current = true; onRename(target) }}><Pencil size={14} />{i18nT('nav.rail_rename')}</ContextMenuItem>
+            {/* Checkpoint 114: built-in parts keep their names; only a pinned
+                session or bot gets a sidebar name of its own. */}
+            {isEntityPin(target) && <ContextMenuItem onSelect={() => { keepFocus.current = true; onRename(target) }}><Pencil size={14} />{i18nT('nav.rail_rename')}</ContextMenuItem>}
             {isRenamed(target) && (
               <ContextMenuItem onSelect={() => onResetName(target)}><RotateCcw size={14} />{i18nT('nav.rail_reset_name')}</ContextMenuItem>
             )}
@@ -98,11 +109,40 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
                 return moveToSectionEnd(groups, target, 'bottom')
               })}><ArrowDownToLine size={14} />{i18nT('nav.rail_move_section_bottom')}</ContextMenuItem>
             )}
+            {/* Checkpoint 114: a pinned session or bot moves between sections. */}
+            {fitsSection(target) && <SectionMoves id={target} groups={groups} />}
             <ContextMenuSeparator />
           </>
         )}
-        <ContextMenuItem onSelect={onCustomize}><Settings2 size={14} />{i18nT('nav.rail_customize')}</ContextMenuItem>
+        {!target && section && (
+          <>
+            <ContextMenuItem onSelect={() => renameSection(section)}><Pencil size={14} />{i18nT('nav.rail_rename_section')}</ContextMenuItem>
+            <ContextMenuItem onSelect={() => deleteSection(section)}><Trash2 size={14} />{i18nT('nav.rail_delete_section')}</ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
+        <ContextMenuItem onSelect={() => newSection()}><FolderPlus size={14} />{i18nT('nav.rail_new_group')}</ContextMenuItem>
+        {/* Checkpoint 114 (add-window-research.md 4c): add from the sidebar itself. */}
+        {!editing && <ContextMenuItem onSelect={() => openAddWindow('sidebar')}><Plus size={14} />{i18nT('nav.layout_add_item_menu')}</ContextMenuItem>}
+        {!editing && <ContextMenuItem onSelect={onCustomize}><Settings2 size={14} />{i18nT('nav.rail_customize')}</ContextMenuItem>}
       </ContextMenuContent>
     </ContextMenu>
+  )
+}
+
+/** Checkpoint 114: "Move to <section>" for each other section, "Move to main
+ *  list" when in one, and "Move to new section". One section at a time. */
+function SectionMoves({ id, groups }: { id: string; groups: readonly RailGroup[] }) {
+  const sections = groups.filter(g => isUserSection(g.id))
+  const inSection = sections.find(g => g.items.includes(id))
+  return (
+    <>
+      <ContextMenuSeparator />
+      {sections.filter(g => g !== inSection).map(g => (
+        <ContextMenuItem key={g.id} onSelect={() => moveItemToSection(id, g.id)}><FolderInput size={14} />{i18nT('nav.rail_move_to_section', { name: groupTitle(g) })}</ContextMenuItem>
+      ))}
+      {inSection && <ContextMenuItem onSelect={() => moveItemToSection(id, null)}><FolderInput size={14} />{i18nT('nav.rail_move_to_main')}</ContextMenuItem>}
+      <ContextMenuItem onSelect={() => newSection(id)}><FolderPlus size={14} />{i18nT('nav.rail_move_to_new_section')}</ContextMenuItem>
+    </>
   )
 }

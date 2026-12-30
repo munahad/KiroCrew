@@ -544,8 +544,14 @@ export const BAR_EDGES_EVENT = 'mc:bar-edges-changed'
 const EDGES: readonly WindowEdge[] = ['top', 'bottom', 'left', 'right']
 const BAR_KINDS: readonly BarKind[] = ['top', 'sidebar', 'bottom']
 interface StoredEdges { edges: BarEdges; order: BarKind[]; beside: BarKind[] }
+/** Checkpoint 114 (Muna): 1c's whole-bar moves are off. Every bar is drawn on
+ *  its fixed edge and a stored move is ignored. The moves' code stays, so
+ *  turning this back on is the undo.
+ *  shortcut: off by a flag, not removed; delete the code if it stays off. */
+export const BAR_MOVES_ON = false
 function readStored(): StoredEdges {
   const fallback = { edges: DEFAULT_BAR_EDGES, order: [...BAR_KINDS], beside: [] }
+  if (!BAR_MOVES_ON) return fallback
   try {
     const v = JSON.parse(safeGetItem(BAR_EDGES_KEY) ?? 'null') as (Partial<BarEdges> & { order?: unknown; beside?: unknown }) | null
     if (!v) return fallback

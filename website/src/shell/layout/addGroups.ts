@@ -50,3 +50,25 @@ export function groupForAdd<T extends Groupable>(items: readonly T[], query: str
   }
   return out
 }
+
+/** Checkpoint 114 (docs/add-window-research.md, 4b): the Add window's own
+ *  groups, in sentence case: Bots first (Molly's case, no source), then
+ *  Recent sessions, Apps, and Features, which merges Tools and Pages (the
+ *  word "Features" has no source). Same search and session cut as above. */
+export type AddWindowGroup = 'bots' | 'sessions' | 'apps' | 'features'
+const WINDOW_ORDER: readonly AddWindowGroup[] = ['bots', 'sessions', 'apps', 'features']
+export function groupForAddWindow<T extends Groupable>(items: readonly T[], query: string): { group: AddWindowGroup; title: string; items: T[] }[] {
+  const q = query.trim()
+  const byGroup = new Map(groupForAdd(items, query).map(s => [s.group, s] as const))
+  const out: { group: AddWindowGroup; title: string; items: T[] }[] = []
+  for (const g of WINDOW_ORDER) {
+    if (g === 'features') {
+      const list = [...(byGroup.get('tools')?.items ?? []), ...(byGroup.get('pages')?.items ?? [])].sort((a, b) => compareText(a.label, b.label))
+      if (list.length) out.push({ group: g, title: i18nT('nav.layout_cat_features'), items: list })
+      continue
+    }
+    const s = byGroup.get(g)
+    if (s) out.push({ group: g, title: g === 'sessions' && !q ? i18nT('nav.layout_recent_sessions') : s.title, items: s.items })
+  }
+  return out
+}

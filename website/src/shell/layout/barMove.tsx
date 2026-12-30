@@ -32,7 +32,7 @@ import {
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { i18nT } from '../../i18n/t'
 import { useEditOption } from '../../lib/editOption'
-import { announceLayout, barRowsOnEdge, barsOnEdge, moveBarTo, useBarBeside, useBarEdges, useBarOrder, useLayoutEditing, type BarKind, type BarPlace, type WindowEdge } from '../../lib/shellLayout'
+import { BAR_MOVES_ON, announceLayout, barRowsOnEdge, barsOnEdge, moveBarTo, useBarBeside, useBarEdges, useBarOrder, useLayoutEditing, type BarKind, type BarPlace, type WindowEdge } from '../../lib/shellLayout'
 import { zoneLabel } from './barItems'
 import './barMove.css'
 
@@ -44,7 +44,8 @@ export function useBarMoveOn(): boolean {
   const option = useEditOption()
   const editing = useLayoutEditing()
   const phone = useIsMobile()
-  return option === 'quiet' && editing && !phone
+  // Checkpoint 114 (Muna): whole-bar moves are off; bars stay on their edges.
+  return BAR_MOVES_ON && option === 'quiet' && editing && !phone
 }
 
 /** How thick `bar` is on an edge, for the drop previews. */

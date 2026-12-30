@@ -132,10 +132,11 @@ import { HoverLabels } from './shell/layout/hoverLabels'
 import { DragGhost } from './shell/layout/dragGhost'
 import { DragOnlyBar, PageHideZone, usePageStandIn } from './shell/layout/dragOnlyEdit'
 import { ToolbarEditBar, usePickedTemplateHides } from './shell/layout/toolbarEdit'
+import { AddWindowHost } from './shell/layout/addDialog'
 import { editsOnWindow, useEditOption } from './lib/editOption'
 import { QuietEditLayer } from './shell/layout/quietEdit'
 import { ChatFocusedLauncher } from './shell/layout/chatFocused'
-import { LayoutItemKeyboard } from './shell/layout/keyboardMove'
+import { LayoutItemKeyboard, moveInto } from './shell/layout/keyboardMove'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
 import { FOCUSABLE, useDialogFocusTrap } from './hooks/useDialogFocusTrap'
@@ -1314,6 +1315,8 @@ export default function App() {
       {!isMobile && <DragGhost />}
       {!isMobile && !focusActive && <DragOnlyBar />}
       {!isMobile && !focusActive && <ToolbarEditBar />}
+      {/* Checkpoint 114: the Add window a bar's right-click menu opens outside edit mode. */}
+      {!isMobile && !focusActive && <AddWindowHost onAdd={(id, z) => moveInto(id, z, 'end')} />}
       {/* Checkpoint 66 (note 38): "Added to sidebar · Undo" after a menu's Add to sidebar. */}
       <SidebarAddedNotice />
       {!isMobile && !focusActive && <LayoutItemKeyboard />}

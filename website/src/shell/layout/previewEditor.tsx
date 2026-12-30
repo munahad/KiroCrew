@@ -636,10 +636,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
             lit ? 'bg-text/10 outline outline-1 outline-text/45 -outline-offset-1' : 'outline-dashed outline-1 outline-text/20 -outline-offset-1'}`}
         >
           {out}
-          {/* Note 130: an empty group says so inside its own box. */}
-          {list.length === 0 && !moreChip && lineAt < 0 && (
-            <span className="pointer-events-none flex-1 truncate text-center text-[10px] text-muted">{i18nT('nav.layout_preview_drop_here')}</span>
-          )}
+          {/* Checkpoint 114: an empty group shows by its box, no "Drop here" words. */}
           {/* Note 110: the Left/Center/Right names are read by screen readers
               (role="group" aria-label above), not drawn as words on the bar. */}
         </div>
@@ -732,7 +729,7 @@ export function PreviewEditor({ candidates, columnOf, categoryLabel, repeated, g
         <h3 id="preview-palette-title" className="m-0 px-1 text-[13px] font-semibold text-text">
           {i18nT('nav.layout_zone_none')} <span className="font-normal text-muted">{notShown.length}</span>
         </h3>
-        <p className="m-0 mt-0.5 mb-2 px-1 text-[12px] text-muted">{paletteOver ? i18nT('nav.layout_preview_palette_drop') : i18nT('nav.layout_preview_palette_hint')}</p>
+        <p className="m-0 mt-0.5 mb-2 px-1 text-[12px] text-muted">{i18nT('nav.layout_preview_palette_hint')}</p>
         <label className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-text/50">
           <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
           <input

@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { normalize } from './barGrid'
-import { FALLBACK_GROUP_ID, applyVisibleOrder, isDemoApp, readRailLayout, writeRailLayout, type RailGroup } from './railLayout'
+import { APPS_GROUP_ID, FALLBACK_GROUP_ID, applyVisibleOrder, fitsSection, isDemoApp, isUserSection, readRailLayout, writeRailLayout, type RailGroup } from './railLayout'
 import { NOTIFY_ITEM, PROFILE_ITEM, SAMPLE_EXTRA_APPS, STATUS_ITEM, isWindowToggle, readShellPlacement } from './shellLayout'
 import { isAppNavId } from '../appNotificationBadges'
 
@@ -311,9 +311,56 @@ export function regroupFlat(flat: readonly string[], groups: readonly RailGroup[
   return out
 }
 
-/** Save the column's current order as the rail layout's groups. */
+/** Save the column's current order as the rail layout's groups.
+ *  Checkpoint 114: a user section holds pinned sessions and bots only. A
+ *  built-in row that lands inside one is put just above that section's title
+ *  instead, so it stays in the list above it (no source for the spot). */
 export function commitColumn(groups: readonly RailGroup[], ids: readonly string[], rows: Rows = readSidebarRows()): void {
-  writeRailLayout(applyVisibleOrder(readRailLayout(), regroupFlat(columnOrder(ids, rows), groups)))
+  let next = regroupFlat(columnOrder(ids, rows), groups)
+  for (let pass = 0; pass < 4; pass++) {
+    const bad = next.flatMap(g => (isUserSection(g.id) ? g.items.filter(id => !fitsSection(id) && !isSidebarFoot(id) && !isWindowToggle(id)).map(id => [id, g.id] as const) : []))
+    if (bad.length === 0) break
+    const stored = readSidebarRows()
+    let cur: Rows = { ...stored, ...rows }
+    for (const [id, gid] of bad) {
+      const head = resolveColumn(ids, cur, rowCount)[headerId(gid)]
+      if (head === undefined) continue
+      const placed = pushAsideInColumn(ids, cur, rowCount, id, head)
+      for (const x of Object.keys(placed)) if (x !== id && FOOT.has(x) && !(x in stored)) delete placed[x]
+      cur = { ...cur, ...placed }
+    }
+    writeSidebarRows(cur)
+    rows = cur
+    next = regroupFlat(columnOrder(ids, rows), groups)
+  }
+  writeRailLayout(applyVisibleOrder(readRailLayout(), next))
+}
+
+/** Checkpoint 114: put `id` (a pinned session or bot) at the end of section
+ *  `sectionId`, or at the end of the main list for `null`, by its row: the
+ *  column decides membership. */
+export function moveToSection(groups: readonly RailGroup[], id: string, sectionId: string | null): void {
+  const ids = columnIdsOf(groups)
+  const all = ids.includes(id) ? ids : [...ids, id]
+  const at = resolveColumn(all, readSidebarRows(), rowCount)
+  const target = sectionId ?? FALLBACK_GROUP_ID
+  const g = groups.find(x => x.id === target)
+  if (!g) return
+  const mine = g.items.filter(x => x !== id && !isSidebarFoot(x) && !isWindowToggle(x))
+  const head = hasHeader(g) ? at[headerId(g.id)] : -1
+  const row = Math.max(head, ...mine.map(x => at[x] ?? -1)) + 1
+  commitColumn(groups, all, placeInSidebar(all, id, row))
+}
+
+/** Checkpoint 114: give a new section's title its row, where the Apps title
+ *  is now (Apps moves down one), or after the last row without Apps. */
+export function placeSectionTitle(groups: readonly RailGroup[], sectionId: string): void {
+  const ids = columnIdsOf(groups)
+  const at = resolveColumn(ids, readSidebarRows(), rowCount)
+  const apps = groups.find(g => g.id === APPS_GROUP_ID)
+  const others = ids.filter(x => x !== headerId(sectionId) && !FOOT.has(x) && !isWindowToggle(x))
+  const row = apps && hasHeader(apps) ? at[headerId(apps.id)] : Math.max(-1, ...others.map(x => at[x] ?? -1)) + 1
+  commitColumn(groups, ids, placeInSidebar(ids, headerId(sectionId), row))
 }
 
 /** Move a column row one step up (-1) or down (+1), pushing a neighbour aside.

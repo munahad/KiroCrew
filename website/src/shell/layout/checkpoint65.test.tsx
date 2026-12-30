@@ -97,7 +97,8 @@ describe('note 18: Undo for moves in option 1', () => {
     expect(readRemovedStack()).toHaveLength(0)
   })
 
-  it('shows "<item> moved · Undo", and Cmd/Ctrl+Z undoes it', () => {
+  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
+  it.skip('shows "<item> moved · Undo", and Cmd/Ctrl+Z undoes it', () => {
     edit()
     render(<DragOnlyBar />)
     const label = layoutItemLabel(SEARCH_ITEM)

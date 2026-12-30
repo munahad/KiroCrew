@@ -67,8 +67,8 @@ export const isDemoApp = (id: string) => (DEMO_APP_IDS as readonly string[]).inc
 export const DEFAULT_RAIL_LAYOUT: RailLayout = {
   version: RAIL_LAYOUT_VERSION,
   // Production Crew (checkpoint 54): the pages, then the shipped "Apps" label
-  // with Discover, Library and two sample pinned apps. Users cannot make
-  // sections; the Apps label is the only one.
+  // with Discover, Library and two sample pinned apps. Checkpoint 114: users
+  // can add their own sections (SECTION_PREFIX) for pinned sessions and bots.
   groups: [
     { id: 'workspace', items: ['chat', 'members', 'schedule', 'artifacts'] },
     { id: APPS_GROUP_ID, items: ['apps', 'apps-library', ...DEMO_APP_IDS] },
@@ -182,14 +182,40 @@ export function applyVisibleOrder(stored: RailLayout, visible: readonly RailGrou
   return { ...stored, version: RAIL_LAYOUT_VERSION, groups }
 }
 
-/** Round 1: no user sections. Every group's rows, in order, as ONE untitled
- *  list (the base group), except the shipped Apps label's group, which keeps
- *  its place and title. Stored groups are folded in on the next write. */
+/** Checkpoint 114 (Muna, docs/sidebar-sections-research.md and
+ *  sidebar-sections-contents-research.md): sections the user makes. Their
+ *  ids start with this; the shipped groups (the main list, Apps) never do. */
+export const SECTION_PREFIX = 'section-'
+export const isUserSection = (groupId: string) => groupId.startsWith(SECTION_PREFIX)
+/** What a user section may hold: pinned sessions and pinned bots only. Built-in
+ *  pages, apps and widgets stay in the main list. */
+export const fitsSection = (id: string) => isEntityPin(id)
+
+/** Every group's rows as the main list (the base group), except the shipped
+ *  Apps label's group and the user's own sections, which keep their place and
+ *  title. Checkpoint 114: a user section keeps only pinned sessions and bots;
+ *  anything else listed in one goes to the main list. Stored groups are
+ *  folded in on the next write. */
 export function flattenRailGroups(groups: readonly RailGroup[]): RailGroup[] {
   if (groups.length === 0) return []
-  const apps = groups.find(g => g.id === APPS_GROUP_ID)
-  const base = { id: FALLBACK_GROUP_ID, items: groups.filter(g => g !== apps).flatMap(g => g.items) }
-  return apps ? [base, { id: APPS_GROUP_ID, items: apps.items }] : [base]
+  const kept = groups.filter(g => g.id === APPS_GROUP_ID || isUserSection(g.id))
+  const strays = kept.filter(g => isUserSection(g.id)).flatMap(g => g.items.filter(id => !fitsSection(id)))
+  const base = { id: FALLBACK_GROUP_ID, items: [...groups.filter(g => !kept.includes(g)).flatMap(g => g.items), ...strays] }
+  return [base, ...kept.map(g => (isUserSection(g.id) ? { ...g, items: g.items.filter(fitsSection) } : g))]
+}
+
+/** Checkpoint 114: a new, empty user section, placed just above Apps (or at
+ *  the end without it). The title is set once the person names it. */
+export function addSection(groups: readonly RailGroup[], title = ''): { groups: RailGroup[]; groupId: string } {
+  const used = new Set(groups.map(g => g.id))
+  let n = 1
+  while (used.has(`${SECTION_PREFIX}${n}`)) n++
+  const groupId = `${SECTION_PREFIX}${n}`
+  const section: RailGroup = { id: groupId, ...(title ? { title } : {}), items: [] }
+  const apps = groups.findIndex(g => g.id === APPS_GROUP_ID)
+  const next = [...groups]
+  next.splice(apps < 0 ? next.length : apps, 0, section)
+  return { groups: next, groupId }
 }
 
 /* ── Edits on the VISIBLE groups (what the rail draws). Pure; commit with `commitRail`. ── */

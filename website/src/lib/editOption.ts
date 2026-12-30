@@ -24,8 +24,9 @@ export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview', 
 
 /** Options 1 and 4 edit the real window the same way; only their bar differs. */
 export const editsOnWindow = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
-/** Options 4 and 5 show the bottom toolbar. */
-export const showsToolbar = (o: EditOption) => o === 'toolbar' || o === 'quiet'
+/** Options 4 and 5 show the bottom toolbar. Checkpoint 114 (Muna): option 1
+ *  (1a) shows the same one-row toolbar, in place of its hint bar. */
+export const showsToolbar = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
 
 /** Checkpoint 65 (note 36): option 2 moved to the band's "Older
  *  explorations" menu. The band's own switch shows these two. */

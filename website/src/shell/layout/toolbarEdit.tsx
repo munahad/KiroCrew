@@ -35,46 +35,38 @@
  * Keyboard help is a prototype-band switch (lib/editOption.ts KbdHelp).
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Check, ChevronDown, CircleHelp, GripVertical, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, GripVertical, Plus, Redo2, Undo2 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { OverlayPortal } from '../../components/overlayRoot'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu'
 import { i18nT } from '../../i18n/t'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { showsToolbar, useEditOption, useKbdHelp } from '../../lib/editOption'
-import { clearBarStyles } from '../../lib/barGrid'
+import { showsToolbar, useEditOption } from '../../lib/editOption'
+import { clearBarStyles, setBarStyle } from '../../lib/barGrid'
 import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
-import { withBase } from '../../lib/basePath'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NEW_BOT_ITEM, NEW_SESSION_ITEM, requestNewChat, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
-  LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
+  LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, announceLayout, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   escapeOwnedByOverlay, useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
-import { STATUS_BAR_EDIT_HEIGHT } from '../statusbar/shellStatusBar'
 import {
-  LAYOUT_STORE_EVENTS, UNDO_EVENT, clearRemovedStack, hideFromCanvas, layoutItemLabel, readRemovedStack, restoreLayout, snapshotLayout,
+  LAYOUT_STORE_EVENTS, UNDO_EVENT, clearRemovedStack, readRemovedStack, restoreLayout, snapshotLayout,
   useDragOnlyEditing, type LayoutSnapshot,
 } from './dragOnlyEdit'
-import { AddList } from './areaAdd'
-import { AddDialog } from './addDialog'
-import { PICKED_EVENT, PICKED_KEY, allInZone } from './pickedTemplate'
+import { AddDialog, lastAddZone } from './addDialog'
+import { PICKED_EVENT, PICKED_KEY } from './pickedTemplate'
 import { moveInto, readHeldItem, useHeldItem } from './keyboardMove'
 import { useNativeDragging } from './layoutZones'
 import { SNACKBAR_ACTION_CLS, SNACKBAR_CLS, SnackbarSpot, hideUndo } from './undoSnackbar'
 import './toolbarEdit.css'
-
-/** Where 1b's and 1c's Add can put an item. A hidden bar comes back when it
- *  gets one. Checkpoint 98: the choice starts on the bar an "All in"
- *  template is named for (pickedTemplate.ts), else on the sidebar. */
-const ADD_ZONES = ['top', 'sidebar', 'bottom'] as const
 
 const same = (a: LayoutSnapshot, b: LayoutSnapshot) => a.length === b.length && a.every((v, i) => v === b[i])
 
@@ -96,33 +88,12 @@ function resetAll(): void {
  *  already in the You menu in the prototype ("Hide (settings)"). */
 /** What the shipped layout puts in the sidebar, top to bottom (pages, the
  *  Apps group, the terminal, You), and in the top bar. */
-const SHIPPED_SIDEBAR = ['chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, PROFILE_ITEM]
 const SHIPPED_BARS = [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM]
 
-/* ── Checkpoint 102: the two First experience templates ── */
-const FIRST_MATE_NAME = 'Mate'
-/** Reset, then keep only the logo, the bell and You (in the sidebar), with
- *  `hide` and every bar item Not shown. The Crews switcher cannot be Not
- *  shown, so it sits at the sidebar's foot. */
-function firstStart(hide: readonly string[]): void {
-  resetAll()
-  setFrameStyle('menu')
-  for (const id of [...hide, 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, HISTORY_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM]) moveItem(id, null)
-  moveItem(LOGO_ITEM, 'sidebar')
-  moveItem(NOTIFY_ITEM, 'sidebar')
-  moveItem(REMOTE_ITEM, 'sidebar')
-}
-/** Put rows where they go in the sidebar column (top first). */
-function setSidebarRowsNow(rows: Record<string, number>): void {
-  safeSetItem('mc-sidebar-rows', JSON.stringify(rows))
-  window.dispatchEvent(new Event('mc:sidebar-rows-changed'))
-}
-/** Open a page from outside the router: the router follows popstate. */
-function goTo(path: string): void {
-  window.history.pushState(null, '', withBase(path))
-  window.dispatchEvent(new PopStateEvent('popstate'))
-}
-
+/** Checkpoint 114 (docs/template-count-research.md): five templates, in
+ *  this order. Developer classic (the same layout as Reset to default) and
+ *  the two First experience templates left the menu. The order (pairs
+ *  together, quietest last) has no source. */
 const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => void }[] = [
   {
     key: 'simplest', nameKey: 'nav.layout_tb_tpl_simplest', apply: () => {
@@ -135,24 +106,6 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       // You menu with Customize, Connect your phone, Send feedback (for the
       // Request a Feature pill), Star us, Discord, Switch remote and Sign out.
       setFrameStyle('menu')
-    },
-  },
-  { key: 'classic', nameKey: 'nav.layout_tb_tpl_classic', apply: resetAll },
-  // Checkpoint 87. The shipped layout's items, all moved to one place.
-  // Bars draw their items icon only (lib/barGrid.ts), so a full top bar fits
-  // at 1440px; what does not fit goes to the bar's "More".
-  {
-    key: 'all-top', nameKey: 'nav.layout_tb_tpl_all_top', apply: () => {
-      resetAll()
-      // The logo too, first in the top bar, so the sidebar is left empty.
-      placeInGroup('top', LOGO_ITEM)
-      for (const id of SHIPPED_SIDEBAR) placeInGroup('top', id)
-    },
-  },
-  {
-    key: 'all-side', nameKey: 'nav.layout_tb_tpl_all_side', apply: () => {
-      resetAll()
-      for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
     },
   },
   // Checkpoint 100 (Muna, docs/compact-template-spec.md): one top bar, no
@@ -168,31 +121,28 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       left.forEach((id, i) => placeInGroup('top', id, 'left', i))
       placeInGroup('top', SEARCH_ITEM, 'center', 0)
       ;[MENU_TOOLS, STATUS_ITEM, NOTIFY_ITEM, PROFILE_ITEM].forEach((id, i) => placeInGroup('top', id, 'right', i))
+      // Checkpoint 114: an item keeps its words when it joins a bar, so the
+      // template asks for icons itself (the bar's own setting).
+      setBarStyle('top', 'icon')
     },
   },
-  // Checkpoint 102 (Muna, docs/new-user-layout-research.md, sketches A and
-  // B): two starts for a new person. One sidebar, few items; everything else
-  // is Not shown, so Edit layout > Add offers it. No bars. The You menu frame
-  // (Settings, Customize, Edit layout, help, Sign out) keeps Edit layout one
-  // click away after Save. No items appearing over time (not part of this).
+  // Checkpoint 87. The shipped layout's items, all moved to one place, icons
+  // only so a full top bar fits at 1440px; what does not fit goes to More.
+  // Checkpoint 114 (template-count-research.md, section 6): left = logo and
+  // where you go, center = search, right = tools, status and account.
   {
-    key: 'first-sessions', nameKey: 'nav.layout_tb_tpl_first_sessions', apply: () => {
-      firstStart(['members', 'schedule', 'artifacts'])
-      moveItem(NEW_SESSION_ITEM, 'sidebar')
-      setSidebarRowsNow({ [NEW_SESSION_ITEM]: 0, chat: 1 })
-      // The page starts on a new chat: the chat box and its starter cards.
-      requestNewChat()
+    key: 'all-top', nameKey: 'nav.layout_tb_tpl_all_top', apply: () => {
+      resetAll()
+      ALL_TOP_LEFT.forEach((id, i) => placeInGroup('top', id, 'left', i))
+      placeInGroup('top', SEARCH_ITEM, 'center', 0)
+      ALL_TOP_RIGHT.forEach((id, i) => placeInGroup('top', id, 'right', i))
+      setBarStyle('top', 'icon')
     },
   },
   {
-    key: 'first-bots', nameKey: 'nav.layout_tb_tpl_first_bots', apply: () => {
-      firstStart(['chat', 'schedule', 'artifacts'])
-      // Bots shows the starred Mate under it (production's Bots section),
-      // so the Mate is not pinned a second time.
-      moveItem(NEW_BOT_ITEM, 'sidebar')
-      setSidebarRowsNow({ members: 0, [NEW_BOT_ITEM]: 1 })
-      // The page starts on the Mate.
-      goTo(`/members?member=${encodeURIComponent(FIRST_MATE_NAME)}`)
+    key: 'all-side', nameKey: 'nav.layout_tb_tpl_all_side', apply: () => {
+      resetAll()
+      for (const id of SHIPPED_BARS) moveItem(id, 'sidebar')
     },
   },
   // Checkpoint 94 (Muna): only the chat shows. Every item is in the sidebar,
@@ -205,6 +155,9 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
     },
   },
 ]
+/** All in top bar's sides (template-count-research.md, section 6 table). */
+const ALL_TOP_LEFT = [LOGO_ITEM, REMOTE_ITEM, HISTORY_ITEM, 'chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS]
+const ALL_TOP_RIGHT = [TERMINAL_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM, PROFILE_ITEM]
 
 interface SavedTemplate { name: string; layout: LayoutSnapshot }
 const TEMPLATES_KEY = 'mc-layout-templates'
@@ -280,12 +233,16 @@ export function usePickedTemplateHides(): { sidebar: boolean; bars: boolean; bot
 /** The button's words: "Choose template", "Simplest", "Simplest (edited)". */
 function TemplateButtonLabel() {
   const { name, edited } = usePickedTemplate()
-  if (!name) return <>{i18nT('nav.layout_tb_template')}</>
-  return <>{edited ? i18nT('nav.layout_tb_tpl_edited', { name }) : name}</>
+  // Checkpoint 114: "Layout: Simplest" (Cameron's mockup). Nothing picked yet: the default.
+  const shown = name ?? i18nT(RESET_NAME_KEY)
+  return <>{i18nT('nav.layout_tb_layout_btn', { name: edited ? i18nT('nav.layout_tb_tpl_edited', { name: shown }) : shown })}</>
 }
 
-/** The menu's items, the picked one checked (menuitemradio, aria-checked). */
-function TemplateMenuItems({ onApply, onReset }: { onApply: (name: string, run: () => void) => void; onReset?: () => void }) {
+/** The menu's items, the picked one checked (menuitemradio, aria-checked).
+ *  Checkpoint 114 (template-count-research.md): the five templates, then
+ *  "Your templates" (only when one exists), then Save layout as template and
+ *  Reset to default. */
+function TemplateMenuItems({ onApply, onReset, onSaveAs }: { onApply: (name: string, run: () => void) => void; onReset?: () => void; onSaveAs?: () => void }) {
   const { name } = usePickedTemplate()
   const saved = readSavedTemplates()
   const item = (key: string, label: string, run: () => void) => (
@@ -298,19 +255,30 @@ function TemplateMenuItems({ onApply, onReset }: { onApply: (name: string, run: 
     <>
       <DropdownMenuRadioGroup value={name ?? ''}>
         {BUILTIN_TEMPLATES.map(t => item(t.key, i18nT(t.nameKey), t.apply))}
-        {saved.map(t => item(`saved-${t.name}`, t.name, () => restoreLayout(t.layout)))}
       </DropdownMenuRadioGroup>
-      {onReset && <>
+      {saved.length > 0 && <>
         <DropdownMenuSeparator />
-        {/* Checkpoint 96 (Muna): "Reset to default" stays as it is, and is
-            the checked row while the layout is the default. */}
+        <DropdownMenuLabel className="px-2 pb-0.5 pt-1 text-[12px] font-medium text-muted" data-testid="layout-tpl-yours">{i18nT('nav.layout_tb_your_templates')}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={name ?? ''}>
+          {saved.map(t => item(`saved-${t.name}`, t.name, () => restoreLayout(t.layout)))}
+        </DropdownMenuRadioGroup>
+      </>}
+      {(onSaveAs || onReset) && <DropdownMenuSeparator />}
+      {onSaveAs && (
+        <DropdownMenuItem onSelect={onSaveAs} data-testid="layout-tpl-save-as">
+          <span className="flex w-4 shrink-0" />{i18nT('nav.layout_tb_save_template')}
+        </DropdownMenuItem>
+      )}
+      {onReset && (
+        // Checkpoint 96 (Muna): "Reset to default" stays as it is, and is
+        // the checked row while the layout is the default.
         <DropdownMenuRadioGroup value={name ?? ''}>
           <DropdownMenuRadioItem value={i18nT(RESET_NAME_KEY)} onSelect={onReset} data-testid="layout-tpl-reset">
             <span className="flex w-4 shrink-0 justify-center">{name === i18nT(RESET_NAME_KEY) && <Check size={14} aria-hidden="true" />}</span>
             {i18nT('nav.rail_reset')}
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
-      </>}
+      )}
     </>
   )
 }
@@ -476,112 +444,6 @@ function useToolbarTip() {
   return { props, view, hide: () => setTip(null) }
 }
 
-/* ── The selected item (Remove acts on it) ── */
-
-function useSelectedItem(on: boolean) {
-  const [id, setId] = useState<string | null>(null)
-  useEffect(() => {
-    if (!on) { setId(null); return }
-    const pick = (e: Event) => {
-      const t = e.target as Element | null
-      if (!(t instanceof Element)) return
-      const item = t.closest<HTMLElement>('[data-layout-item]')
-      if (item) { const v = item.dataset.layoutItem ?? null; setId(v && canRemove(v) ? v : null); return }
-      // The toolbar and its menus and dialogs keep the selection.
-      if (t.closest('[data-edit-layout-toolbar], [role="menu"], [role="dialog"], [role="listbox"], [data-testid="undo-snackbar"]')) return
-      if (e.type === 'pointerdown') setId(null)
-    }
-    window.addEventListener('pointerdown', pick, true)
-    window.addEventListener('focusin', pick, true)
-    return () => { window.removeEventListener('pointerdown', pick, true); window.removeEventListener('focusin', pick, true) }
-  }, [on])
-  // Gone from the window (removed, a template): nothing is selected.
-  useEffect(() => {
-    if (!id) return
-    const t = window.setInterval(() => { if (!document.querySelector(`[data-layout-item="${CSS.escape(id)}"]`)) setId(null) }, 300)
-    return () => window.clearInterval(t)
-  }, [id])
-  return [id, setId] as const
-}
-
-/** A ring around the selected item, drawn over the window. */
-function SelectedRing({ id }: { id: string | null }) {
-  const [box, setBox] = useState<DOMRect | null>(null)
-  useEffect(() => {
-    if (!id) { setBox(null); return }
-    let raf = 0
-    const tick = () => {
-      const r = document.querySelector(`[data-layout-item="${CSS.escape(id)}"]`)?.getBoundingClientRect() ?? null
-      setBox(b => (b && r && b.x === r.x && b.y === r.y && b.width === r.width && b.height === r.height ? b : r))
-      raf = requestAnimationFrame(tick)
-    }
-    tick()
-    return () => cancelAnimationFrame(raf)
-  }, [id])
-  if (!box || box.width === 0) return null
-  return <div aria-hidden="true" data-testid="layout-tb-selected" className="pointer-events-none fixed z-[72] rounded-lg ring-2 ring-accent" style={{ left: box.left - 2, top: box.top - 2, width: box.width + 4, height: box.height + 4 }} />
-}
-
-/* ── The focus hint (keyboard help "? button + focus hint") ── */
-
-const FOCUS_HINT_ID = 'layout-tb-focus-hint'
-const ITEM_HINT_ID = 'layout-kbd-item-hint'
-
-function FocusHint({ on }: { on: boolean }) {
-  const held = useHeldItem()
-  const [at, setAt] = useState<{ x: number; y: number; above: boolean } | null>(null)
-  const target = useRef<HTMLElement | null>(null)
-  useEffect(() => {
-    if (!on) { setAt(null); return }
-    const place = () => {
-      const el = target.current
-      if (!el?.isConnected || el !== document.activeElement) { setAt(null); return }
-      const r = el.getBoundingClientRect()
-      const above = !!el.closest('[data-shell-bottom-bar]')
-      setAt({ x: r.left, y: above ? r.top - 34 : r.bottom + 6, above })
-    }
-    const onFocus = (e: FocusEvent) => {
-      const item = (e.target as Element | null)?.closest?.<HTMLElement>('[data-layout-item]')
-      if (!item || !item.matches(':focus-visible')) { target.current = null; setAt(null); return }
-      target.current = item
-      // Tie the hint to the item for screen readers too.
-      const ids = new Set((item.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean))
-      ids.add(FOCUS_HINT_ID)
-      item.setAttribute('aria-describedby', [...ids].join(' '))
-      place()
-    }
-    const onBlur = () => requestAnimationFrame(place)
-    const onPointer = () => { target.current = null; setAt(null) }
-    window.addEventListener('focusin', onFocus, true)
-    window.addEventListener('focusout', onBlur, true)
-    window.addEventListener('pointerdown', onPointer, true)
-    const t = window.setInterval(place, 200)
-    return () => {
-      window.removeEventListener('focusin', onFocus, true)
-      window.removeEventListener('focusout', onBlur, true)
-      window.removeEventListener('pointerdown', onPointer, true)
-      window.clearInterval(t)
-      for (const el of document.querySelectorAll<HTMLElement>('[data-layout-item]')) {
-        const ids = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(x => x && x !== FOCUS_HINT_ID)
-        el.setAttribute('aria-describedby', ids.join(' ') || ITEM_HINT_ID)
-      }
-    }
-  }, [on])
-  if (!on) return null
-  // Always in the page (screen readers read it through aria-describedby);
-  // shown only while keyboard focus is on an item.
-  return (
-    <div
-      id={FOCUS_HINT_ID}
-      data-testid="layout-tb-focus-hint"
-      className="pointer-events-none fixed z-[9998] whitespace-nowrap rounded-md border border-border bg-card px-2.5 py-1 text-[12px] font-medium text-text shadow-lg"
-      style={at ? { left: at.x, top: at.y } : { left: -9999, top: 0, opacity: 0 }}
-    >
-      {i18nT(held ? 'nav.layout_tb_held_hint' : 'nav.layout_tb_focus_hint')}
-    </div>
-  )
-}
-
 /* ── The toolbar ── */
 
 const KEY_UNDO = IS_MAC ? '⌘Z' : 'Ctrl+Z'
@@ -589,16 +451,43 @@ const KEY_REDO = IS_MAC ? '⇧⌘Z' : 'Ctrl+Shift+Z'
 
 const iconBtn = 'h-8 w-8 justify-center border-transparent px-0 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:border-transparent aria-disabled:hover:bg-transparent'
 
+/** Checkpoint 114 (Muna): where the toolbar's top edge sits, 2/3 of the way
+ *  down the app window, so it starts the bottom third. The app window (not
+ *  the browser window) is the box measured: no source, my choice. */
+function useToolbarTop(on: boolean): number {
+  const [top, setTop] = useState(() => Math.round(window.innerHeight * 2 / 3))
+  useLayoutEffect(() => {
+    if (!on) return
+    const read = () => {
+      const r = document.querySelector('[data-testid="dashboard-shell"]')?.getBoundingClientRect()
+      setTop(Math.round(r && r.height > 0 ? r.top + r.height * 2 / 3 : window.innerHeight * 2 / 3))
+    }
+    read()
+    window.addEventListener('resize', read)
+    return () => window.removeEventListener('resize', read)
+  }, [on])
+  return top
+}
+
+/**
+ * Checkpoint 114 (Muna, docs/edit-mode-title-toolbar-research.md): one row,
+ * in Crew's own buttons and menus, for 1a, 1b and 1c:
+ *
+ *   ⠿ Editing layout | Layout: Simplest ▾  + Add item | ↶ ↷ | Cancel  Save layout
+ *
+ * No trash: an item is removed from its own ⋯ menu (Remove), with the Delete
+ * key, and Undo puts it back. Save as template moved into the Layout menu as
+ * "Save layout as template". The grip still moves the toolbar.
+ */
 export function ToolbarEditBar() {
   const onWindow = useDragOnlyEditing()
   const option = useEditOption()
   const on = onWindow && showsToolbar(option)
   const railWidth = useRailWidth()
   const announcement = useLayoutAnnouncement()
-  const kbdHelp = useKbdHelp()
   const hist = useLayoutHistory(on)
-  const [selected, setSelected] = useSelectedItem(on)
   const tip = useToolbarTip()
+  const top = useToolbarTop(on)
   // Checkpoint 94: the toolbar can be moved anywhere on screen, by its grip
   // (drag, or Enter then arrow keys). Kept for this edit; back home on close.
   const [offset, setOffset] = useState({ x: 0, y: 0 })
@@ -614,10 +503,10 @@ export function ToolbarEditBar() {
     const home = { left: r.left - now.x, top: r.top - now.y }
     const M = 8
     // Never over the prototype band above the window.
-    const top = Math.max(0, document.querySelector('[data-testid="dashboard-shell"]')?.getBoundingClientRect().top ?? 0) + M
+    const minTop = Math.max(0, document.querySelector('[data-testid="dashboard-shell"]')?.getBoundingClientRect().top ?? 0) + M
     return {
       x: Math.min(window.innerWidth - M - r.width - home.left, Math.max(M - home.left, next.x)),
-      y: Math.min(window.innerHeight - M - r.height - home.top, Math.max(top - home.top, next.y)),
+      y: Math.min(window.innerHeight - M - r.height - home.top, Math.max(minTop - home.top, next.y)),
     }
   }, [])
   const onGripPointerDown = (e: React.PointerEvent) => {
@@ -649,23 +538,17 @@ export function ToolbarEditBar() {
     setOffset(o => clampOffset({ x: o.x + d[0], y: o.y + d[1] }, o))
   }
   const lineId = useId()
+  const modeId = useId()
 
   const [addOpen, setAddOpen] = useState(false)
-  const [helpOpen, setHelpOpen] = useState(false)
-  const [sheetOpen, setSheetOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [nameOpen, setNameOpen] = useState(false)
   const [saved, setSaved] = useState<SavedTemplate[]>(readSavedTemplates)
-  const [trashOver, setTrashOver] = useState(false)
   const addOpenRef = useRef(false)
-  const helpOpenRef = useRef(false)
   addOpenRef.current = addOpen
-  helpOpenRef.current = helpOpen
 
   const barRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
-  const trashRef = useRef<HTMLButtonElement>(null)
-  const helpRef = useRef<HTMLButtonElement>(null)
   const returnTo = useRef<HTMLElement | null>(null)
 
   // The picked template as it stood when editing opened, for Cancel.
@@ -710,8 +593,8 @@ export function ToolbarEditBar() {
   }, [on])
 
   // Keys: Escape is Cancel (unless a move or a control took it), Cmd/Ctrl+Z
-  // undo, Shift+Cmd/Ctrl+Z (or Ctrl+Y) redo, ? the help sheet.
-  const anyDialog = discardOpen || nameOpen || sheetOpen
+  // undo, Shift+Cmd/Ctrl+Z (or Ctrl+Y) redo.
+  const anyDialog = discardOpen || nameOpen
   useEffect(() => {
     if (!on || anyDialog) return
     const onKey = (e: KeyboardEvent) => {
@@ -721,12 +604,10 @@ export function ToolbarEditBar() {
         if (movingRef.current) return
         // Checkpoint 106: an open tip, menu, list or dialog takes this Escape.
         if (escapeOwnedByOverlay()) return
-        // Checkpoint 99: Escape during a whole-bar drag cancels the drag only (barMove.tsx).
-        if (document.documentElement.hasAttribute('data-bar-dragging')) return
         // Checkpoint 96: Escape closes Chat focused's open sidebar first.
         if (document.documentElement.hasAttribute('data-chat-focused-open')) return
-        // An open list, popover or menu closes on its own Escape; edit mode stays.
-        if (addOpenRef.current || helpOpenRef.current) return
+        // An open window or menu closes on its own Escape; edit mode stays.
+        if (addOpenRef.current) return
         if (t instanceof Element && t.closest('[role="menu"]')) return
         e.preventDefault(); e.stopPropagation(); cancel(); return
       }
@@ -734,12 +615,11 @@ export function ToolbarEditBar() {
       const mod = e.metaKey || e.ctrlKey
       const k = e.key.toLowerCase()
       if (mod && !e.altKey && k === 'z') { e.preventDefault(); setRemoved(null); if (e.shiftKey) hist.redo(); else hist.undo(); return }
-      if (mod && !e.altKey && k === 'y' && !IS_MAC) { e.preventDefault(); setRemoved(null); hist.redo(); return }
-      if (e.key === '?' && kbdHelp === 'sheet' && !mod) { e.preventDefault(); setSheetOpen(true) }
+      if (mod && !e.altKey && k === 'y' && !IS_MAC) { e.preventDefault(); setRemoved(null); hist.redo() }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [on, anyDialog, cancel, hist, kbdHelp])
+  }, [on, anyDialog, cancel, hist])
 
   // The Gmail-style Undo message after a removal (as option 1).
   const [removed, setRemoved] = useState<{ label: string; at: number } | null>(null)
@@ -762,33 +642,9 @@ export function ToolbarEditBar() {
     return () => window.clearTimeout(t)
   }, [removed, paused])
 
-  // The Remove button as a drop target for the sidebar's pointer drag
-  // (dnd-kit), which native drop handlers never see: the pointer is followed
-  // while an item is dragged, and a release over the button removes it once
-  // the sidebar has put the item back.
-  const drag = useChromeDrag()
-  useEffect(() => {
-    if (!on || !drag.id) { setTrashOver(false); return }
-    const id = drag.id
-    const over = (x: number, y: number) => {
-      const r = trashRef.current?.getBoundingClientRect()
-      return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-    }
-    const move = (e: PointerEvent) => setTrashOver(over(e.clientX, e.clientY))
-    const up = (e: PointerEvent) => {
-      if (!over(e.clientX, e.clientY)) return
-      setTrashOver(false)
-      window.setTimeout(() => hideFromCanvas(id, layoutItemLabel(id)), 60)
-    }
-    window.addEventListener('pointermove', move, true)
-    window.addEventListener('pointerup', up, true)
-    return () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true) }
-  }, [on, drag.id])
-
   // One Tab stop; arrow keys move between the controls (W3C APG toolbar).
   const [tbIdx, setTbIdx] = useState(0)
   const controls = () => [...(barRef.current?.querySelectorAll<HTMLElement>('[data-tb]') ?? [])]
-  const showHelpBtn = kbdHelp === 'icon' || kbdHelp === 'sheet'
   useLayoutEffect(() => {
     const list = controls()
     const i = Math.min(tbIdx, list.length - 1)
@@ -814,18 +670,13 @@ export function ToolbarEditBar() {
 
   if (!on) return null
 
-  const removeSelected = () => {
-    if (selected) { hideFromCanvas(selected, layoutItemLabel(selected)); setSelected(null) }
-    else announceLayout(i18nT('nav.layout_tb_remove_none'))
-  }
-  const removeName = selected ? i18nT('nav.layout_tb_remove_item', { item: layoutItemLabel(selected) }) : i18nT('nav.layout_tb_remove')
   const applyTemplate = (name: string, apply: () => void) => {
     hist.step(apply)
     notePicked(name)
     announceLayout(i18nT('nav.layout_tb_tpl_applied', { name }))
   }
-  const menuCls = 'min-w-[200px]'
-  const kbdLine = i18nT('nav.layout_tb_kbd_line')
+  const menuCls = 'min-w-[220px]'
+  const sep = <span role="separator" aria-orientation="vertical" className="mx-1 h-5 w-px shrink-0 bg-border-strong" />
 
   return (
     <OverlayPortal>
@@ -846,26 +697,25 @@ export function ToolbarEditBar() {
           </div>
         </SnackbarSpot>
       )}
-      <SelectedRing id={selected} />
-      <FocusHint on={kbdHelp === 'sheet'} />
       {tip.view}
       <div
-        className="pointer-events-none fixed right-2 z-[60] flex flex-col items-center gap-1.5 px-4"
-        // Where option 1's bar sits: above the bottom bar, with room for the
-        // bottom-bar items' arrows and "⋯".
-        style={{ left: railWidth, bottom: STATUS_BAR_EDIT_HEIGHT + 36 }}
+        className="pointer-events-none fixed right-2 z-[60] flex justify-center px-4"
+        // Checkpoint 114: centered over the page area (right of the
+        // sidebar), its top edge 2/3 of the way down the app window.
+        style={{ left: railWidth, top }}
+        data-testid="layout-tb-home"
       >
-        <div ref={moveBox} className="flex flex-col items-center gap-1.5" style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }} data-testid="layout-tb-move-box">
+        <div ref={moveBox} className="flex max-w-full" style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }} data-testid="layout-tb-move-box">
         <div
           ref={barRef}
           data-edit-layout-bar=""
           data-edit-layout-toolbar=""
           role="toolbar"
-          aria-label={i18nT('nav.rail_customize_title')}
+          aria-label={i18nT('nav.layout_tb_aria')}
           aria-describedby={lineId}
           onKeyDown={onBarKey}
           onFocus={onBarFocus}
-          className="pointer-events-auto flex max-w-full items-center gap-1 rounded-xl border border-border bg-bg-elevated p-1.5 text-text shadow-2xl"
+          className="pointer-events-auto flex max-w-full items-center gap-1 whitespace-nowrap rounded-xl border border-border bg-bg-elevated p-1.5 text-text shadow-2xl"
           data-testid="layout-toolbar"
         >
           <button
@@ -876,34 +726,15 @@ export function ToolbarEditBar() {
             {...tip.props(i18nT('nav.layout_tb_move_tip'))}
             onPointerDown={onGripPointerDown}
             onKeyDown={onGripKey}
-            className={`flex h-8 w-5 cursor-grab items-center justify-center rounded-md border-none bg-transparent text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing ${moving ? 'bg-accent-subtle text-text ring-2 ring-accent' : ''}`}
+            className={`flex h-8 w-5 shrink-0 cursor-grab items-center justify-center rounded-md border-none bg-transparent text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing ${moving ? 'bg-accent-subtle text-text ring-2 ring-accent' : ''}`}
             data-testid="layout-tb-move"
           >
             <GripVertical size={14} aria-hidden="true" />
           </button>
-          <Btn ref={addRef} data-tb="" aria-haspopup="listbox" aria-expanded={addOpen} onClick={() => { setRemoved(null); setAddOpen(o => !o) }} className="h-8 px-3">
-            <Plus size={16} aria-hidden="true" />{i18nT('nav.layout_tb_add')}
-          </Btn>
-          <Btn
-            ref={trashRef}
-            data-tb=""
-            aria-label={removeName}
-            {...tip.props(selected ? `${removeName} (Delete)` : i18nT('nav.layout_tb_remove_hint'))}
-            onClick={removeSelected}
-            onDragOver={e => { if (e.dataTransfer.types.includes(SHELL_ITEM_MIME)) { e.preventDefault(); setTrashOver(true) } }}
-            onDragLeave={() => setTrashOver(false)}
-            onDrop={e => {
-              const id = e.dataTransfer.getData(SHELL_ITEM_MIME)
-              setTrashOver(false)
-              if (!id) return
-              e.preventDefault()
-              hideFromCanvas(id, layoutItemLabel(id))
-            }}
-            className={`${iconBtn} ${trashOver ? '!border-danger !bg-danger-subtle text-danger' : ''}`}
-            data-testid="layout-tb-remove"
-          >
-            <Trash2 size={16} aria-hidden="true" />
-          </Btn>
+          {/* The mode's name (NN/g "clearly named modes"; Apple "a title
+              that identifies a task"). Text, not a control. */}
+          <span id={modeId} className="shrink-0 px-1.5 text-[13px] font-medium text-text-strong" data-testid="layout-tb-mode">{i18nT('nav.layout_tb_mode')}</span>
+          {sep}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Btn data-tb="" className="h-8 px-3" data-testid="layout-tb-template">
@@ -913,79 +744,32 @@ export function ToolbarEditBar() {
             <DropdownMenuContent side="top" align="start" className={menuCls} onCloseAutoFocus={e => e.preventDefault()}>
               <TemplateMenuItems
                 onApply={applyTemplate}
+                onSaveAs={() => setNameOpen(true)}
                 onReset={() => { hist.step(resetAll); notePickedReset(); announceLayout(i18nT('nav.layout_reset_done')) }}
               />
             </DropdownMenuContent>
           </DropdownMenu>
-          <span role="separator" aria-orientation="vertical" className="mx-1 h-5 w-px bg-border-strong" />
+          <Btn ref={addRef} data-tb="" aria-haspopup="dialog" aria-expanded={addOpen} onClick={() => { setRemoved(null); setAddOpen(o => !o) }} className="h-8 px-3" data-testid="layout-tb-add">
+            <Plus size={16} aria-hidden="true" />{i18nT('nav.layout_tb_add')}
+          </Btn>
+          {sep}
           <Btn data-tb="" aria-label={i18nT('nav.layout_tb_undo')} aria-keyshortcuts={`${IS_MAC ? 'Meta' : 'Control'}+Z`} aria-disabled={!hist.canUndo} {...tip.props(`${i18nT('nav.layout_tb_undo')} (${KEY_UNDO})`)} onClick={() => { setRemoved(null); hist.undo() }} className={iconBtn} data-testid="layout-tb-undo">
             <Undo2 size={16} aria-hidden="true" />
           </Btn>
           <Btn data-tb="" aria-label={i18nT('nav.layout_tb_redo')} aria-keyshortcuts={`Shift+${IS_MAC ? 'Meta' : 'Control'}+Z`} aria-disabled={!hist.canRedo} {...tip.props(`${i18nT('nav.layout_tb_redo')} (${KEY_REDO})`)} onClick={() => { setRemoved(null); hist.redo() }} className={iconBtn} data-testid="layout-tb-redo">
             <Redo2 size={16} aria-hidden="true" />
           </Btn>
-          {showHelpBtn && (
-            <Btn
-              ref={helpRef}
-              data-tb=""
-              aria-label={i18nT('nav.layout_tb_help')}
-              aria-expanded={kbdHelp === 'icon' ? helpOpen : sheetOpen}
-              aria-keyshortcuts={kbdHelp === 'sheet' ? '?' : undefined}
-              {...tip.props(kbdHelp === 'sheet' ? `${i18nT('nav.layout_tb_help')} (?)` : i18nT('nav.layout_tb_help'))}
-              onClick={() => { tip.hide(); if (kbdHelp === 'sheet') setSheetOpen(true); else setHelpOpen(o => !o) }}
-              className={iconBtn}
-              data-testid="layout-tb-help"
-            >
-              <CircleHelp size={16} aria-hidden="true" />
-            </Btn>
-          )}
-          <span className="w-6" />
+          {sep}
           <Btn data-tb="" onClick={cancel} className="h-8 border-transparent px-3" data-testid="layout-tb-cancel">{i18nT('nav.layout_tb_cancel')}</Btn>
-          <span className="flex">
-            <Btn data-tb="" primary onClick={save} className="h-8 rounded-r-none px-3" data-testid="layout-tb-save">{i18nT('nav.layout_tb_save')}</Btn>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Btn data-tb="" primary aria-label={i18nT('nav.layout_tb_save_more')} {...tip.props(i18nT('nav.layout_tb_save_more'))} className="h-8 w-7 justify-center rounded-l-none border-l-accent-fg/25 px-0" data-testid="layout-tb-save-more">
-                  <ChevronDown size={14} aria-hidden="true" />
-                </Btn>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="end" className={menuCls}>
-                <DropdownMenuItem onSelect={save}>{i18nT('nav.layout_tb_save')}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setNameOpen(true)}>{i18nT('nav.layout_tb_save_template')}</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </span>
+          <Btn data-tb="" primary onClick={save} className="h-8 px-3" data-testid="layout-tb-save">{i18nT('nav.layout_tb_save')}</Btn>
         </div>
-        {/* The keyboard line: shown under the toolbar in "Under the toolbar";
-            kept for screen readers (the toolbar's description) in every choice. */}
-        <span id={lineId} className={kbdHelp === 'under' ? 'pointer-events-auto text-[12px] text-muted' : 'sr-only'} data-testid="layout-tb-kbd-line">{kbdLine}</span>
         </div>
+        {/* The keyboard path, for screen readers (the toolbar's description).
+            Checkpoint 114: one row, so it is no longer drawn under the bar. */}
+        <span id={lineId} className="sr-only" data-testid="layout-tb-kbd-line">{i18nT('nav.layout_tb_kbd_line')}</span>
       </div>
-      {/* Checkpoint 96: 1b's list asks where to add; 1c opens a dialog. */}
-      {addOpen && option !== 'quiet' && <AddList zone={allInZone() ?? 'sidebar'} zones={ADD_ZONES} above anchor={addRef} onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); addRef.current?.focus() }} />}
-      {addOpen && option === 'quiet' && <AddDialog onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); requestAnimationFrame(() => addRef.current?.focus()) }} />}
-      {helpOpen && kbdHelp === 'icon' && <HelpPopover anchor={helpRef} text={kbdLine} onClose={() => { setHelpOpen(false); helpRef.current?.focus() }} />}
-      <Modal open={sheetOpen} onClose={() => { setSheetOpen(false); requestAnimationFrame(() => helpRef.current?.focus()) }} title={i18nT('nav.layout_tb_help')} maxWidth={420}
-        footer={<Btn primary onClick={() => { setSheetOpen(false); requestAnimationFrame(() => helpRef.current?.focus()) }}>{i18nT('nav.layout_tb_close')}</Btn>}>
-        <dl className="m-0 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-[13px]" data-testid="layout-tb-help-sheet">
-          {([
-            [['Tab'], 'nav.layout_tb_sheet_tab'],
-            [['Space'], 'nav.layout_tb_sheet_space'],
-            [['↑', '↓', '←', '→'], 'nav.layout_tb_sheet_arrows'],
-            [['Esc'], 'nav.layout_tb_sheet_esc'],
-            [['Shift+F10'], 'nav.layout_tb_sheet_menu'],
-            [['Delete'], 'nav.layout_tb_sheet_delete'],
-            [[KEY_UNDO], 'nav.layout_tb_undo'],
-            [[KEY_REDO], 'nav.layout_tb_redo'],
-            [['?'], 'nav.layout_tb_sheet_help'],
-          ] as const).map(([keys, label]) => (
-            <div key={label} className="contents">
-              <dt className="flex gap-1 whitespace-nowrap">{keys.map(k => <kbd key={k} className="rounded border border-border bg-bg px-1.5 font-mono text-[11px] text-muted">{k}</kbd>)}</dt>
-              <dd className="m-0 text-text">{i18nT(label)}</dd>
-            </div>
-          ))}
-        </dl>
-      </Modal>
+      {/* Checkpoint 114: one Add window for 1a, 1b and 1c (add-window-research.md). */}
+      {addOpen && <AddDialog zone={lastAddZone()} onAdd={(id, z) => moveInto(id, z, 'end')} onClose={() => { setAddOpen(false); requestAnimationFrame(() => addRef.current?.focus()) }} />}
       <Modal open={discardOpen} onClose={() => setDiscardOpen(false)} title={i18nT('nav.layout_tb_discard_title')} maxWidth={440}
         footer={<>
           <Btn autoFocus onClick={() => setDiscardOpen(false)} data-testid="layout-tb-keep">{i18nT('nav.layout_tb_keep')}</Btn>
@@ -1000,31 +784,12 @@ export function ToolbarEditBar() {
         onSave={name => {
           const next = [...saved, { name, layout: snapshotLayout() }]
           writeSavedTemplates(next); setSaved(next); setNameOpen(false)
+          // The new template is the picked one now.
+          notePicked(name)
           announceLayout(i18nT('nav.layout_tb_tpl_saved', { name }))
         }}
       />
     </OverlayPortal>
-  )
-}
-
-function HelpPopover({ anchor, text, onClose }: { anchor: React.RefObject<HTMLButtonElement | null>; text: string; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null)
-  useLayoutEffect(() => {
-    const r = anchor.current?.getBoundingClientRect()
-    if (r) setPos({ left: Math.max(8, r.left + r.width / 2 - 150), bottom: window.innerHeight - r.top + 8 })
-  }, [anchor])
-  useEffect(() => {
-    const away = (e: PointerEvent) => { const t = e.target as Node; if (!ref.current?.contains(t) && !anchor.current?.contains(t)) onClose() }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() } }
-    window.addEventListener('pointerdown', away, true)
-    window.addEventListener('keydown', esc, true)
-    return () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('keydown', esc, true) }
-  }, [anchor, onClose])
-  return (
-    <div ref={ref} role="note" data-testid="layout-tb-help-popover" className="fixed z-[86] w-[300px] rounded-xl border border-border bg-bg-elevated px-3 py-2.5 text-[13px] text-text shadow-2xl" style={pos ?? { visibility: 'hidden' }}>
-      {text}
-    </div>
   )
 }
 

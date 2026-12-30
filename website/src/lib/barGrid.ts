@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import {
-  LOGO_ITEM, WIDGET_ITEMS, readLogoPlace, readPlace, readShellPlacement, setSearchStyle, SEARCH_ITEM, type BarZone,
+  LOGO_ITEM, WIDGET_ITEMS, readLogoPlace, readPlace, readShellPlacement, SEARCH_ITEM, type BarZone,
 } from './shellLayout'
 
 /** Every item and bar back to the bars' Show setting (Reset). */
@@ -42,13 +42,21 @@ function readStyles(): Record<string, ItemStyle> {
   }
 }
 
-/** Arriving in a bar, an item drops any old choice of its own and follows
- *  that bar's Show setting; search, which keeps its own field-or-icon style,
- *  takes the bar's setting too. */
+/** Checkpoint 114 (bug fix, bar-grid-icon-only-research.md part 1b): an item
+ *  arriving in a bar keeps how it looked, so a drop never turns it into an
+ *  icon on its own (the 2026-11-11 rule). From the sidebar or Not shown it
+ *  keeps its words; from the other bar it keeps that bar's look. Search keeps
+ *  its own field-or-icon form. The bar's own setting (setBarStyle) still sets
+ *  every item in it at once. */
 export function arriveInBar(zone: BarZone, id: string): void {
+  if (id === SEARCH_ITEM) return
   const m = readStyles()
-  if (id in m) { delete m[id]; safeSetItem(STYLE_KEY, JSON.stringify(m)); window.dispatchEvent(new Event(STYLE_EVENT)) }
-  if (id === SEARCH_ITEM) setSearchStyle(readBarStyle(zone) === 'icon' ? 'icon' : 'field')
+  const other: BarZone = zone === 'top' ? 'bottom' : 'top'
+  const was = m[id] ?? (barIds(other).includes(id) ? readBarStyle(other) : 'label')
+  if (m[id] === was) return
+  m[id] = was
+  safeSetItem(STYLE_KEY, JSON.stringify(m))
+  window.dispatchEvent(new Event(STYLE_EVENT))
 }
 
 /** How an item will look in a bar: its own choice, else the bar's setting. */

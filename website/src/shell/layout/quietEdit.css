@@ -62,3 +62,12 @@ html[data-edit-quiet] [data-layout-item^="rail-group:"] {
 html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group] {
   outline-color: transparent !important;
 }
+
+/* Checkpoint 114 (Muna): a faint dotted outline on each bar's area at rest,
+   so the bars read as editable. The colour mix (22% of the text colour) and
+   the 1px dotted line are my picks, no source. While an item is dragged the
+   areas' own drop outlines show instead. */
+html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline]:not([data-layout-outline="page"]) {
+  outline: 1px dotted color-mix(in srgb, var(--text) 22%, transparent);
+  outline-offset: -1px;
+}

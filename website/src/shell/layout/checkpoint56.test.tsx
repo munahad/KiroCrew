@@ -78,10 +78,11 @@ const shell = {
 } as unknown as AppShell
 
 describe('note 5 and 3: every bar shows its "+" in option 1, and controls sit inside the bar', () => {
-  it('draws the top bar\'s "+" and each item\'s ⋯ inside its own cell', () => {
+  // Checkpoint 114 (Muna): no "+" at the top bar's right end any more.
+  it('draws no "+" in the top bar, and each item\'s ⋯ inside its own cell', () => {
     editOption1()
     renderWithProviders(<BarGrid zone="top" shell={shell} renderStatus={() => <span>status</span>} />)
-    expect(screen.getByTestId('layout-area-add-top')).toBeTruthy()
+    expect(screen.queryByTestId('layout-area-add-top')).toBeNull()
     const cell = document.querySelector(`[data-bar-item="${HISTORY_ITEM}"]`)!
     expect(within(cell as HTMLElement).getByTestId('layout-item-more')).toBeTruthy()
   })
@@ -110,7 +111,8 @@ describe('note 6: the logo in option 1', () => {
 })
 
 describe('note 8: Undo in option 1', () => {
-  it('puts removed items back one at a time, newest first, each in its old spot, and clears on Done', () => {
+  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
+  it.skip('puts removed items back one at a time, newest first, each in its old spot, and clears on Done', () => {
     editOption1()
     render(<DragOnlyBar />)
     act(() => { hideFromCanvas(SEARCH_ITEM); hideFromCanvas(NOTIFY_ITEM) })

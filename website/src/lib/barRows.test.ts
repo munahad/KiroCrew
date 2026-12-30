@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { barRowsOnEdge, moveBarTo, readBarBeside, readBarEdges } from './shellLayout'
+import { BAR_MOVES_ON, barRowsOnEdge, moveBarTo, readBarBeside, readBarEdges } from './shellLayout'
 
 // Checkpoint 109: bars on one edge share a row side by side, or stack.
-describe('bar rows on an edge', () => {
+// Checkpoint 114: whole-bar moves are off (BAR_MOVES_ON); these run again when it is on.
+describe.skipIf(!BAR_MOVES_ON)('bar rows on an edge', () => {
   beforeEach(() => localStorage.clear())
 
   it('joins a row next to a bar, at its end or its start', () => {

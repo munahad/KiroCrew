@@ -31,7 +31,9 @@ import { i18nT } from '../../i18n/t'
 import { editsOnWindow, useEditOption } from '../../lib/editOption'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
-import { insertPin, isDemoApp, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
+import { fitsSection, insertPin, isDemoApp, isUserSection, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
+import { moveItemToSection, newSection } from '../nav/sections'
+import { groupTitle } from '../nav/railCustomize'
 import {
   CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
   setSearchStyle, setSidebarMembership, useLayoutEditing, useSearchStyle, zoneOf, type ShellZone,
@@ -609,13 +611,15 @@ function LayoutItemMenu() {
   const inBar = m.zone === 'top' || m.zone === 'bottom'
   const items: { key: string; label: string; run: () => void; icon?: JSX.Element }[] = []
   const ARROW = { ArrowLeft: <ArrowLeft size={13} aria-hidden="true" />, ArrowRight: <ArrowRight size={13} aria-hidden="true" />, ArrowUp: <ArrowUp size={13} aria-hidden="true" />, ArrowDown: <ArrowDown size={13} aria-hidden="true" /> }
-  const dirKey = { ArrowLeft: 'nav.layout_move_left', ArrowRight: 'nav.layout_move_right', ArrowUp: 'nav.layout_move_up', ArrowDown: 'nav.layout_move_down' } as const
+  // Checkpoint 114 (Muna): menu rows say the move only ("Move up"); the menu's
+  // own name already says which item it is for.
+  const dirKey = { ArrowLeft: 'nav.layout_menu_move_left', ArrowRight: 'nav.layout_menu_move_right', ArrowUp: 'nav.layout_menu_move_up', ArrowDown: 'nav.layout_menu_move_down' } as const
   const horizontal = (d: string) => d === 'ArrowLeft' || d === 'ArrowRight'
   const dirs = (Object.keys(dirKey) as (keyof typeof dirKey)[]).filter(d => horizontal(d) === inBar)
   for (const d of m.steps === false ? [] : dirs) {
     // The same check as the step arrows (note 28: apps stop above Terminal and "You").
     if (!canStepItem(m.id, m.zone, d === 'ArrowLeft' || d === 'ArrowUp' ? -1 : 1)) continue
-    items.push({ key: d, icon: ARROW[d], label: i18nT(dirKey[d], { item: m.label }), run: () => {
+    items.push({ key: d, icon: ARROW[d], label: i18nT(dirKey[d]), run: () => {
       let to: ShellZone | null = null
       trackMove(m.id, m.label, () => { to = stepItem(m.id, m.zone, d) })
       if (to) announceStep(m.label, m.zone, to, d)
@@ -641,6 +645,16 @@ function LayoutItemMenu() {
         announceLayout(i18nT(iconOnly ? 'nav.layout_now_label' : 'nav.layout_now_icon', { item: m.label }))
       }
     } })
+  }
+  // Checkpoint 114: a pinned session or bot in the sidebar moves between the
+  // user's sections (sections.ts).
+  if (m.zone === 'sidebar' && fitsSection(m.id)) {
+    const groups = readSidebarGroups()
+    const sections = groups.filter(g => isUserSection(g.id))
+    const inSection = sections.find(g => g.items.includes(m.id))
+    for (const g of sections) if (g !== inSection) items.push({ key: `section-${g.id}`, label: i18nT('nav.rail_move_to_section', { name: groupTitle(g) }), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, g.id)) })
+    if (inSection) items.push({ key: 'section-main', label: i18nT('nav.rail_move_to_main'), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, null)) })
+    items.push({ key: 'section-new', label: i18nT('nav.rail_move_to_new_section'), run: () => newSection(m.id) })
   }
   // A sample pinned app in the sidebar is unpinned rather than removed (it goes to the "+" list).
   const unpin = m.zone === 'sidebar' && (isDemoApp(m.id) || isSampleExtra(m.id)) && m.id !== FEATURE2_ITEM && m.id !== CREW_BOARD_ITEM && m.id !== NEW_BOT_ITEM
