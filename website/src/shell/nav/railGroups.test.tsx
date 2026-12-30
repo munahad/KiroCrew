@@ -118,25 +118,14 @@ describe('RailGroups rail-only names', () => {
     expect(screen.getByText('Sessions')).toBeTruthy()
   })
 
-  it('treats saving an unchanged name as no rename', async () => {
+  // Checkpoint 114 (Muna): built-in parts cannot be renamed; only a pinned
+  // session or bot gets a sidebar name of its own.
+  it('offers no Rename on built-in rows', async () => {
     renderRail()
     fireEvent.contextMenu(screen.getByText('Library'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /Rename in sidebar/ }))
-    await flushFrame()
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Rename in sidebar' }), { key: 'Enter' })
+    expect((await screen.findAllByRole('menuitem')).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('menuitem', { name: /Rename in sidebar/ })).toBeNull()
     expect(localStorage.getItem(RAIL_LAYOUT_KEY)).toBeNull()
-  })
-
-  it('cancels a rename with Escape and writes nothing', async () => {
-    renderRail()
-    fireEvent.contextMenu(screen.getByText('Mates'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /Rename in sidebar/ }))
-    await flushFrame()
-    const field = screen.getByRole('textbox', { name: 'Rename in sidebar' })
-    fireEvent.change(field, { target: { value: 'Nope' } })
-    fireEvent.keyDown(field, { key: 'Escape' })
-    expect(localStorage.getItem(RAIL_LAYOUT_KEY)).toBeNull()
-    expect(screen.queryByRole('textbox')).toBeNull()
   })
 })
 

@@ -373,8 +373,11 @@ function useStripAbove(enabled: boolean) {
   return { ref }
 }
 
-export function ItemMoreButton({ id, zone, label, narrow = false, inline = false, inRow = false }: {
+export function ItemMoreButton({ id, zone, label, narrow = false, inline = false, inRow = false, corner = false }: {
   id: string; zone: ShellZone; label: string; narrow?: boolean
+  /** Checkpoint 116: laid over the item's top-right corner, taking no room
+   *  (the logo in the 58px icon strip stays on the icons' column). */
+  corner?: boolean
   /** Note 82: inside a More list, the controls sit in the item's own row (its
    *  right end, on the list's colour), so they never cover the next row. */
   inRow?: boolean
@@ -460,6 +463,7 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   // take no room in the bar and never cover an icon. Still each its own Tab
   // stop right after the item.
   if (inRow) return <span className={`${fade} right-1 top-1/2 -translate-y-1/2 z-10 items-center gap-0.5 rounded-md bg-bg-elevated pl-1`} data-testid="layout-item-controls">{arrows}{more}</span>
+  if (corner) return <span className={`${fade} -right-1.5 -top-1.5 items-center rounded-md bg-bg-elevated`} data-testid="layout-item-controls">{more}</span>
   // Note 41: the sidebar logo keeps its in-row controls (it has its own grip).
   if (inline && !inBar) return <span className={`${fade.replace('absolute ', 'relative ')} shrink-0 items-center gap-0.5`}>{arrows}{more}</span>
   // Note 165 (replaces note 154): the bottom bar's strip sits just above

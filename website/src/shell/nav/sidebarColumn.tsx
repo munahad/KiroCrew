@@ -110,6 +110,9 @@ function ColumnRow({ id, label, editing, live, collapsed, chip, faded, flash = f
         onKeyDown={light ? onLightKey : 'onKeyDown' in kbd ? kbd.onKeyDown : undefined}
         className={`absolute inset-0 flex items-center outline-none ${
           chip ? 'rounded-md border border-border bg-bg' : ''} ${
+          // Checkpoint 116: in the icon strip the chip's border took 2px, so
+          // the row's padding pushed its icon 1px right; centred instead.
+          chip && collapsed ? '[&_.nav-item]:!px-0 [&_.nav-item]:justify-center' : ''} ${
           faded ? 'opacity-40' : ''
         } ${flash ? 'rounded-md bg-text/10 transition-colors duration-700' : ''} ${editing ? 'rounded-lg cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent data-[held]:ring-2 data-[held]:ring-accent data-[held]:bg-accent-subtle' : ''}`}
       >

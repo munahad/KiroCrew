@@ -214,20 +214,21 @@ function EditableLogo({ collapsed, onExpand, children }: { collapsed: boolean; o
   const kbd = useLayoutItemProps(LOGO_ITEM, 'sidebar', label)
   if (!on) return <>{children}</>
   return (
-    <div data-testid="sidebar-logo-item" className={`group/edit relative flex min-w-0 items-center gap-1 ${collapsed ? '' : 'flex-1'}`}>
+    <div data-testid="sidebar-logo-item" className={`group/edit relative flex min-w-0 items-center ${collapsed ? 'justify-center' : 'flex-1 gap-1'}`}>
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events -- `kbd` makes it a focusable button with its keyboard path */}
       <div
         {...kbd}
         draggable
         onDragStart={e => startItemDrag(e, LOGO_ITEM)}
         onClick={collapsed ? onExpand : undefined}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-md outline-none cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent"
+        className={`flex min-w-0 flex-1 items-center ${collapsed ? "justify-center" : ""} gap-1 rounded-md outline-none cursor-grab active:cursor-grabbing [&_*]:cursor-grab hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-accent`}
       >
         {/* Note 117: the grip sits in the sidebar's margin, taking no room from the wordmark. */}
         {!collapsed && <GripVertical size={12} aria-hidden="true" className="absolute -left-3 top-1/2 -translate-y-1/2 text-muted opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100" />}
         {children}
       </div>
-      <ItemMoreButton id={LOGO_ITEM} zone="sidebar" label={label} inline />
+      {/* Checkpoint 116: in the icon strip the ⋯ sits over the logo's corner, so the logo stays centred. */}
+      <ItemMoreButton id={LOGO_ITEM} zone="sidebar" label={label} inline={!collapsed} corner={collapsed} />
     </div>
   )
 }

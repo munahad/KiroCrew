@@ -34,7 +34,7 @@ function renderModal(onCommit = vi.fn()) {
 describe('RailCustomizeModal', () => {
   it('lists groups, rows and the shelf without per-row buttons', () => {
     renderModal()
-    expect(screen.getAllByRole('textbox', { name: 'Group name' })).toHaveLength(2)
+    expect(screen.getAllByRole('textbox', { name: 'Section name' })).toHaveLength(2)
     expect(screen.getByText('Sessions')).toBeTruthy()
     expect(screen.getByText('Not in the sidebar')).toBeTruthy()
     expect(screen.getByText('Schedule')).toBeTruthy()
@@ -52,7 +52,7 @@ describe('RailCustomizeModal', () => {
 
   it('renames a group by typing in its title', () => {
     renderModal()
-    const [first] = screen.getAllByRole('textbox', { name: 'Group name' })
+    const [first] = screen.getAllByRole('textbox', { name: 'Section name' })
     first.focus()
     fireEvent.change(first, { target: { value: 'Daily' } })
     fireEvent.keyDown(first, { key: 'Enter' })
@@ -61,7 +61,7 @@ describe('RailCustomizeModal', () => {
 
   it('reverts a title with Escape', () => {
     renderModal()
-    const [first] = screen.getAllByRole('textbox', { name: 'Group name' })
+    const [first] = screen.getAllByRole('textbox', { name: 'Section name' })
     first.focus()
     fireEvent.change(first, { target: { value: 'Nope' } })
     fireEvent.keyDown(first, { key: 'Escape' })
@@ -71,13 +71,13 @@ describe('RailCustomizeModal', () => {
 
   it('removes a group', () => {
     renderModal()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove group' })[1])
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete section' })[1])
     expect(readRailLayout().groups.map(g => g.id)).toEqual(['workspace'])
   })
 
   it('adds a new, untitled group', () => {
     renderModal()
-    fireEvent.click(screen.getByRole('button', { name: /New group/ }))
+    fireEvent.click(screen.getByRole('button', { name: /New section/ }))
     expect(readRailLayout().groups.map(g => g.id)).toEqual(['workspace', 'apps', 'group-3'])
   })
 })
