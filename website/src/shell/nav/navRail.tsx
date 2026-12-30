@@ -125,6 +125,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // icons (a tool window bar's look, JetBrains), named on hover.
   const lyingRail = !isMobile && (barEdges.sidebar === 'top' || barEdges.sidebar === 'bottom')
   const railNarrow = effectiveCollapsed || lyingRail
+  // Checkpoint 118: the collapsed strip on a side edge opens on any empty click (normal view only).
+  const stripOpens = !isMobile && effectiveCollapsed && !lyingRail && !layoutEditing && !focusActive
   // Checkpoint 98 (Muna): All in top bar's sidebar, brought back by an item,
   // holds only its items (pickedTemplate.ts).
   const bare = useBareAreas().sidebar && !isMobile
@@ -541,7 +543,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
           <nav
             ref={railPeekSurface}
-            className="focus-chrome-rail relative bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-0 mb-2 shadow-sm z-50 overflow-hidden"
+            className={`focus-chrome-rail relative bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-0 mb-2 shadow-sm z-50 overflow-hidden ${stripOpens ? 'cursor-pointer' : ''}`}
+            data-strip-opens={stripOpens || undefined}
             // Checkpoint 99 (1c): this bar's window edge, and its move grip's bar.
             data-move-bar="sidebar"
             data-edge={barEdges.sidebar}
@@ -572,12 +575,30 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             // Mouse-only by nature; keyboard users reach the same menu with
             // Shift+F10 / the Menu key on any rail row.
             onContextMenu={forwardRailContextMenu}
+            // Checkpoint 118 (Muna): the collapsed strip on the left or right
+            // edge, outside edit mode: a click on any empty part opens the
+            // full sidebar. A click on an item (a link, a button, anything
+            // with a role or a Tab stop) does what it always did.
+            onClick={stripOpens ? e => {
+              const nav = e.currentTarget
+              const t = e.target as Element
+              if (!nav.contains(t)) return
+              const hit = t.closest('a, button, input, select, textarea, label, [role], [tabindex]')
+              if (hit && hit !== nav) return
+              toggleNav()
+            } : undefined}
             // Design exploration: while editing the layout, a drop anywhere on
             // the sidebar (not only over its groups) pins the item there.
             {...railWideDropProps}
             {...hiddenChromeProps(focusActive && !railPeek.open && focusChromeInert)}
             {...(focusActive ? railPeek.surfaceProps : {})}
           >
+            {/* Checkpoint 118: the strip's open action, named for screen
+                readers. Out of the Tab order: the logo or expand button is
+                the keyboard's way, as before. */}
+            {stripOpens && (
+              <button type="button" tabIndex={-1} className="sr-only" aria-label={i18nT('app.expand_sidebar')} onClick={toggleNav} data-testid="rail-strip-expand" />
+            )}
             {/* Design exploration: the drafting grid while dragging is drawn
                 by the sidebar's row column itself (sidebarColumn.tsx). */}
             {navBody}
