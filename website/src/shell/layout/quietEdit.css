@@ -70,9 +70,24 @@ html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group] {
    above, so they win at rest. */
 html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group][data-bar-group],
 html[data-edit-quiet][data-edit-dragging] [data-bar-group][data-bar-group] {
-  outline: 1px dashed color-mix(in srgb, var(--text) 40%, transparent) !important;
+  /* Checkpoint 116 (Muna): stronger, at least 3:1 against the bar (WCAG
+     1.4.11): the --muted token, solid (measured against the top bar: 5.7:1 dark, 6.8:1 light). */
+  outline: 1px dashed var(--muted) !important;
   outline-offset: -1px;
 }
 html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline="sidebar"]:not([data-layout-outline="page"]) {
-  border: 1px dashed color-mix(in srgb, var(--text) 40%, transparent) !important;
+  border: 1px dashed var(--muted) !important;
+}
+
+/* Checkpoint 116 (Muna): 1c's toolbar stands off the page, in Crew's own
+   tokens. A raised surface (--bg-elevated; in dark --bg-hover, since
+   --bg-elevated there is the page's own shade), a --muted border (at least
+   3:1 against the page, WCAG 1.4.11) and the menus' shadow (--shadow-lg). */
+html[data-edit-quiet] [data-testid="layout-toolbar"] {
+  background: var(--bg-elevated);
+  border-color: var(--muted);
+  box-shadow: var(--shadow-lg);
+}
+html[data-edit-quiet][data-mode="dark"] [data-testid="layout-toolbar"] {
+  background: var(--bg-hover);
 }

@@ -161,7 +161,8 @@ function OlderExplorations({ value, labelOf }: { value: EditOption; labelOf: (o:
         className="flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-0.5 text-[12px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-4"
         style={{ border: `1.5px solid ${INK}`, background: on ? INK : 'transparent', color: on ? BAND : INK, outlineColor: on ? BAND : INK }}
       >
-        {name}
+        {/* Checkpoint 116: the open older option is named on the button. */}
+        {on ? i18nT('nav.layout_older_explorations_on', { name: labelOf(value) }) : name}
         <span aria-hidden="true">▾</span>
       </button>
       {open && (

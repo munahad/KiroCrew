@@ -120,6 +120,11 @@ describe('note 36: option 2 under Older explorations', () => {
     act(() => { fireEvent.click(item) })
     expect(readEditOption()).toBe('panel')
     expect(screen.queryByTestId('older-explorations-menu')).toBeNull()
+    // Checkpoint 116: the band names the open older option; 1c is not checked.
+    expect(screen.getByTestId('older-explorations').textContent).toContain(i18nT('nav.layout_older_explorations_on', { name: i18nT('nav.layout_option_panel') }))
+    expect((screen.getByRole('radio', { name: i18nT('nav.layout_option_quiet') }) as HTMLInputElement).checked).toBe(false)
+    act(() => { fireEvent.click(screen.getByTestId('older-explorations')) })
+    expect(within(screen.getByTestId('older-explorations-menu')).getByRole('menuitemradio', { name: new RegExp(i18nT('nav.layout_option_panel')) }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('Escape closes the menu and gives focus back to its button', async () => {

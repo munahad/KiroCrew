@@ -5766,6 +5766,8 @@
     "layout_add_dialog_hint": "Choose a bar, then select an item to add it there. Or drag an item onto the window.",
     "layout_tb_tpl_default": "Default",
     "layout_tb_mode": "Editing layout",
+    "layout_older_explorations_on": "Older explorations: {{name}}",
+    "layout_tb_move_how": "Drag, or press Enter then the arrow keys",
     "layout_tb_add_item": "Add item",
     "layout_tb_save_layout": "Save layout",
     "layout_tb_save_layout_template": "Save layout as template",

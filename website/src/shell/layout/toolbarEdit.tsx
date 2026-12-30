@@ -1104,6 +1104,7 @@ function QuietToolbarBar() {
   }
   const lineId = useId()
   const modeId = useId()
+  const gripHowId = useId()
 
   const [addOpen, setAddOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
@@ -1281,7 +1282,9 @@ function QuietToolbarBar() {
             data-tb=""
             aria-label={i18nT('nav.layout_tb_move')}
             aria-pressed={moving}
-            {...tip.props(i18nT('nav.layout_tb_move_tip'))}
+            // Checkpoint 116 (Muna): no hover tip on the grip; the keyboard
+            // steps are its description for screen readers, not drawn.
+            aria-describedby={gripHowId}
             onPointerDown={onGripPointerDown}
             onKeyDown={onGripKey}
             className={`flex h-8 w-5 shrink-0 cursor-grab items-center justify-center rounded-md border-none bg-transparent text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing ${moving ? 'bg-accent-subtle text-text ring-2 ring-accent' : ''}`}
@@ -1289,6 +1292,7 @@ function QuietToolbarBar() {
           >
             <GripVertical size={14} aria-hidden="true" />
           </button>
+          <span id={gripHowId} className="sr-only" data-testid="layout-tb-move-how">{i18nT('nav.layout_tb_move_how')}</span>
           {/* The mode's name (NN/g "clearly named modes"; Apple "a title
               that identifies a task"). Text, not a control. */}
           <span id={modeId} className="shrink-0 px-1.5 text-[13px] font-medium text-text-strong" data-testid="layout-tb-mode">{i18nT('nav.layout_tb_mode')}</span>
