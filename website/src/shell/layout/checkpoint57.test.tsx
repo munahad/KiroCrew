@@ -39,8 +39,7 @@ afterEach(() => {
 })
 
 describe('note 16: option 1 Undo lists every removal', () => {
-  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
-  it.skip('reads "N removed · Undo ▾" and restores one in the middle on its own', () => {
+  it('reads "N removed · Undo ▾" and restores one in the middle on its own', () => {
     setEditOption('drag')
     act(() => setLayoutEditing(true))
     render(<DragOnlyBar />)

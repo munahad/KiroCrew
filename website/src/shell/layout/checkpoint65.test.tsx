@@ -97,8 +97,7 @@ describe('note 18: Undo for moves in option 1', () => {
     expect(readRemovedStack()).toHaveLength(0)
   })
 
-  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
-  it.skip('shows "<item> moved · Undo", and Cmd/Ctrl+Z undoes it', () => {
+  it('shows "<item> moved · Undo", and Cmd/Ctrl+Z undoes it', () => {
     edit()
     render(<DragOnlyBar />)
     const label = layoutItemLabel(SEARCH_ITEM)
@@ -123,10 +122,16 @@ describe('note 33: a logo moved inside the A top bar is the person\'s choice', (
   })
 })
 
-describe('note 36: option 2 stored as the choice falls back to option 1', () => {
-  it('reads as option 1 after the load step', () => {
+describe('checkpoint 115: a stored pick from either list is kept', () => {
+  it('keeps an older option, and falls back to 1c only for an unknown value', () => {
     localStorage.setItem('mc-layout-edit-option', 'panel')
     dropOlderStoredOption()
-    expect(readEditOption()).toBe('drag')
+    expect(readEditOption()).toBe('panel')
+    localStorage.setItem('mc-layout-edit-option', 'toolbar')
+    dropOlderStoredOption()
+    expect(readEditOption()).toBe('toolbar')
+    localStorage.setItem('mc-layout-edit-option', 'nonsense')
+    dropOlderStoredOption()
+    expect(readEditOption()).toBe('quiet')
   })
 })

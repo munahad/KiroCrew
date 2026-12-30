@@ -100,19 +100,23 @@ describe('the account badge', () => {
 describe('note 36: option 2 under Older explorations', () => {
   afterEach(() => { cleanup(); act(() => setLayoutEditing(false)); localStorage.clear() })
 
-  it('the band shows options 1 and 3, and the menu opens option 2', async () => {
+  // Checkpoint 115 (Muna): the band shows 1c only; 1a, 1b, 2 and Edit in a list are in the menu.
+  it('the band shows 1c only, and the menu holds 1a, 1b, 2 and the list, opening each', async () => {
     setEditOption('drag')
     act(() => setLayoutEditing(true))
     render(<MemoryRouter><EditOptionSwitcher /></MemoryRouter>)
     const radios = screen.getAllByRole('radio').map(r => r.getAttribute('aria-label'))
-    expect(radios).toContain(i18nT('nav.layout_option_drag'))
-    expect(radios).toContain(i18nT('nav.layout_option_preview'))
-    expect(radios).not.toContain(i18nT('nav.layout_option_panel'))
+    expect(radios).toContain(i18nT('nav.layout_option_quiet'))
+    for (const o of ['drag', 'toolbar', 'preview', 'panel']) expect(radios).not.toContain(i18nT(`nav.layout_option_${o}`))
     const button = screen.getByTestId('older-explorations')
     expect(button.getAttribute('aria-haspopup')).toBe('menu')
     act(() => { fireEvent.click(button) })
-    const item = within(screen.getByTestId('older-explorations-menu')).getByRole('menuitemradio', { name: i18nT('nav.layout_option_panel') })
-    await waitFor(() => expect(document.activeElement).toBe(item))
+    const menu = screen.getByTestId('older-explorations-menu')
+    const names = within(menu).getAllByRole('menuitemradio').map(e => e.textContent?.replace(/^✓/, '').trim())
+    expect(names).toEqual(['drag', 'toolbar', 'preview', 'panel'].map(o => i18nT(`nav.layout_option_${o}`)))
+    const first = within(menu).getAllByRole('menuitemradio')[0]
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    const item = within(menu).getByRole('menuitemradio', { name: i18nT('nav.layout_option_panel') })
     act(() => { fireEvent.click(item) })
     expect(readEditOption()).toBe('panel')
     expect(screen.queryByTestId('older-explorations-menu')).toBeNull()

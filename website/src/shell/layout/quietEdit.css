@@ -63,11 +63,16 @@ html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group] {
   outline-color: transparent !important;
 }
 
-/* Checkpoint 114 (Muna): a faint dotted outline on each bar's area at rest,
-   so the bars read as editable. The colour mix (22% of the text colour) and
-   the 1px dotted line are my picks, no source. While an item is dragged the
-   areas' own drop outlines show instead. */
-html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline]:not([data-layout-outline="page"]) {
-  outline: 1px dotted color-mix(in srgb, var(--text) 22%, transparent);
+/* Checkpoint 115 (Muna, Molly): 1a's dashed lines in 1c's edit mode too, at
+   1a's strength: each bar group's 1px dashed line at 40% of the text colour
+   (barGridView.tsx, drafting look) and the sidebar card's 1px dashed border
+   at 40% (layoutZones.tsx, flat look). These come after the quiet rules
+   above, so they win at rest. */
+html[data-edit-quiet]:not([data-edit-dragging]) [data-bar-group][data-bar-group],
+html[data-edit-quiet][data-edit-dragging] [data-bar-group][data-bar-group] {
+  outline: 1px dashed color-mix(in srgb, var(--text) 40%, transparent) !important;
   outline-offset: -1px;
+}
+html[data-edit-quiet]:not([data-edit-dragging]) [data-layout-outline="sidebar"]:not([data-layout-outline="page"]) {
+  border: 1px dashed color-mix(in srgb, var(--text) 40%, transparent) !important;
 }

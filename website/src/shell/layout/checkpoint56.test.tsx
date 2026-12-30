@@ -111,8 +111,7 @@ describe('note 6: the logo in option 1', () => {
 })
 
 describe('note 8: Undo in option 1', () => {
-  // Checkpoint 114: 1a shows the one-row toolbar, whose Undo covers this; 1a's own message is off.
-  it.skip('puts removed items back one at a time, newest first, each in its old spot, and clears on Done', () => {
+  it('puts removed items back one at a time, newest first, each in its old spot, and clears on Done', () => {
     editOption1()
     render(<DragOnlyBar />)
     act(() => { hideFromCanvas(SEARCH_ITEM); hideFromCanvas(NOTIFY_ITEM) })

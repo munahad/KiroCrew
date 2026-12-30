@@ -24,27 +24,29 @@ export const EDIT_OPTIONS: readonly EditOption[] = ['drag', 'panel', 'preview', 
 
 /** Options 1 and 4 edit the real window the same way; only their bar differs. */
 export const editsOnWindow = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
-/** Options 4 and 5 show the bottom toolbar. Checkpoint 114 (Muna): option 1
- *  (1a) shows the same one-row toolbar, in place of its hint bar. */
-export const showsToolbar = (o: EditOption) => o === 'drag' || o === 'toolbar' || o === 'quiet'
+/** Options 4 and 5 show the bottom toolbar (checkpoint 115: 1a keeps its own bar). */
+export const showsToolbar = (o: EditOption) => o === 'toolbar' || o === 'quiet'
 
 /** Checkpoint 65 (note 36): option 2 moved to the band's "Older
  *  explorations" menu. The band's own switch shows these two. */
 // Checkpoint 89: the three on-the-window options side by side (1a, 1b, 1c),
 // then the preview (2).
-export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'toolbar', 'quiet', 'preview']
-export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['panel']
+// Checkpoint 115 (Muna): the band shows 1c only; 1a, 1b, 2 and Edit in a list
+// fold into Older explorations, and still open as before from there.
+export const MAIN_EDIT_OPTIONS: readonly EditOption[] = ['quiet']
+export const OLDER_EDIT_OPTIONS: readonly EditOption[] = ['drag', 'toolbar', 'preview', 'panel']
 
 const KEY = 'mc-layout-edit-option'
 const EVENT = 'mc:layout-edit-option-changed'
 const IN_TEST = import.meta.env?.MODE === 'test'
-// Option 1 is the default now (note 36); the test runner keeps option 2,
-// which the older tests were written against.
-const DEFAULT: EditOption = IN_TEST ? 'panel' : 'drag'
-/** Note 36: option 2, if stored as the choice, falls back to option 1 on load
- *  (choosing it from Older explorations still opens it for this visit). */
+// Checkpoint 115: 1c is the default; the test runner keeps option 2, which
+// the older tests were written against.
+const DEFAULT: EditOption = IN_TEST ? 'panel' : 'quiet'
+/** Checkpoint 115 (was note 36): a stored pick in either list is kept, so an
+ *  older saved option still opens; only an unknown value falls back to 1c. */
 export function dropOlderStoredOption(): void {
-  if ((OLDER_EDIT_OPTIONS as readonly unknown[]).includes(safeGetItem(KEY))) safeSetItem(KEY, 'drag')
+  const v = safeGetItem(KEY)
+  if (v !== null && !([...MAIN_EDIT_OPTIONS, ...OLDER_EDIT_OPTIONS] as readonly unknown[]).includes(v)) safeSetItem(KEY, 'quiet')
 }
 if (!IN_TEST && typeof window !== 'undefined') dropOlderStoredOption()
 
