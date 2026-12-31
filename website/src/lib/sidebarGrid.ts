@@ -90,6 +90,10 @@ export const isFootItem = (id: string) => FOOT.has(id)
  *  sample pinned apps and installed apps. */
 export const isSidebarApp = (id: string) =>
   isAppNavId(id) || isDemoApp(id) || (SAMPLE_EXTRA_APPS as readonly string[]).includes(id) || id === 'apps' || id === 'apps-library' || id === 'projects'
+
+/** Checkpoint 121: rows a user section would not take (built-in pages),
+ *  dropped inside one and put back above it; the sidebar says why. */
+export const SECTION_REFUSED_EVENT = 'mc:section-refused'
 /** The sidebar's foot: the tool rows (the terminal) and the foot rows ("You"). */
 export const isSidebarFoot = (id: string) => isFootItem(id) || readShellPlacement().side.includes(id)
 /**
@@ -320,6 +324,8 @@ export function commitColumn(groups: readonly RailGroup[], ids: readonly string[
   for (let pass = 0; pass < 4; pass++) {
     const bad = next.flatMap(g => (isUserSection(g.id) ? g.items.filter(id => !fitsSection(id) && !isSidebarFoot(id) && !isWindowToggle(id)).map(id => [id, g.id] as const) : []))
     if (bad.length === 0) break
+    // Checkpoint 121: never put a row back with no word; the sidebar says why.
+    if (pass === 0 && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<string[]>(SECTION_REFUSED_EVENT, { detail: bad.map(([id]) => id) }))
     const stored = readSidebarRows()
     let cur: Rows = { ...stored, ...rows }
     for (const [id, gid] of bad) {
@@ -357,7 +363,8 @@ function titledBlocks(groups: readonly RailGroup[]): Block[] {
 }
 /** Whether user section `groupId` can move one block up (-1) or down (+1). */
 export function canMoveSection(groups: readonly RailGroup[], groupId: string, delta: -1 | 1): boolean {
-  if (!isUserSection(groupId)) return false
+  // Checkpoint 121: the Apps heading moves the same way (owner: same menu everywhere).
+  if (!isUserSection(groupId) && groupId !== APPS_GROUP_ID) return false
   const b = titledBlocks(groups)
   const i = b.findIndex(x => x.id === groupId)
   return i >= 0 && i + delta >= 0 && i + delta < b.length

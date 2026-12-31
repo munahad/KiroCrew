@@ -31,14 +31,14 @@ import { i18nT } from '../../i18n/t'
 import { editsOnWindow, useEditOption } from '../../lib/editOption'
 import { setItemStyle, useItemStyle } from '../../lib/barGrid'
 import { ADD_GROUP, BAR_GROUPS, canStepInBar, groupOf, placeInGroup, stepInBar, takeGroupCrossing, type BarGroup } from '../../lib/barGroups'
-import { fitsSection, insertPin, isDemoApp, isUserSection, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
-import { moveItemToSection, newSection } from '../nav/sections'
-import { groupTitle } from '../nav/railCustomize'
+import { APPS_GROUP_ID, fitsSection, insertPin, isDemoApp, isEntityPin, isUserSection, readRailLayout, type RailGroup, updateRail } from '../../lib/railLayout'
+import { isSectionHead, moveItemToSection, newSection, sectionActions } from '../nav/sections'
+import { groupTitle, sectionIcon } from '../nav/railCustomize'
 import {
   CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, LOGO_ITEM, SEARCH_ITEM, announceLayout, canRemove, isSampleExtra, isWidgetItem, isWindowToggle, moveItem, moveWithinBar, placesOf, readShellPlacement, removeFromBars,
   setSearchStyle, setSidebarMembership, useLayoutEditing, useSearchStyle, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
-import { appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
+import { HEADER_PREFIX, appStepBlocked, canShiftInSidebar, canSwapInSidebar, columnIdsOf, commitColumn, isHeaderId, swapInSidebar, placeInSidebar, readSidebarRowCount, readSidebarRows, resolveColumn, shiftInSidebar } from '../../lib/sidebarGrid'
 import { zoneLabel } from './barItems'
 import { offersStyle } from './barStyleChooser'
 import { hideFromCanvas, noteMoved, restoreLayout, snapshotLayout, trackMove, type LayoutSnapshot } from './dragOnlyEdit'
@@ -389,7 +389,10 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   const phone = useIsMobile()
   const heldId = useHeldItem()
   const above = useStripAbove(editing && editsOnWindow(option) && !phone && inline && !inRow && zone === 'bottom' && !isHeaderId(id))
-  if (!editing || !editsOnWindow(option) || phone || isHeaderId(id)) return null
+  // Checkpoint 121: a section heading (the user's own, or Apps) gets the ⋯
+  // too, with the section menu; other headings have no controls.
+  const sectionHead = isHeaderId(id) && isSectionHead(id.slice(HEADER_PREFIX.length))
+  if (!editing || !editsOnWindow(option) || phone || (isHeaderId(id) && !sectionHead)) return null
   const inBar = zone === 'top' || zone === 'bottom'
   const keys = inBar ? (['ArrowLeft', 'ArrowRight'] as const) : (['ArrowUp', 'ArrowDown'] as const)
   const icons = inBar ? [ChevronLeft, ChevronRight] : [ChevronUp, ChevronDown]
@@ -406,7 +409,8 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   const show = heldId === id ? 'opacity-0' : 'opacity-0 group-hover/edit:opacity-100 group-focus-within/edit:opacity-100'
   const fade = `absolute z-20 flex ${show} transition-opacity duration-100 motion-reduce:transition-none [&_*]:!cursor-pointer`
   // The logo at the sidebar's head is not a row: it has no steps there.
-  const stepless = id === LOGO_ITEM && zone === 'sidebar'
+  // A section heading moves as a whole from its menu (Move up / Move down).
+  const stepless = (id === LOGO_ITEM && zone === 'sidebar') || sectionHead
   const arrows = stepless ? [] : keys.map((k, i) => {
     const d = (i === 0 ? -1 : 1) as -1 | 1
     const Icon = icons[i]
@@ -620,7 +624,12 @@ function LayoutItemMenu() {
   const dirKey = { ArrowLeft: 'nav.layout_menu_move_left', ArrowRight: 'nav.layout_menu_move_right', ArrowUp: 'nav.layout_menu_move_up', ArrowDown: 'nav.layout_menu_move_down' } as const
   const horizontal = (d: string) => d === 'ArrowLeft' || d === 'ArrowRight'
   const dirs = (Object.keys(dirKey) as (keyof typeof dirKey)[]).filter(d => horizontal(d) === inBar)
-  for (const d of m.steps === false ? [] : dirs) {
+  // Checkpoint 121: a section heading's menu is the section menu (sections.ts),
+  // the same rows as its ⋯ in normal view: Rename section, Move up, Move down,
+  // Delete section. Its title alone never steps.
+  const headGroup = isHeaderId(m.id) ? m.id.slice(HEADER_PREFIX.length) : null
+  if (headGroup) for (const a of sectionActions(headGroup)) items.push({ key: `section-${a.key}`, icon: sectionIcon(a.key) as JSX.Element, label: a.label, run: a.run })
+  for (const d of m.steps === false || headGroup ? [] : dirs) {
     // The same check as the step arrows (note 28: apps stop above Terminal and "You").
     if (!canStepItem(m.id, m.zone, d === 'ArrowLeft' || d === 'ArrowUp' ? -1 : 1)) continue
     items.push({ key: d, icon: ARROW[d], label: i18nT(dirKey[d]), run: () => {
@@ -657,7 +666,10 @@ function LayoutItemMenu() {
     const sections = groups.filter(g => isUserSection(g.id))
     const inSection = sections.find(g => g.items.includes(m.id))
     for (const g of sections) if (g !== inSection) items.push({ key: `section-${g.id}`, label: i18nT('nav.rail_move_to_section', { name: groupTitle(g) }), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, g.id)) })
-    if (inSection) items.push({ key: 'section-main', label: i18nT('nav.rail_move_to_main'), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, null)) })
+    // Checkpoint 121: an app goes back to Apps; a session or bot to the main list.
+    const apps = groups.find(g => g.id === APPS_GROUP_ID)
+    if (inSection && !isEntityPin(m.id) && apps) items.push({ key: 'section-apps', label: i18nT('nav.rail_move_to_section', { name: groupTitle(apps) }), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, APPS_GROUP_ID)) })
+    else if (inSection) items.push({ key: 'section-main', label: i18nT('nav.rail_move_to_main'), run: () => trackMove(m.id, m.label, () => moveItemToSection(m.id, null)) })
     items.push({ key: 'section-new', label: i18nT('nav.rail_move_to_new_section'), run: () => newSection(m.id) })
   }
   // A sample pinned app in the sidebar is unpinned rather than removed (it goes to the "+" list).

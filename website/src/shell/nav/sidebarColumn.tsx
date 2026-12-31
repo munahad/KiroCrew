@@ -22,9 +22,9 @@ import {
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
-  HEADER_PREFIX, moveSectionToward,
+  HEADER_PREFIX, moveSectionToward, moveToSection,
 } from '../../lib/sidebarGrid'
-import { isUserSection } from '../../lib/railLayout'
+import { FALLBACK_GROUP_ID, fitsSection, isUserSection } from '../../lib/railLayout'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
 import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
@@ -608,11 +608,25 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       return
     }
     const id = readChromeDrag().id ?? draggingHeader.current
-    const row = rowAt(e.clientY)
+    const row = id ? underTitle(rowAt(e.clientY), id) : rowAt(e.clientY)
     // Note 28: an app at or below the foot's top row (Terminal, "You"): no
     // landing spot, and the browser's not-allowed pointer (⊘).
     if (id && appBelowFoot(id, row)) { e.dataTransfer.dropEffect = 'none'; if (hover) setHover(null); return }
     if (hover?.row !== row || hover?.id !== id) setHover({ id, row })
+  }
+  // Checkpoint 121 (Muna): a row dropped on a section's title lands just under
+  // it, inside that section, instead of taking the title's row (which put it
+  // at the end of the section above).
+  /** The user section a drawn row falls in (below its title, above the next title). */
+  function sectionAtRow(row: number): string | null {
+    const titled = groups.filter(g => g.id !== FALLBACK_GROUP_ID || g.title).map(g => ({ id: g.id, row: at[`rail-group:${g.id}`] })).filter(x => x.row !== undefined).sort((a, b) => a.row - b.row)
+    const i = titled.findIndex((x, j) => x.row < row && (j === titled.length - 1 || titled[j + 1].row >= row))
+    return i >= 0 && isUserSection(titled[i].id) ? titled[i].id : null
+  }
+  function underTitle(row: number, id: string): number {
+    if (isHeaderId(id)) return row
+    const title = Object.keys(at).find(x => isHeaderId(x) && at[x] === row)
+    return title ? row + 1 : row
   }
   const onDragLeave = (e: DragEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setHover(null); setNativeLight(null) }
@@ -639,7 +653,20 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // Window toggles have their own tool rows at the sidebar's foot; the logo
     // goes back to the sidebar's head.
     if (isWindowToggle(id) || id === LOGO_ITEM) { moveItem(id, 'sidebar'); announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: zoneLabel('sidebar') })); return }
-    const row = rowAt(e.clientY)
+    const row = underTitle(rowAt(e.clientY), id)
+    // Checkpoint 121 (Muna): a drop inside a user section (under its title,
+    // or among its rows) joins that section. The section is read from the
+    // rows as drawn, the same as the drop outline.
+    // shortcut: it joins at the section's end, not the exact row; the
+    // column's stored rows can sit one off the drawn ones after a section
+    // move, so the exact row is not trusted here. Fix that drift to drop exactly.
+    const into = sectionAtRow(row)
+    if (into && fitsSection(id) && !isHeaderId(id)) {
+      if (!ids.includes(id)) { removeFromBars(id); updateRail(l => insertPin(l, id, into, null)); setSidebarMembership(id, true) }
+      moveToSection(groups, id, into)
+      announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: groupTitle(groups.find(g => g.id === into)!) }))
+      return
+    }
     if (!ids.includes(id) && !isHeaderId(id)) {
       // Coming in from a bar, the panel or another page.
       if (isWidgetItem(id)) moveItem(id, 'sidebar')
@@ -743,6 +770,23 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
           style={{ top: yOf(hover.id ? at[hover.id] : hover.row), height: pitch, background: GRID_FILL, boxShadow: tilesLine ? `inset 0 0 0 1px ${GRID_EDGE}, inset 0 2px 0 var(--accent)` : minimal ? `inset 0 2px 0 ${GRID_EDGE}` : `inset 0 0 0 1px ${GRID_EDGE}` }}
         />
       )}
+      {/* Checkpoint 121 (Muna): a drop spot inside a user section outlines that
+          whole section, title to the spot, so it reads as landing in it. A
+          built-in page cannot go in: a dashed outline and the reason instead.
+          The look (accent outline, dashed when refused) is my pick, no source. */}
+      {editing && hover && (() => {
+        const secId = sectionAtRow(hover.row)
+        const sec = secId ? { g: groups.find(g => g.id === secId)!, row: at[`rail-group:${secId}`] } : null
+        if (!sec || !hover.id || isHeaderId(hover.id)) return null
+        const ok = fitsSection(hover.id)
+        const last = Math.max(hover.row, ...sec.g.items.map(x => at[x] ?? -1).filter(r => r < Number.MAX_SAFE_INTEGER))
+        const top = yOf(sec.row), bottom = yOf(last) + pitch
+        return (
+          <div aria-hidden="true" data-testid="sidebar-section-drop" data-ok={ok || undefined} className={`absolute inset-x-0 z-10 pointer-events-none rounded-lg border-2 ${ok ? 'border-accent bg-accent/5' : 'border-dashed border-text/40'}`} style={{ top: top - 2, height: bottom - top + 4 }}>
+            {!ok && <span className="absolute right-1.5 top-1 rounded bg-bg-elevated px-1 text-[11px] text-muted">{i18nT('nav.rail_section_drop_no')}</span>}
+          </div>
+        )
+      })()}
       {/* Note 63: one thin neutral grey line where a drop outside Edit layout lands. */}
       {(() => {
         const drag = light ? { id: light.id, y: light.y } : nativeLight ? { id: nativeLight.id, y: nativeLight.y } : preview

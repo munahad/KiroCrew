@@ -187,9 +187,13 @@ export function applyVisibleOrder(stored: RailLayout, visible: readonly RailGrou
  *  ids start with this; the shipped groups (the main list, Apps) never do. */
 export const SECTION_PREFIX = 'section-'
 export const isUserSection = (groupId: string) => groupId.startsWith(SECTION_PREFIX)
-/** What a user section may hold: pinned sessions and pinned bots only. Built-in
- *  pages, apps and widgets stay in the main list. */
-export const fitsSection = (id: string) => isEntityPin(id)
+/** What a user section may hold: pinned sessions, pinned bots and (checkpoint
+ *  121, owner pick) the Apps section's items: Discover, Library, Task Runner,
+ *  installed apps ("app-" ids, appNotificationBadges.ts) and the sample apps
+ *  ("demo-app:"), the same set as lib/sidebarGrid.ts isSidebarApp. Built-in
+ *  pages and widgets stay in the main list. */
+const isSectionApp = (id: string) => id.startsWith('app-') || id.startsWith('demo-app:') || id === 'apps' || id === 'apps-library' || id === 'projects'
+export const fitsSection = (id: string) => isEntityPin(id) || isSectionApp(id)
 
 /** Every group's rows as the main list (the base group), except the shipped
  *  Apps label's group and the user's own sections, which keep their place and

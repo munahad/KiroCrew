@@ -5,10 +5,16 @@ import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from '../../components/ui/context-menu'
 import { i18nT } from '../../i18n/t'
-import { fitsSection, isEntityPin, isUserSection, type RailGroup } from '../../lib/railLayout'
+import { APPS_GROUP_ID, fitsSection, isEntityPin, isUserSection, type RailGroup } from '../../lib/railLayout'
 import { canRemove, useLayoutEditing } from '../../lib/shellLayout'
 import { openAddWindow } from '../layout/addDialog'
-import { canStepSection, deleteSection, moveItemToSection, newSection, renameSection, stepSection } from './sections'
+import { moveItemToSection, newSection, sectionActions, type SectionActionKind } from './sections'
+
+/** Checkpoint 121: one icon per section menu row, for every menu that lists them. */
+export function sectionIcon(kind: SectionActionKind, size = 13): ReactNode {
+  const Icon = { rename: Pencil, reset: RotateCcw, up: ArrowUp, down: ArrowDown, delete: Trash2 }[kind]
+  return <Icon size={size} aria-hidden="true" />
+}
 import { canLightStep, canMoveToSectionEnd, lightStep, moveToSectionEnd } from '../../lib/sidebarGrid'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange } from '../layout/addToSidebar'
@@ -116,10 +122,10 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
         )}
         {!target && section && (
           <>
-            <ContextMenuItem onSelect={() => renameSection(section)}><Pencil size={14} />{i18nT('nav.rail_rename_section')}</ContextMenuItem>
-            {canStepSection(section, -1) && <ContextMenuItem onSelect={() => stepSection(section, -1)}><ArrowUp size={14} />{i18nT('nav.layout_menu_move_up')}</ContextMenuItem>}
-            {canStepSection(section, 1) && <ContextMenuItem onSelect={() => stepSection(section, 1)}><ArrowDown size={14} />{i18nT('nav.layout_menu_move_down')}</ContextMenuItem>}
-            <ContextMenuItem onSelect={() => deleteSection(section)}><Trash2 size={14} />{i18nT('nav.rail_delete_section')}</ContextMenuItem>
+            {/* Checkpoint 121: the same rows as the section's ⋯ (sections.ts). */}
+            {sectionActions(section).map(a => (
+              <ContextMenuItem key={a.key} onSelect={a.run} data-testid={`section-ctx-${a.key}`}>{sectionIcon(a.key, 14)}{a.label}</ContextMenuItem>
+            ))}
             <ContextMenuSeparator />
           </>
         )}
@@ -143,7 +149,10 @@ function SectionMoves({ id, groups }: { id: string; groups: readonly RailGroup[]
       {sections.filter(g => g !== inSection).map(g => (
         <ContextMenuItem key={g.id} onSelect={() => moveItemToSection(id, g.id)}><FolderInput size={14} />{i18nT('nav.rail_move_to_section', { name: groupTitle(g) })}</ContextMenuItem>
       ))}
-      {inSection && <ContextMenuItem onSelect={() => moveItemToSection(id, null)}><FolderInput size={14} />{i18nT('nav.rail_move_to_main')}</ContextMenuItem>}
+      {/* Checkpoint 121: an app goes back to Apps; a session or bot to the main list. */}
+      {inSection && (isEntityPin(id)
+        ? <ContextMenuItem onSelect={() => moveItemToSection(id, null)}><FolderInput size={14} />{i18nT('nav.rail_move_to_main')}</ContextMenuItem>
+        : <ContextMenuItem onSelect={() => moveItemToSection(id, APPS_GROUP_ID)}><FolderInput size={14} />{i18nT('nav.rail_move_to_section', { name: groupTitle(groups.find(g => g.id === APPS_GROUP_ID) ?? { id: APPS_GROUP_ID, items: [] }) })}</ContextMenuItem>)}
       <ContextMenuItem onSelect={() => newSection(id)}><FolderPlus size={14} />{i18nT('nav.rail_move_to_new_section')}</ContextMenuItem>
     </>
   )

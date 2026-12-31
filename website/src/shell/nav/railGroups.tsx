@@ -14,10 +14,13 @@ import {
 import { SortableAppNavRow } from './appRail'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { ChevronRight } from 'lucide-react'
-import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
-import { SECTION_RENAME_EVENT, canStepSection, deleteSection, renameSection, stepSection } from './sections'
+import { RailContextMenu, groupTitle, sectionIcon, type RailItemMeta } from './railCustomize'
+import { SECTION_RENAME_EVENT, deleteSection, isSectionHead, sectionActions } from './sections'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
-import { ArrowDown, ArrowUp, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { MoreHorizontal } from 'lucide-react'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { showUndo } from '../layout/undoSnackbar'
+import { SECTION_REFUSED_EVENT } from '../../lib/sidebarGrid'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
@@ -82,6 +85,19 @@ function GroupNameInput({ initial, onSave, onCancel }: { initial: string; onSave
     const f = requestAnimationFrame(() => { ref.current?.focus(); ref.current?.select(); focused.current = true })
     return () => cancelAnimationFrame(f)
   }, [])
+  // Checkpoint 121: in edit mode a sidebar row's content is inert (one Tab
+  // stop per row), which would block typing here. The field lifts that on its
+  // own row while it is open.
+  // shortcut: reaches up to the row's content element; pass the renaming id to
+  // sidebarColumn's ColumnRow instead if this outgrows the prototype.
+  useEffect(() => {
+    const host = ref.current?.closest('[data-column-row-content]')
+    if (!host?.hasAttribute('inert')) return
+    host.removeAttribute('inert')
+    host.classList.add('[&_*]:!pointer-events-auto')
+    requestAnimationFrame(() => { ref.current?.focus(); ref.current?.select() })
+    return () => { host.setAttribute('inert', ''); host.classList.remove('[&_*]:!pointer-events-auto') }
+  }, [])
   const finish = (save: boolean) => {
     if (done.current) return
     done.current = true
@@ -142,6 +158,9 @@ function GroupHeader({ group, first, collapsed, renaming = false, onRenamed }: {
   )
 }
 
+/** Checkpoint 121: the user sections folded shut, in this browser. */
+const FOLDED_KEY = 'mc-rail-sections-folded'
+
 /** Checkpoint 114: a user section's ⋯ menu: Rename section, Delete section.
  *  Always drawn (NN/g: not only on hover), muted. Presses stop here, so the
  *  sidebar's drags never start from it. */
@@ -165,14 +184,17 @@ function SectionMenuButton({ id, name }: { id: string; name: string }) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="right" onMouseDown={stop} onPointerDown={stop}>
-        <DropdownMenuItem onSelect={() => renameSection(id)} data-testid="section-rename"><Pencil size={13} aria-hidden="true" />{i18nT('nav.rail_rename_section')}</DropdownMenuItem>
-        {/* Checkpoint 120: a section moves with its items. */}
-        {canStepSection(id, -1) && <DropdownMenuItem onSelect={() => stepSection(id, -1)} data-testid="section-move-up"><ArrowUp size={13} aria-hidden="true" />{i18nT('nav.layout_menu_move_up')}</DropdownMenuItem>}
-        {canStepSection(id, 1) && <DropdownMenuItem onSelect={() => stepSection(id, 1)} data-testid="section-move-down"><ArrowDown size={13} aria-hidden="true" />{i18nT('nav.layout_menu_move_down')}</DropdownMenuItem>}
-        <DropdownMenuItem onSelect={() => deleteSection(id)} data-testid="section-delete"><Trash2 size={13} aria-hidden="true" />{i18nT('nav.rail_delete_section')}</DropdownMenuItem>
+        {/* Checkpoint 121: the same rows in every section menu (sections.ts). */}
+        <SectionMenuRows id={id} />
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+/** Read when the menu opens, so Move up / Move down match the sidebar now. */
+function SectionMenuRows({ id }: { id: string }) {
+  const testId = { rename: 'section-rename', reset: 'section-reset', up: 'section-move-up', down: 'section-move-down', delete: 'section-delete' } as const
+  return <>{sectionActions(id).map(a => <DropdownMenuItem key={a.key} onSelect={a.run} data-testid={testId[a.key]}>{sectionIcon(a.key)}{a.label}</DropdownMenuItem>)}</>
 }
 
 /**
@@ -246,7 +268,18 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
   // Checkpoint 97: in the Default (production) frame the account row is drawn
   // in the rail's fixed foot outside edit mode, so the column leaves it out.
   const frame = useFrameStyle()
-  const columnSkip = (id: string) => (skip?.(id) ?? false) || (!appsOpen && !editing && appsIds.has(id) && !isWidgetItem(id)) || (frame === 'production' && !editing && id === PROFILE_ITEM)
+  // Checkpoint 121 (Muna): a user section folds as Apps does, the folded ones
+  // kept in this browser; edit mode shows every row, as for Apps.
+  const [foldedSections, setFoldedSections] = useState<string[]>(() => {
+    try { const v = JSON.parse(safeGetItem(FOLDED_KEY) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [] } catch { return [] }
+  })
+  const toggleSection = (id: string) => setFoldedSections(list => {
+    const next = list.includes(id) ? list.filter(x => x !== id) : [...list, id]
+    safeSetItem(FOLDED_KEY, JSON.stringify(next))
+    return next
+  })
+  const foldedIds = new Set(editing ? [] : allGroups.filter(g => foldedSections.includes(g.id)).flatMap(g => g.items))
+  const columnSkip = (id: string) => (skip?.(id) ?? false) || (!appsOpen && !editing && appsIds.has(id) && !isWidgetItem(id)) || foldedIds.has(id) || (frame === 'production' && !editing && id === PROFILE_ITEM)
   const dragOnly = useDragOnlyEditing()
   const barDrag = useChromeDrag()
   // The profile menu opens the same editor from outside this component.
@@ -290,7 +323,22 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
     freshSection.current = null
     if (name !== null && name.trim()) commitRail(renameGroup(groups, groupId, name))
     else if (fresh) deleteSection(groupId, true)
+    // Checkpoint 121: an emptied Apps name goes back to "Apps".
+    else if (name !== null && groupId === APPS_GROUP_ID) commitRail(renameGroup(groups, groupId, ''))
   }, [groups])
+  // Checkpoint 121: a built-in page dropped in a section goes back above it,
+  // and the sidebar says why, never with no word.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const ids = (e as CustomEvent<string[]>).detail
+      const name = ids.map(id => layout.labels?.[id] ?? meta(id)?.label ?? layoutItemLabel(id)).join(', ')
+      const text = i18nT('nav.rail_section_refused', { item: name })
+      announceLayout(text)
+      showUndo({ text })
+    }
+    window.addEventListener(SECTION_REFUSED_EVENT, on)
+    return () => window.removeEventListener(SECTION_REFUSED_EVENT, on)
+  }, [layout.labels, meta])
   useEffect(() => {
     const on = (e: Event) => {
       const { id, fresh } = (e as CustomEvent<{ id: string; fresh: boolean }>).detail
@@ -430,24 +478,44 @@ export function RailGroups({ available, renderItem, collapsed, defaultGroup, met
               : g.id === APPS_GROUP_ID && !editing && renamingGroup !== g.id
                 // Checkpoint 97: production's Apps header folds its rows with › (#51672).
                 ? (
-                  <button
-                    type="button"
-                    data-testid="apps-section-toggle"
-                    onClick={toggleApps}
-                    aria-expanded={appsOpen}
-                    className="nav-section flex w-full items-center justify-between gap-1 border-none bg-transparent pl-3 pr-1 cursor-pointer"
-                  >
-                    <span title={groupTitle(g)} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>
-                    <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-muted transition-transform duration-200 motion-reduce:transition-none ${appsOpen ? 'rotate-90' : ''}`} />
-                  </button>
+                  // Checkpoint 121: the Apps heading has the section ⋯ too (rename, move).
+                  <div className="flex w-full items-center" data-rail-section={g.id}>
+                    <button
+                      type="button"
+                      data-testid="apps-section-toggle"
+                      onClick={toggleApps}
+                      aria-expanded={appsOpen}
+                      className="nav-section flex min-w-0 flex-1 items-center justify-between gap-1 border-none bg-transparent pl-3 pr-1 cursor-pointer"
+                    >
+                      <span title={groupTitle(g)} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>
+                      <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-muted transition-transform duration-200 motion-reduce:transition-none ${appsOpen ? 'rotate-90' : ''}`} />
+                    </button>
+                    <SectionMenuButton id={g.id} name={groupTitle(g)} />
+                  </div>
                 )
                 : (
-                <div className="nav-section flex items-center pl-3 pr-1" data-rail-section={isUserSection(g.id) ? g.id : undefined}>
+                <div className="nav-section flex items-center pl-3 pr-1" data-rail-section={isSectionHead(g.id) ? g.id : undefined}>
                   {renamingGroup === g.id
-                    ? <GroupNameInput initial={g.title ?? ''} onSave={name => saveGroupName(g.id, name)} onCancel={() => saveGroupName(g.id, null)} />
-                    : <span title={groupTitle(g)} className="min-w-0 flex-1 text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>}
-                  {/* Checkpoint 114: a user section's own ⋯ (DAE SidebarGroupAction). */}
-                  {isUserSection(g.id) && renamingGroup !== g.id && <SectionMenuButton id={g.id} name={groupTitle(g)} />}
+                    ? <GroupNameInput initial={g.title ?? (g.id === APPS_GROUP_ID ? groupTitle(g) : '')} onSave={name => saveGroupName(g.id, name)} onCancel={() => saveGroupName(g.id, null)} />
+                    : isUserSection(g.id) && !editing
+                      // Checkpoint 121: the same fold toggle as Apps (look, place, chevron).
+                      ? (
+                        <button
+                          type="button"
+                          data-testid={`section-toggle-${g.id}`}
+                          onClick={() => toggleSection(g.id)}
+                          aria-expanded={!foldedSections.includes(g.id)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-1 border-none bg-transparent p-0 pr-1 cursor-pointer"
+                        >
+                          <span title={groupTitle(g)} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>
+                          <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-muted transition-transform duration-200 motion-reduce:transition-none ${foldedSections.includes(g.id) ? '' : 'rotate-90'}`} />
+                        </button>
+                      )
+                      : <span title={groupTitle(g)} className="min-w-0 flex-1 text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">{groupTitle(g)}</span>}
+                  {/* Checkpoint 114: a section's own ⋯ (DAE SidebarGroupAction).
+                      Checkpoint 121: in edit mode the row's own ⋯ (keyboardMove.tsx)
+                      opens the same menu, since this one sits in the inert content. */}
+                  {isSectionHead(g.id) && !editing && renamingGroup !== g.id && <SectionMenuButton id={g.id} name={groupTitle(g)} />}
                 </div>
               )}
           </div>

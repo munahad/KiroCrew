@@ -11,7 +11,7 @@
  * Rename section ask it by event; moves and deletes act on the stores here.
  */
 import { i18nT } from '../../i18n/t'
-import { addSection, commitRail, isUserSection, removeGroup, type RailGroup } from '../../lib/railLayout'
+import { APPS_GROUP_ID, addSection, commitRail, isUserSection, removeGroup, renameGroup, type RailGroup } from '../../lib/railLayout'
 import { announceLayout, isLayoutEditing } from '../../lib/shellLayout'
 import { canMoveSection, moveSection, moveToSection, placeSectionTitle } from '../../lib/sidebarGrid'
 import { readSidebarGroups } from '../layout/keyboardMove'
@@ -86,4 +86,29 @@ export function stepSection(groupId: string, delta: -1 | 1): void {
 /** Move a pinned session or bot into a section, or back to the main list (null). */
 export function moveItemToSection(id: string, sectionId: string | null): void {
   moveToSection(readSidebarGroups(), id, sectionId)
+}
+
+/* ── Checkpoint 121 (Muna): one menu for every section heading ──
+   The user's own sections and the Apps heading. Apps can be renamed now
+   (owner pick); an empty name goes back to "Apps", and Reset name shows once
+   it was changed. Apps has no Delete. Bots and other built-in parts keep
+   their names. Every place a section's menu opens (its ⋯ in normal view and
+   in edit mode, a right-click on its heading, Shift+F10) lists the same rows,
+   in this order. */
+export const isSectionHead = (groupId: string) => isUserSection(groupId) || groupId === APPS_GROUP_ID
+export type SectionActionKind = 'rename' | 'reset' | 'up' | 'down' | 'delete'
+export interface SectionAction { key: SectionActionKind; label: string; run: () => void }
+export function sectionActions(groupId: string): SectionAction[] {
+  if (!isSectionHead(groupId)) return []
+  const g = readSidebarGroups().find(x => x.id === groupId)
+  const out: SectionAction[] = [{ key: 'rename', label: i18nT('nav.rail_rename_section'), run: () => renameSection(groupId) }]
+  if (groupId === APPS_GROUP_ID && g?.title) out.push({ key: 'reset', label: i18nT('nav.rail_reset_name'), run: () => resetSectionName(groupId) })
+  if (canStepSection(groupId, -1)) out.push({ key: 'up', label: i18nT('nav.layout_menu_move_up'), run: () => stepSection(groupId, -1) })
+  if (canStepSection(groupId, 1)) out.push({ key: 'down', label: i18nT('nav.layout_menu_move_down'), run: () => stepSection(groupId, 1) })
+  if (isUserSection(groupId)) out.push({ key: 'delete', label: i18nT('nav.rail_delete_section'), run: () => deleteSection(groupId) })
+  return out
+}
+/** The heading's shipped name back (Apps). */
+export function resetSectionName(groupId: string): void {
+  commitRail(renameGroup(readSidebarGroups(), groupId, ''))
 }

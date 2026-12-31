@@ -5796,7 +5796,9 @@
     "rail_section_deleted": "“{{name}}” deleted. Its items are still in the sidebar.",
     "rail_move_to_section": "Move to {{name}}",
     "rail_move_to_main": "Move to main list",
-    "rail_move_to_new_section": "Move to new section"
+    "rail_move_to_new_section": "Move to new section",
+    "rail_section_refused": "{{item}} stays in the main list. Sections hold sessions, bots and apps.",
+    "rail_section_drop_no": "Sections hold sessions, bots and apps"
   },
   "pages": {
     "mcpPage": {

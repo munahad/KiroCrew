@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react'
 
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import {
-  LOGO_ITEM, WIDGET_ITEMS, readLogoPlace, readPlace, readShellPlacement, SEARCH_ITEM, type BarZone,
+  FEEDBACK_ITEM, LOGO_ITEM, WIDGET_ITEMS, readLogoPlace, readPlace, readShellPlacement, SEARCH_ITEM, type BarZone,
 } from './shellLayout'
 
 /** Every item and bar back to the bars' Show setting (Reset). */
@@ -61,8 +61,8 @@ export function arriveInBar(zone: BarZone, id: string): void {
 
 /** How an item will look in a bar: its own choice, else the bar's setting. */
 export function styleInBar(zone: BarZone, id: string): ItemStyle {
-  if (barIds(zone).includes(id)) return readStyles()[id] ?? readBarStyle(zone)
-  return readBarStyle(zone)
+  if (barIds(zone).includes(id)) return readStyles()[id] ?? ownDefault(id, zone)
+  return ownDefault(id, zone)
 }
 
 export function readBarStyle(zone: BarZone): ItemStyle {
@@ -97,11 +97,17 @@ export function setItemStyle(id: string, style: ItemStyle): void {
   const m = readStyles()
   const bar = barOf(id)
   // Matching its bar's setting means no choice of its own.
-  if (bar && style === readBarStyle(bar)) delete m[id]
+  if (bar && style === ownDefault(id, bar)) delete m[id]
   else m[id] = style
   safeSetItem(STYLE_KEY, JSON.stringify(m))
   window.dispatchEvent(new Event(STYLE_EVENT))
 }
+
+/** Checkpoint 121 (cp120 test, must-fix): Request a Feature shows its words
+ *  (production's pill) until the person picks icon only for it; it does not
+ *  follow the bar's icon-only start. Every other item follows its bar.
+ *  shortcut: a whole-bar Show setting does not turn it to an icon either. */
+const ownDefault = (id: string, bar: BarZone): ItemStyle => (id === FEEDBACK_ITEM ? 'label' : readBarStyle(bar))
 
 /** Each item's style, kept current. Unset means icon and label. */
 export function useItemStyle(): (id: string) => ItemStyle {
@@ -119,7 +125,7 @@ export function useItemStyle(): (id: string) => ItemStyle {
   return (id: string) => {
     if (m[id]) return m[id]
     const bar = barOf(id)
-    return bar ? readBarStyle(bar) : 'label'
+    return bar ? ownDefault(id, bar) : 'label'
   }
 }
 

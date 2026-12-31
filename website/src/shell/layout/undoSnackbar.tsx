@@ -22,7 +22,8 @@ import { useLayoutEditing } from '../../lib/shellLayout'
 
 export interface UndoEntry {
   text: string
-  undo: () => void
+  /** Checkpoint 121: none for a plain notice (no Undo button). */
+  undo?: () => void
   /** Called once when the message goes for any reason other than Undo. */
   onGone?: () => void
 }
@@ -170,19 +171,21 @@ export function UndoSnackbar() {
       {c && (
         <SnackbarSpot>
           <div ref={box} data-testid="undo-snackbar" className={SNACKBAR_CLS}>
-            <span className="min-w-0 truncate">{c.text}</span>
-            <button
-              type="button"
-              className={SNACKBAR_ACTION_CLS}
-              onClick={() => {
-                const { undo, id } = c
-                if (current?.id === id) current = null
-                emit()
-                undo()
-              }}
-            >
-              {i18nT('nav.layout_undo')}
-            </button>
+            <span className={`min-w-0 truncate ${c.undo ? '' : 'py-1 pr-2'}`}>{c.text}</span>
+            {c.undo && (
+              <button
+                type="button"
+                className={SNACKBAR_ACTION_CLS}
+                onClick={() => {
+                  const { undo, id } = c
+                  if (current?.id === id) current = null
+                  emit()
+                  undo?.()
+                }}
+              >
+                {i18nT('nav.layout_undo')}
+              </button>
+            )}
           </div>
         </SnackbarSpot>
       )}
