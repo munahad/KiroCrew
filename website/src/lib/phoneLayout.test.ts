@@ -14,7 +14,9 @@ describe('phone layout', () => {
     expect(forPhone(['a', 'b', 'c'], readPhoneLayout())).toEqual(['a', 'b', 'c'])
   })
 
+  // Checkpoint 120: Request a Feature starts in the top bar; these steps work on the pages.
   it('moves an item one step within its part, on the phone only', () => {
+    moveItem(FEEDBACK_ITEM, null)
     moveItem('schedule', 'top')
     moveItem('artifacts', 'top')
     const top = () => phoneBarIds(readShellPlacement().top)
@@ -31,6 +33,7 @@ describe('phone layout', () => {
   })
 
   it('hides on the phone without touching the desktop', () => {
+    moveItem(FEEDBACK_ITEM, null)
     moveItem('schedule', 'top')
     const top = () => phoneBarIds(readShellPlacement().top)
     phoneHide('schedule')

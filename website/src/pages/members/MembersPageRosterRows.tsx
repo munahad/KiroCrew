@@ -197,7 +197,8 @@ export function MemberRow({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[200px]">
-            <AddToSidebarItem id={matePinId(view.slug)} label={crewDisplayName(view as never)} Item={DropdownMenuItem as never} />
+            {/* Checkpoint 120: a starred Bot already shows under Bots in the sidebar. */}
+            <AddToSidebarItem id={matePinId(view.slug)} label={crewDisplayName(view as never)} Item={DropdownMenuItem as never} starred={!!view.starred} />
           </DropdownMenuContent>
         </DropdownMenu>
         {/* The star the switcher's rows draw too: one control, one write. */}

@@ -15,9 +15,9 @@ import { SortableAppNavRow } from './appRail'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { ChevronRight } from 'lucide-react'
 import { RailContextMenu, groupTitle, type RailItemMeta } from './railCustomize'
-import { SECTION_RENAME_EVENT, deleteSection, renameSection } from './sections'
+import { SECTION_RENAME_EVENT, canStepSection, deleteSection, renameSection, stepSection } from './sections'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
-import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { LayoutEditPanel } from '../layout/layoutEditPanel'
 import { hideFromCanvas, layoutItemLabel, pageHideZoneAt, setPageHideOver, useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import {
@@ -166,6 +166,9 @@ function SectionMenuButton({ id, name }: { id: string; name: string }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="right" onMouseDown={stop} onPointerDown={stop}>
         <DropdownMenuItem onSelect={() => renameSection(id)} data-testid="section-rename"><Pencil size={13} aria-hidden="true" />{i18nT('nav.rail_rename_section')}</DropdownMenuItem>
+        {/* Checkpoint 120: a section moves with its items. */}
+        {canStepSection(id, -1) && <DropdownMenuItem onSelect={() => stepSection(id, -1)} data-testid="section-move-up"><ArrowUp size={13} aria-hidden="true" />{i18nT('nav.layout_menu_move_up')}</DropdownMenuItem>}
+        {canStepSection(id, 1) && <DropdownMenuItem onSelect={() => stepSection(id, 1)} data-testid="section-move-down"><ArrowDown size={13} aria-hidden="true" />{i18nT('nav.layout_menu_move_down')}</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => deleteSection(id)} data-testid="section-delete"><Trash2 size={13} aria-hidden="true" />{i18nT('nav.rail_delete_section')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

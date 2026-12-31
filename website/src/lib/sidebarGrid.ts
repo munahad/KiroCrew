@@ -336,6 +336,75 @@ export function commitColumn(groups: readonly RailGroup[], ids: readonly string[
   writeRailLayout(applyVisibleOrder(readRailLayout(), next))
 }
 
+/* ── Checkpoint 120 (Muna): user sections move as a whole ──
+   A titled group's block is its title row and its rows (foot and tool rows,
+   which follow the column's end, left out). A user section swaps places with
+   the titled block next to it (another section, or Apps); the untitled main
+   list always stays first. Its rows go with it, gaps inside kept. */
+interface Block { id: string; start: number; end: number; ids: string[] }
+function titledBlocks(groups: readonly RailGroup[]): Block[] {
+  const ids = columnIdsOf(groups)
+  const at = resolveColumn(ids, readSidebarRows(), rowCount)
+  const out: Block[] = []
+  for (const g of groups) {
+    if (!hasHeader(g)) continue
+    const mine = [headerId(g.id), ...g.items.filter(x => !FOOT.has(x) && !isWindowToggle(x) && (at[x] ?? Number.MAX_SAFE_INTEGER) < Number.MAX_SAFE_INTEGER)]
+    const rows = mine.map(x => at[x]).filter(r => r !== undefined)
+    if (!rows.length) continue
+    out.push({ id: g.id, start: Math.min(...rows), end: Math.max(...rows), ids: mine })
+  }
+  return out.sort((a, b) => a.start - b.start)
+}
+/** Whether user section `groupId` can move one block up (-1) or down (+1). */
+export function canMoveSection(groups: readonly RailGroup[], groupId: string, delta: -1 | 1): boolean {
+  if (!isUserSection(groupId)) return false
+  const b = titledBlocks(groups)
+  const i = b.findIndex(x => x.id === groupId)
+  return i >= 0 && i + delta >= 0 && i + delta < b.length
+}
+/** Swap user section `groupId` with the titled block above (-1) or below (+1). */
+export function moveSection(groups: readonly RailGroup[], groupId: string, delta: -1 | 1): boolean {
+  if (!canMoveSection(groups, groupId, delta)) return false
+  const b = titledBlocks(groups)
+  const i = b.findIndex(x => x.id === groupId)
+  const [first, second] = delta < 0 ? [b[i - 1], b[i]] : [b[i], b[i + 1]]
+  const at = resolveColumn(columnIdsOf(groups), readSidebarRows(), rowCount)
+  const gap = second.start - first.end - 1
+  const out: Rows = { ...readSidebarRows() }
+  // `second` goes where `first` began, then the same gap, then `first`.
+  for (const x of second.ids) out[x] = first.start + (at[x] - second.start)
+  const firstAt = first.start + (second.end - second.start + 1) + gap
+  for (const x of first.ids) out[x] = firstAt + (at[x] - first.start)
+  writeSidebarRows(out)
+  const order = [...groups]
+  const a = order.findIndex(g => g.id === first.id), c = order.findIndex(g => g.id === second.id)
+  ;[order[a], order[c]] = [order[c], order[a]]
+  commitColumn(order, columnIdsOf(order), out)
+  return true
+}
+/** Edit mode's drop of a user section's title at `row`: it moves block by
+ *  block toward the row, so its rows come along. */
+export function moveSectionToward(groups: readonly RailGroup[], groupId: string, row: number): boolean {
+  let moved = false
+  for (let n = 0; n < 20; n++) {
+    const b = titledBlocks(readGroupsLike(groups))
+    const i = b.findIndex(x => x.id === groupId)
+    if (i < 0) break
+    const up = i > 0 && row <= b[i - 1].start
+    const down = i < b.length - 1 && row >= b[i + 1].end
+    if (!up && !down) break
+    if (!moveSection(readGroupsLike(groups), groupId, up ? -1 : 1)) break
+    moved = true
+  }
+  return moved
+}
+/** The groups as stored now, in `groups`' visible shape (ids and items). */
+function readGroupsLike(groups: readonly RailGroup[]): RailGroup[] {
+  const stored = readRailLayout().groups
+  const vis = new Set(groups.flatMap(g => g.items))
+  return stored.filter(g => groups.some(x => x.id === g.id)).map(g => ({ ...g, items: g.items.filter(x => vis.has(x)) }))
+}
+
 /** Checkpoint 114: put `id` (a pinned session or bot) at the end of section
  *  `sectionId`, or at the end of the main list for `null`, by its row: the
  *  column decides membership. */

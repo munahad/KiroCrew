@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { arriveInBar, barIds } from './barGrid'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LAYOUT_EDITING_EVENT, LAYOUT_RESET_EVENT, LOGO_ITEM, isLayoutEditing, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, setLogoPlace, useLogoPlace, useShellPlacement, useWidgetsIn,
+  FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LAYOUT_EDITING_EVENT, LAYOUT_RESET_EVENT, LOGO_ITEM, isLayoutEditing, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, moveItem, placesOf, setLogoPlace, useLogoPlace, useShellPlacement, useWidgetsIn,
   type BarZone,
 } from './shellLayout'
 
@@ -35,7 +35,8 @@ export const BAR_GROUPS_EVENT = 'mc:bar-groups-changed'
  *  right. The bottom bar ships empty. */
 const DEFAULT_GROUPS: Record<BarZone, BarGroups> = {
   // The logo is in the top bar only in the A frames (note 12), first in Left.
-  top: { left: [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM], center: [SEARCH_ITEM, FOCUS_ITEM], right: [STATUS_ITEM, NOTIFY_ITEM] },
+  // Checkpoint 120: Request a Feature (FEEDBACK_ITEM) is its own item, just before the bell.
+  top: { left: [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM], center: [SEARCH_ITEM, FOCUS_ITEM], right: [STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM] },
   bottom: { left: [], center: [], right: [] },
 }
 

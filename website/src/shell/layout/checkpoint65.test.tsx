@@ -10,7 +10,7 @@ import { lastLanded, placeInGroup, readBarGroups, splitOverflow, stepInBar } fro
 import { dropOlderStoredOption, readEditOption, setEditOption } from '../../lib/editOption'
 import { setChromeLook } from '../../lib/chromeLook'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, WIDGET_ITEMS,
+  FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, WIDGET_ITEMS,
   readLogoPlace, resetShellLayout, setLayoutEditing,
 } from '../../lib/shellLayout'
 import { DragOnlyBar, clearRemovedStack, hideFromCanvas, layoutItemLabel, noteMoved, readRemovedStack, restoreRemoved, trackMove } from './dragOnlyEdit'
@@ -85,7 +85,7 @@ describe('note 18: Undo for moves in option 1', () => {
     restoreRemoved()
     expect(readBarGroups('top').right).toContain(STATUS_ITEM)
     restoreRemoved()
-    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, NOTIFY_ITEM])
+    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM])
   })
 
   it('records nothing for a move that ends where it began, or outside option 1', () => {

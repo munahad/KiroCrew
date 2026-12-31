@@ -54,7 +54,7 @@ import { placeInGroup } from '../../lib/barGroups'
 import { DEMO_APP_IDS } from '../../lib/railLayout'
 import {
   FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
-  LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  FEEDBACK_ITEM, LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   escapeOwnedByOverlay, useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
@@ -96,7 +96,7 @@ function resetAll(): void {
  *  already in the You menu in the prototype ("Hide (settings)"). */
 /** What the shipped layout puts in the sidebar, top to bottom (pages, the
  *  Apps group, the terminal, You), and in the top bar. */
-const SHIPPED_BARS = [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM]
+const SHIPPED_BARS = [LOGO_ITEM, HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM]
 
 /** Checkpoint 114 (docs/template-count-research.md): five templates, in
  *  this order. Developer classic (the same layout as Reset to default) and
@@ -114,6 +114,8 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
       // You menu with Customize, Connect your phone, Send feedback (for the
       // Request a Feature pill), Star us, Discord, Switch remote and Sign out.
       setFrameStyle('menu')
+      // Checkpoint 120: the You menu holds Send feedback, so no pill too.
+      moveItem(FEEDBACK_ITEM, null)
     },
   },
   // Checkpoint 100 (Muna, docs/compact-template-spec.md): one top bar, no
@@ -123,6 +125,8 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
     key: 'compact', nameKey: 'nav.layout_tb_tpl_compact', apply: () => {
       resetAll()
       setFrameStyle('menu')
+      // Checkpoint 120: the You menu holds Send feedback, so no pill too.
+      moveItem(FEEDBACK_ITEM, null)
       // Not drawn: the group menus hold them.
       for (const id of ['schedule', 'apps', 'apps-library', ...DEMO_APP_IDS, TERMINAL_ITEM, FOCUS_ITEM]) moveItem(id, null)
       const left = [LOGO_ITEM, REMOTE_ITEM, HISTORY_ITEM, 'chat', 'members', 'artifacts', MENU_AUTOMATIONS, MENU_APPS]
@@ -165,7 +169,7 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
 ]
 /** All in top bar's sides (template-count-research.md, section 6 table). */
 const ALL_TOP_LEFT = [LOGO_ITEM, REMOTE_ITEM, HISTORY_ITEM, 'chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS]
-const ALL_TOP_RIGHT = [TERMINAL_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM, PROFILE_ITEM]
+const ALL_TOP_RIGHT = [TERMINAL_ITEM, FOCUS_ITEM, STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM, PROFILE_ITEM]
 
 interface SavedTemplate { name: string; layout: LayoutSnapshot }
 const TEMPLATES_KEY = 'mc-layout-templates'

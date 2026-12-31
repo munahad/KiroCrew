@@ -8,7 +8,7 @@ import { i18nT } from '../../i18n/t'
 import { fitsSection, isEntityPin, isUserSection, type RailGroup } from '../../lib/railLayout'
 import { canRemove, useLayoutEditing } from '../../lib/shellLayout'
 import { openAddWindow } from '../layout/addDialog'
-import { deleteSection, moveItemToSection, newSection, renameSection } from './sections'
+import { canStepSection, deleteSection, moveItemToSection, newSection, renameSection, stepSection } from './sections'
 import { canLightStep, canMoveToSectionEnd, lightStep, moveToSectionEnd } from '../../lib/sidebarGrid'
 import { snapshotLayout } from '../layout/dragOnlyEdit'
 import { noteSidebarChange } from '../layout/addToSidebar'
@@ -117,6 +117,8 @@ export function RailContextMenu({ groups, onUnpin, onCustomize, onRename, onRese
         {!target && section && (
           <>
             <ContextMenuItem onSelect={() => renameSection(section)}><Pencil size={14} />{i18nT('nav.rail_rename_section')}</ContextMenuItem>
+            {canStepSection(section, -1) && <ContextMenuItem onSelect={() => stepSection(section, -1)}><ArrowUp size={14} />{i18nT('nav.layout_menu_move_up')}</ContextMenuItem>}
+            {canStepSection(section, 1) && <ContextMenuItem onSelect={() => stepSection(section, 1)}><ArrowDown size={14} />{i18nT('nav.layout_menu_move_down')}</ContextMenuItem>}
             <ContextMenuItem onSelect={() => deleteSection(section)}><Trash2 size={14} />{i18nT('nav.rail_delete_section')}</ContextMenuItem>
             <ContextMenuSeparator />
           </>

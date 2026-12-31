@@ -22,7 +22,9 @@ import {
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
+  HEADER_PREFIX, moveSectionToward,
 } from '../../lib/sidebarGrid'
+import { isUserSection } from '../../lib/railLayout'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
 import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
@@ -629,6 +631,11 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
       return
     }
     if (!id || appBelowFoot(id, rowAt(e.clientY))) return
+    // Checkpoint 120: a user section's title moves the whole section.
+    if (isHeaderId(id) && isUserSection(id.slice(HEADER_PREFIX.length))) {
+      if (moveSectionToward(groups, id.slice(HEADER_PREFIX.length), rowAt(e.clientY))) announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: zoneLabel('sidebar') }))
+      return
+    }
     // Window toggles have their own tool rows at the sidebar's foot; the logo
     // goes back to the sidebar's head.
     if (isWindowToggle(id) || id === LOGO_ITEM) { moveItem(id, 'sidebar'); announceLayout(i18nT('nav.layout_moved', { item: labelOf(id), place: zoneLabel('sidebar') })); return }

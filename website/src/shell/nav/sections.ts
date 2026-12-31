@@ -12,8 +12,8 @@
  */
 import { i18nT } from '../../i18n/t'
 import { addSection, commitRail, isUserSection, removeGroup, type RailGroup } from '../../lib/railLayout'
-import { announceLayout } from '../../lib/shellLayout'
-import { moveToSection, placeSectionTitle } from '../../lib/sidebarGrid'
+import { announceLayout, isLayoutEditing } from '../../lib/shellLayout'
+import { canMoveSection, moveSection, moveToSection, placeSectionTitle } from '../../lib/sidebarGrid'
 import { readSidebarGroups } from '../layout/keyboardMove'
 import { restoreLayout, snapshotLayout } from '../layout/dragOnlyEdit'
 import { showUndo } from '../layout/undoSnackbar'
@@ -66,6 +66,21 @@ export function deleteSection(groupId: string, quiet = false): void {
   const text = i18nT('nav.rail_section_deleted', { name })
   announceLayout(text)
   showUndo({ text, undo: () => restoreLayout(before) })
+}
+
+/** Checkpoint 120: whether a section can move up (-1) or down (+1). */
+export const canStepSection = (groupId: string, delta: -1 | 1) => canMoveSection(readSidebarGroups(), groupId, delta)
+/** Checkpoint 120: move a section, its items with it. Edit mode's Undo
+ *  records it as any change; outside it, a message with Undo. */
+export function stepSection(groupId: string, delta: -1 | 1): void {
+  const groups = readSidebarGroups()
+  const g = groups.find(x => x.id === groupId)
+  if (!g) return
+  const before = snapshotLayout()
+  if (!moveSection(groups, groupId, delta)) return
+  const text = i18nT(delta < 0 ? 'nav.layout_moved_up' : 'nav.layout_moved_down', { item: groupTitle(g) })
+  announceLayout(text)
+  if (!isLayoutEditing()) showUndo({ text, undo: () => restoreLayout(before) })
 }
 
 /** Move a pinned session or bot into a section, or back to the main list (null). */

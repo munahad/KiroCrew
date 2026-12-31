@@ -343,7 +343,10 @@ const EDITING_EVENT = 'mc:layout-editing-changed'
 const EMPTY: ShellPlacement = { top: [], bottom: [], side: [] }
 /** Production Crew: focus mode (the capture icon) in the top bar, the
  *  terminal at the sidebar's foot, the bottom bar empty. */
-const DEFAULT_PLACEMENT: ShellPlacement = { top: [FOCUS_ITEM], bottom: [], side: [TERMINAL_ITEM] }
+// Checkpoint 120 (Muna): production's Request a Feature pill is its own top
+// bar item (FEEDBACK_ITEM), just before the bell, so it moves, hides and
+// goes icon only on its own.
+const DEFAULT_PLACEMENT: ShellPlacement = { top: [FOCUS_ITEM, FEEDBACK_ITEM], bottom: [], side: [TERMINAL_ITEM] }
 
 export function readShellPlacement(): ShellPlacement {
   try {

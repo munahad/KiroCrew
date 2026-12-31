@@ -20,7 +20,7 @@ import { i18nT } from '../../i18n/t'
 import { ADD_GROUP, BAR_GROUPS, EQUAL_TRACKS, MORE_PX, barTracks, clearBarMore, guessItemWidth, lastLanded, placeInGroup, setBarMore, splitOverflow, useBarGroups, type BarGroup } from '../../lib/barGroups'
 import { useItemStyle } from '../../lib/barGrid'
 import {
-  HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, isGroupMenu, useBarEdges, useChromeDrag, useFrameStyle, useLayoutEditing, useSearchStyle,
+  FEEDBACK_ITEM, HISTORY_ITEM, LOGO_ITEM, NOTIFY_ITEM, PROFILE_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, WIDGET_ITEMS, isGroupMenu, useBarEdges, useChromeDrag, useLayoutEditing, useSearchStyle,
   type BarZone,
 } from '../../lib/shellLayout'
 import { ShellProfileMenu } from '../nav/railSettingsFlyout'
@@ -530,7 +530,6 @@ export function BarGrid({ zone, shell, renderStatus }: {
     return nameless ? (id === SEARCH_ITEM || WIDGETS.has(id) || id === LOGO_ITEM ? layoutItemLabel(id) : meta(id)?.label ?? layoutItemLabel(id)) : null
   }
 
-  const frame = useFrameStyle()
   const render = (id: string): ReactNode => {
     switch (id) {
       case SEARCH_ITEM:
@@ -546,13 +545,14 @@ export function BarGrid({ zone, shell, renderStatus }: {
         // before the bell in the top bar, in the Default (production) frame.
         // Checkpoint 108: standing on a side edge the bar holds icons only,
         // so the pill (a labelled button) is left out there.
-        if (zone === 'top' && frame === 'production' && !standing) return (
-          <span className="flex items-center gap-1.5">
-            <span className="tb-drop-feedback flex items-center"><FeedbackPill onRequestFeature={() => { void shell.requestFeature() }} onReportProblem={() => shell.setReportProblemOpen(true)} /></span>
-            <NotificationsBellButton />
-          </span>
-        )
+        // Checkpoint 120: the pill is its own item now (FEEDBACK_ITEM, below).
         return <NotificationsBellButton />
+      case FEEDBACK_ITEM:
+        // Checkpoint 120: production's Request a Feature pill, its own item
+        // just before the bell. Icon only, or standing on a side edge: its
+        // lightbulb button (barItems.tsx) instead.
+        if (zone !== 'top' || standing || styleOf(FEEDBACK_ITEM) === 'icon') return <BarItemButton id={id} zone={zone} shell={shell} />
+        return <span className="tb-drop-feedback flex items-center"><FeedbackPill onRequestFeature={() => { void shell.requestFeature() }} onReportProblem={() => shell.setReportProblemOpen(true)} /></span>
       case REMOTE_ITEM:
         return <RemoteCrewSwitcher />
       case HISTORY_ITEM:

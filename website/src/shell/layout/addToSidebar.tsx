@@ -17,7 +17,7 @@ import { PanelLeft } from 'lucide-react'
 
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
-import { readRailLayout, useRailLayout } from '../../lib/railLayout'
+import { MATE_PIN_PREFIX, readRailLayout, useRailLayout, type RailLayout } from '../../lib/railLayout'
 import { readEditOption } from '../../lib/editOption'
 import { announceLayout, isLayoutEditing, moveItem, readShellPlacement } from '../../lib/shellLayout'
 import { noteMoved, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
@@ -27,10 +27,20 @@ import { UndoSnackbar, hideUndo, showUndo } from './undoSnackbar'
 
 
 /** Whether `id` is a row of the sidebar now. */
-export const isInSidebar = (id: string) => readRailLayout().groups.some(g => g.items.includes(id))
-export function useInSidebar(id: string): boolean {
+const listed = (layout: RailLayout, id: string) => !layout.hidden.includes(id) && layout.groups.some(g => g.items.includes(id))
+/** Checkpoint 120: a starred Bot shows in the sidebar under the Bots row
+ *  (production's starred list) whenever that row is in the sidebar. */
+const starredShown = (layout: RailLayout) => listed(layout, 'members')
+export const isInSidebar = (id: string) => listed(readRailLayout(), id)
+/** Checkpoint 120: whether `id` shows in the sidebar in any way: its own row,
+ *  or, for a starred Bot, the starred list under Bots. */
+export function isShownInSidebar(id: string, starred = false): boolean {
+  const layout = readRailLayout()
+  return listed(layout, id) || (starred && id.startsWith(MATE_PIN_PREFIX) && starredShown(layout))
+}
+export function useInSidebar(id: string, starred = false): boolean {
   const layout = useRailLayout()
-  return layout.groups.some(g => g.items.includes(id))
+  return listed(layout, id) || (starred && id.startsWith(MATE_PIN_PREFIX) && starredShown(layout))
 }
 
 /* The message after an add: one at a time, newest wins. */
@@ -112,12 +122,14 @@ export function SidebarAddedNotice() {
 }
 
 /** The menu entry, drawn with the hosting menu's own item primitive. */
-export function AddToSidebarItem({ id, label, Item }: {
+export function AddToSidebarItem({ id, label, Item, starred = false }: {
   id: string
   label: string
   Item: React.ComponentType<{ onSelect?: (e: Event) => void; disabled?: boolean; children?: React.ReactNode; 'data-testid'?: string }>
+  /** Checkpoint 120: a starred Bot, which already shows under Bots. */
+  starred?: boolean
 }) {
-  const inSidebar = useInSidebar(id)
+  const inSidebar = useInSidebar(id, starred)
   return (
     <Item data-testid="add-to-sidebar" disabled={inSidebar} onSelect={() => { addToSidebar(id, label) }}>
       <PanelLeft size={13} className="shrink-0 text-muted" />

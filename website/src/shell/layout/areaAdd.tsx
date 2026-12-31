@@ -32,12 +32,13 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { isDemoApp, matePinId, readRailLayout, sessionPinId } from '../../lib/railLayout'
 import {
-  CREW_BOARD_ITEM, NEW_BOT_ITEM, FEATURE2_ITEM, FOCUS_ITEM, groupMenuOf, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
+  CREW_BOARD_ITEM, FEEDBACK_ITEM, readFrameStyle, NEW_BOT_ITEM, FEATURE2_ITEM, FOCUS_ITEM, groupMenuOf, HISTORY_ITEM, IN_YOU_MENU, LOGO_ITEM, NEW_SESSION_ITEM, NOTIFY_ITEM, SAMPLE_EXTRA_APPS, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, isSampleExtra,
   announceLayout, placesOf, readShellPlacement, zoneOf, type ShellZone,
 } from '../../lib/shellLayout'
 import { columnIdsOf } from '../../lib/sidebarGrid'
 import { zoneLabel } from './barItems'
 import { shellItemMeta } from './shellItems'
+import { isShownInSidebar } from './addToSidebar'
 import { readSidebarGroups } from './keyboardMove'
 import { allInZone } from './pickedTemplate'
 
@@ -58,7 +59,7 @@ interface AddItem { id: string; label: string; icon: ReactNode; group: AddGroup;
 
 /** Bots and sessions the lists can offer (note 37), read by the list itself. */
 export interface AddEntities {
-  bots: readonly { slug: string; name: string; avatar?: unknown; display_name?: string }[]
+  bots: readonly { slug: string; name: string; avatar?: unknown; display_name?: string; starred?: boolean }[]
   sessions: readonly { key: string; title?: string; last_activity_ts?: string; last_ts?: string; created?: string }[]
 }
 const NO_ENTITIES: AddEntities = { bots: [], sessions: [] }
@@ -72,7 +73,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   const add = (id: string, label: string | undefined, icon: ReactNode, group: AddGroup, extra: Partial<AddItem> = {}) => {
     // Never what the You menu already holds (no duplicated features).
     // Checkpoint 100: nor what a placed group menu holds (Compact).
-    if (!label || seen.has(id) || IN_YOU_MENU.includes(id) || groupMenuOf(id)) return
+    // Checkpoint 120: Request a Feature is in the You menu only in the menu frame.
+    if (!label || seen.has(id) || (IN_YOU_MENU.includes(id) && (id !== FEEDBACK_ITEM || readFrameStyle() === 'menu')) || groupMenuOf(id)) return
     seen.add(id)
     if (!placesOf(id).includes(zone)) return
     if (zoneOf(id, placement, onSidebar.has(id)) !== null) return
@@ -85,6 +87,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
   add(NOTIFY_ITEM, i18nT('nav.layout_notifications_item'), <Bell size={16} />, 'tools')
   if (terminalOn) add(TERMINAL_ITEM, i18nT('app.terminal'), <SquareTerminal size={16} />, 'tools')
   add(FOCUS_ITEM, i18nT('app.focus_mode'), <Fullscreen size={16} />, 'tools')
+  // Checkpoint 120: Request a Feature, its own item (not in the production frame's You menu).
+  { const m = shellItemMeta(FEEDBACK_ITEM); if (m) add(FEEDBACK_ITEM, m.label, m.icon, 'tools') }
   // Checkpoint 66 (note 39): two shortcuts, an action and a page.
   for (const [id, group] of [[NEW_SESSION_ITEM, 'tools'], [NEW_BOT_ITEM, 'tools'], [CREW_BOARD_ITEM, 'pages']] as const) {
     const m = shellItemMeta(id)
@@ -106,7 +110,8 @@ export function notShownFor(zone: ShellZone, entities: AddEntities = NO_ENTITIES
     if (m && !out.some(x => x.label === m.label)) add(id, m.label, m.icon, 'apps')
   }
   // Note 37: every Bot, and every session (the list cuts them to the recent few).
-  for (const b of entities.bots) add(matePinId(b.slug), crewDisplayName(b as never), <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
+  // Checkpoint 120: a starred Bot under Bots already shows in the sidebar.
+  for (const b of entities.bots) if (!(zone === 'sidebar' && isShownInSidebar(matePinId(b.slug), !!b.starred))) add(matePinId(b.slug), crewDisplayName(b as never), <CrewAvatar seed={b.name} avatar={b.avatar as never} size={16} />, 'bots')
   // Note 43: an untitled session shows the untitled label, never its key.
   for (const x of entities.sessions) add(sessionPinId(x.key), sessionDisplayTitle(x), <MessageSquare size={16} />, 'sessions', { recency: sessionRecency(x), detail: x.key.slice(-6) })
   return out

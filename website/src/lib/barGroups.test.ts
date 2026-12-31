@@ -7,7 +7,7 @@ import {
   BAR_GROUPS_KEY, barOrder, canStepInBar, groupSpotIn, placeInGroup, readBarGroups, splitOverflow, stepInBar, type BarGroups,
 } from './barGroups'
 import {
-  FOCUS_ITEM, HISTORY_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, moveItem, resetShellLayout,
+  FEEDBACK_ITEM, FOCUS_ITEM, HISTORY_ITEM, NOTIFY_ITEM, REMOTE_ITEM, SEARCH_ITEM, STATUS_ITEM, TERMINAL_ITEM, moveItem, resetShellLayout,
 } from './shellLayout'
 import { restoreLayout, snapshotLayout } from '../shell/layout/dragOnlyEdit'
 
@@ -18,14 +18,14 @@ describe('default groups (note 8)', () => {
     expect(readBarGroups('top')).toEqual({
       left: [HISTORY_ITEM, REMOTE_ITEM],
       center: [SEARCH_ITEM, FOCUS_ITEM],
-      right: [STATUS_ITEM, NOTIFY_ITEM],
+      right: [STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM],
     })
     expect(readBarGroups('bottom')).toEqual({ left: [], center: [], right: [] })
   })
 
   it('adds with "+" or Move to at the end of the top bar\'s Right and the bottom bar\'s Left (note 2b)', () => {
     placeInGroup('top', TERMINAL_ITEM)
-    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, NOTIFY_ITEM, TERMINAL_ITEM])
+    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM, TERMINAL_ITEM])
     placeInGroup('bottom', SEARCH_ITEM)
     expect(readBarGroups('bottom').left).toEqual([SEARCH_ITEM])
     expect(readBarGroups('top').center).toEqual([FOCUS_ITEM])
@@ -89,9 +89,9 @@ describe('Cancel, Escape and Undo (note 10)', () => {
     const before = snapshotLayout()
     placeInGroup('top', SEARCH_ITEM, 'right', 0)
     stepInBar('top', HISTORY_ITEM, 1)
-    expect(barOrder('top')).not.toEqual([HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM])
+    expect(barOrder('top')).not.toEqual([HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM])
     restoreLayout(before)
-    expect(barOrder('top')).toEqual([HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, NOTIFY_ITEM])
+    expect(barOrder('top')).toEqual([HISTORY_ITEM, REMOTE_ITEM, SEARCH_ITEM, FOCUS_ITEM, STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM])
   })
 
   it('Reset puts the default groups back', () => {
@@ -102,9 +102,9 @@ describe('Cancel, Escape and Undo (note 10)', () => {
 
   it('a member moved out and back keeps its default group', () => {
     moveItem(STATUS_ITEM, null)
-    expect(readBarGroups('top').right).toEqual([NOTIFY_ITEM])
+    expect(readBarGroups('top').right).toEqual([FEEDBACK_ITEM, NOTIFY_ITEM])
     moveItem(STATUS_ITEM, 'top')
-    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, NOTIFY_ITEM])
+    expect(readBarGroups('top').right).toEqual([STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM])
   })
 })
 
