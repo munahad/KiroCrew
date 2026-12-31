@@ -31,6 +31,7 @@ import { railWidthFor } from '../../hooks/useRailWidth'
 import { busySlotKeys } from '../../lib/crewMode'
 import { haptic } from '../../lib/haptic'
 import { DOCK_MATES_LIMIT, dockMateOrder, starOrderWrites } from '../../lib/dockMates'
+import { useRailLayout, withoutPinnedMates } from '../../lib/railLayout'
 import { i18nT } from '../../i18n/t'
 import { useAppSelector } from '../../store'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
@@ -90,7 +91,11 @@ export function useDockMates() {
   // That is "no mates to dock", not a failure: no rows, no notice. The client does
   // not journal it either (`jMembers`). A session-expiry 403 still shows the notice.
   const notOwner = isNotOwnerRefusal(error)
-  const ordered = useMemo(() => (notOwner ? [] : dockMateOrder(data ?? [])), [data, notOwner])
+  // Checkpoint 123 (Muna: a bot shows once): a starred Bot that also has its
+  // own row in the sidebar (pinned, in a section or the main list) shows there
+  // only, not a second time in this list.
+  const rail = useRailLayout()
+  const ordered = useMemo(() => (notOwner ? [] : withoutPinnedMates(dockMateOrder(data ?? []), rail)), [data, notOwner, rail])
   const open = useOpenMember()
   const top = ordered.slice(0, DOCK_MATES_LIMIT)
   const pulledIn = open && !top.some(m => m.name === open) ? ordered.filter(m => m.name === open) : []

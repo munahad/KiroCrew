@@ -51,6 +51,12 @@ export const SESSION_PIN_PREFIX = 'session:'
 export const MATE_PIN_PREFIX = 'mate:'
 export const sessionPinId = (slotKey: string) => SESSION_PIN_PREFIX + slotKey
 export const matePinId = (slug: string) => MATE_PIN_PREFIX + slug
+/** Checkpoint 123 (Muna: a bot shows once): starred Bots without the ones that
+ *  also have their own sidebar row, which shows them instead. */
+export function withoutPinnedMates<T extends { slug: string }>(starred: readonly T[], layout: Pick<RailLayout, 'groups' | 'hidden'>): T[] {
+  const pinned = new Set(layout.groups.flatMap(g => g.items).filter(id => id.startsWith(MATE_PIN_PREFIX) && !layout.hidden.includes(id)))
+  return starred.filter(m => !pinned.has(matePinId(m.slug)))
+}
 /** True for a pinned session or Mate: listed by the user, never by a shipped default. */
 export const isEntityPin = (id: string) => id.startsWith(SESSION_PIN_PREFIX) || id.startsWith(MATE_PIN_PREFIX)
 /** Native-drag MIME type a drag source sets to offer a rail pin id. */

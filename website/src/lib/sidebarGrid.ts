@@ -400,6 +400,22 @@ export function packToGroups(groups: readonly RailGroup[], last?: string): RailG
   return out
 }
 
+/** Checkpoint 121/123: the user section a drawn row falls in (below its
+ *  title, at or above the next title), from the rows as drawn (`at`). */
+export function userSectionAtRow(groups: readonly RailGroup[], at: Readonly<Rows>, row: number): string | null {
+  const titled = groups.filter(hasHeader).map(g => ({ id: g.id, row: at[headerId(g.id)] })).filter(x => x.row !== undefined).sort((a, b) => a.row - b.row)
+  const i = titled.findIndex((x, j) => x.row < row && (j === titled.length - 1 || titled[j + 1].row >= row))
+  return i >= 0 && isUserSection(titled[i].id) ? titled[i].id : null
+}
+
+/** Checkpoint 123 (cp122 test): the last built-in page as drawn; production
+ *  draws the starred Bots right after it, so no page sits under that list. */
+export const BUILTIN_PAGE_IDS = ['chat', 'members', 'schedule', 'artifacts'] as const
+export function lastPageRow(layout: { groups: readonly RailGroup[]; hidden: readonly string[] }): string | null {
+  const pages = columnOrder(columnIdsOf(layout.groups)).filter(id => (BUILTIN_PAGE_IDS as readonly string[]).includes(id) && !layout.hidden.includes(id))
+  return pages[pages.length - 1] ?? null
+}
+
 /** The groups in drawn order: the untitled ones first, then titled blocks by row. */
 function drawnGroupOrder(groups: readonly RailGroup[]): RailGroup[] {
   const blocks = titledBlocks(groups).map(b => b.id)

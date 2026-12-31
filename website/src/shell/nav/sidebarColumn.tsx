@@ -22,9 +22,9 @@ import {
 } from '../../lib/shellLayout'
 import { closeSidebarHoles, columnOrder, isLightMovable, lightOrder, lightStep, moveInSidebarList,
   columnIdsOf, commitColumn, isFootItem, isHeaderId, isSidebarApp, packSidebarRows, placeInSidebar, pushAsideInColumn, resolveColumn, setSidebarRowCount, useSidebarRows,
-  HEADER_PREFIX, moveSectionToward, moveToSection,
+  HEADER_PREFIX, SECTION_REFUSED_EVENT, moveSectionToward, moveToSection, userSectionAtRow,
 } from '../../lib/sidebarGrid'
-import { FALLBACK_GROUP_ID, fitsSection, isUserSection } from '../../lib/railLayout'
+import { fitsSection, isUserSection } from '../../lib/railLayout'
 import { CHIPLESS, GRID_EDGE, GRID_FILL, GRID_LINE, useGridVarsClass } from '../layout/barGridView'
 import { useDragOnlyEditing } from '../layout/dragOnlyEdit'
 import { useGridStyle, useTilesPanel } from '../../lib/editOption'
@@ -617,12 +617,7 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
   // Checkpoint 121 (Muna): a row dropped on a section's title lands just under
   // it, inside that section, instead of taking the title's row (which put it
   // at the end of the section above).
-  /** The user section a drawn row falls in (below its title, above the next title). */
-  function sectionAtRow(row: number): string | null {
-    const titled = groups.filter(g => g.id !== FALLBACK_GROUP_ID || g.title).map(g => ({ id: g.id, row: at[`rail-group:${g.id}`] })).filter(x => x.row !== undefined).sort((a, b) => a.row - b.row)
-    const i = titled.findIndex((x, j) => x.row < row && (j === titled.length - 1 || titled[j + 1].row >= row))
-    return i >= 0 && isUserSection(titled[i].id) ? titled[i].id : null
-  }
+  const sectionAtRow = (row: number) => userSectionAtRow(groups, at, row)
   function underTitle(row: number, id: string): number {
     if (isHeaderId(id)) return row
     const title = Object.keys(at).find(x => isHeaderId(x) && at[x] === row)
@@ -661,6 +656,12 @@ export function SidebarColumn({ groups, renderRow, renderHeader, collapsed, labe
     // column's stored rows can sit one off the drawn ones after a section
     // move, so the exact row is not trusted here. Fix that drift to drop exactly.
     const into = sectionAtRow(row)
+    // Checkpoint 123 (cp122 test): a built-in page dropped in a section stays
+    // exactly where it was, no gap, and the sidebar says why.
+    if (into && !fitsSection(id) && !isHeaderId(id)) {
+      window.dispatchEvent(new CustomEvent<string[]>(SECTION_REFUSED_EVENT, { detail: [id] }))
+      return
+    }
     if (into && fitsSection(id) && !isHeaderId(id)) {
       if (!ids.includes(id)) { removeFromBars(id); updateRail(l => insertPin(l, id, into, null)); setSidebarMembership(id, true) }
       moveToSection(groups, id, into)

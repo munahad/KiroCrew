@@ -4,8 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { readRailLayout, writeRailLayout, type RailGroup } from './railLayout'
-import { columnIdsOf, columnOrder, moveSection, moveToSection, placeSectionTitle, readSidebarRows, regroupFlat } from './sidebarGrid'
+import { fitsSection, readRailLayout, withoutPinnedMates, writeRailLayout, type RailGroup } from './railLayout'
+import { columnIdsOf, columnOrder, lastPageRow, moveSection, moveToSection, packToGroups, placeSectionTitle, readSidebarRows, regroupFlat, resolveColumn, userSectionAtRow } from './sidebarGrid'
 import { restoreLayout, snapshotLayout } from '../shell/layout/dragOnlyEdit'
 
 const G: RailGroup[] = [
@@ -56,6 +56,53 @@ describe('a user section moves with its items (finding 1 and 2)', () => {
     expect(stored()).toEqual([{ id: 'workspace', items: ['chat', 'schedule'] }, { id: 'section-1', items: ['apps'] }, { id: 'apps', items: ['apps-library'] }])
     expect(drawn()).toEqual(stored())
     expect(readSidebarRows()['rail-group:section-1']).toBeLessThan(readSidebarRows().apps)
+  })
+})
+
+describe('checkpoint 123 (cp122 test)', () => {
+  it('1: a built-in page dropped in a section is refused, so the drop changes nothing', () => {
+    packToGroups(G)
+    const at = resolveColumn(columnIdsOf(G), readSidebarRows(), 16)
+    const before = JSON.stringify([readSidebarRows(), stored()])
+    // Just under the section title, and among its rows: both inside the section.
+    expect(userSectionAtRow(G, at, at['rail-group:section-1'] + 1)).toBe('section-1')
+    expect(userSectionAtRow(G, at, at['session:demo-chat-1'])).toBe('section-1')
+    expect(fitsSection('schedule')).toBe(false)
+    // The column refuses before it writes anything (sidebarColumn.tsx onDrop).
+    expect(JSON.stringify([readSidebarRows(), stored()])).toBe(before)
+    // A row in the main list, or the Apps section, is not a user section.
+    expect(userSectionAtRow(G, at, at.artifacts)).toBeNull()
+    expect(userSectionAtRow(G, at, at['apps-library'])).toBeNull()
+  })
+
+  it('2: the starred Bots draw after the last page as drawn, never above a page', () => {
+    packToGroups(G)
+    expect(lastPageRow(readRailLayout())).toBe('artifacts')
+    // Schedule moved below Artifacts: the Bots list follows it.
+    const rows = readSidebarRows()
+    localStorage.setItem('mc-sidebar-rows', JSON.stringify({ ...rows, schedule: rows.artifacts, artifacts: rows.schedule }))
+    expect(lastPageRow(readRailLayout())).toBe('schedule')
+  })
+
+  it('3: a starred Bot with its own sidebar row is not listed a second time under Bots', () => {
+    const starred = [{ slug: 'mate', name: 'Mate' }, { slug: 'other', name: 'Other' }]
+    expect(withoutPinnedMates(starred, readRailLayout()).map(m => m.slug)).toEqual(['mate', 'other'])
+    writeRailLayout({ version: 1, groups: [G[0], { ...G[1], items: [...G[1].items, 'mate:mate'] }, G[2]], hidden: [] })
+    expect(withoutPinnedMates(starred, readRailLayout()).map(m => m.slug)).toEqual(['other'])
+  })
+
+  it('3: a pinned row added at its group\'s end stays put when a section is made', () => {
+    packToGroups(G)
+    // Add to sidebar joins the main list's end in the rows too (addToSidebar.tsx).
+    moveToSection(groups(), 'mate:mate', 'workspace')
+    const where = () => columnOrder(columnIdsOf(groups())).indexOf('mate:mate')
+    const at = where()
+    expect(columnOrder(columnIdsOf(groups()))[at - 1]).toBe('artifacts')
+    const withNew = [groups()[0], { id: 'section-2', title: 'New', items: [] }, ...groups().slice(1)]
+    writeRailLayout({ version: 1, groups: withNew, hidden: [] })
+    placeSectionTitle(withNew, 'section-2')
+    expect(where()).toBe(at)
+    expect(stored()[0].items).toContain('mate:mate')
   })
 })
 

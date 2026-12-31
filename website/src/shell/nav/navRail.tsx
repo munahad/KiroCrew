@@ -41,6 +41,7 @@ const railWideDropProps = {
   },
 }
 import { DEMO_APP_IDS, defaultGroupOf, isDemoApp, useRailLayout } from '../../lib/railLayout'
+import { lastPageRow, useSidebarRows } from '../../lib/sidebarGrid'
 import { readAppNavHidden, toggleAppNavHidden } from '../../lib/appNavHidden'
 import { appPathname } from '../../lib/basePath'
 import { MOBILE_NAV_WIDTH, type AppShell } from '../appShell'
@@ -116,8 +117,12 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
   // Checkpoint 97: production draws the starred Bots section after the last
   // page row (Artifacts); Muna's frame keeps it under the Bots row (note 55).
   const railLayout = useRailLayout()
-  const artifactsShown = railLayout.groups.some(g => g.items.includes('artifacts'))
-  const botsHostId = frame === 'production' && artifactsShown ? 'artifacts' : 'members'
+  // Checkpoint 123 (cp122 test): the last built-in page row as drawn, not
+  // always Artifacts, so a page moved below Artifacts never draws under the
+  // starred Bots heading (it looked like part of Bots).
+  useSidebarRows()
+  const lastPage = lastPageRow(railLayout)
+  const botsHostId = frame === 'production' && lastPage ? lastPage : 'members'
   const profilePlace = useProfilePlace()
   const logoShown = useLogoShown()
   const barEdges = useBarEdges()

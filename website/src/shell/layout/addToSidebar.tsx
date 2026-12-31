@@ -21,8 +21,9 @@ import { MATE_PIN_PREFIX, readRailLayout, useRailLayout, type RailLayout } from 
 import { readEditOption } from '../../lib/editOption'
 import { announceLayout, isLayoutEditing, moveItem, readShellPlacement } from '../../lib/shellLayout'
 import { noteMoved, restoreLayout, snapshotLayout, type LayoutSnapshot } from './dragOnlyEdit'
-import { spotOf } from './keyboardMove'
+import { readSidebarGroups, spotOf } from './keyboardMove'
 import { groupOf } from '../../lib/barGroups'
+import { moveToSection, readSidebarRows } from '../../lib/sidebarGrid'
 import { UndoSnackbar, hideUndo, showUndo } from './undoSnackbar'
 
 
@@ -88,6 +89,11 @@ export function addToSidebar(id: string, label: string): boolean {
   const fromBar = (p.top.includes(id) && !!groupOf('top', id)) || (p.bottom.includes(id) && !!groupOf('bottom', id))
   const before = snapshotLayout()
   moveItem(id, 'sidebar')
+  // Checkpoint 123 (cp122 test): the item joins its group's end in the rows
+  // too. With rows stored and none for it, it was drawn at the column's
+  // bottom while listed in the main list, and jumped once a section was made.
+  const into = readRailLayout().groups.find(g => g.items.includes(id))
+  if (into && Object.keys(readSidebarRows()).length) moveToSection(readSidebarGroups(), id, into.id)
   setAdded({ label, before, at: Date.now(), moved: fromBar })
   return true
 }
