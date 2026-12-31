@@ -265,7 +265,7 @@ function MutedPage() {
         <div className={`${mine} h-10 w-[40%]`} />
         <div className={`${bubble} h-20 w-[70%]`} />
       </div>
-      <div className="mx-auto mb-24 h-14 w-full max-w-[720px] rounded-xl border border-text/10 bg-text/[0.06]" />
+      <div data-muted-composer="" className="mx-auto mb-24 h-14 w-full max-w-[720px] rounded-xl border border-text/10 bg-text/[0.06]" />
     </div>
   )
 }

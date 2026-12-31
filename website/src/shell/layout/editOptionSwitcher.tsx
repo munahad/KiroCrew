@@ -16,7 +16,7 @@ import { useOptionalTheme, type ModePreference } from '../../hooks/useTheme'
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 
 import { i18nT } from '../../i18n/t'
-import { PROTOTYPE_TWO_PANELS_PATH } from '../../lib/chromeLook'
+import { CHROME_LOOKS, PROTOTYPE_TWO_PANELS_PATH, setChromeLook, useChromeLook } from '../../lib/chromeLook'
 import { EDIT_MOTIONS, SHOW_MOTION_SWITCH, setEditMotion, useEditMotion } from './editMotion'
 import { useLayoutEditing } from '../../lib/shellLayout'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
@@ -73,6 +73,8 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 }
 
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
+/** Checkpoint 119: the band's frame looks. The words are mine, no source. */
+const FRAME_KEY = { current: 'nav.layout_frame_blended', 'a-lighter': 'nav.layout_frame_light', 'a-darker': 'nav.layout_frame_dark' } as const
 const EDIT_THEME_KEY = { dark: 'nav.layout_edit_theme_dark', light: 'nav.layout_edit_theme_light' } as const
 const EDIT_MOTION_KEY = { subtle: 'nav.layout_edit_motion_subtle', clear: 'nav.layout_edit_motion_clear' } as const
 const GRID_KEY = { drafting: 'nav.layout_grid_drafting', minimal: 'nav.layout_grid_minimal' } as const
@@ -232,6 +234,7 @@ export function EditOptionSwitcher() {
   const inRouter = useInRouterContext()
   const editTheme = useEditTheme()
   const motion = useEditMotion()
+  const chromeLook = useChromeLook()
   useEditThemeApplied(editing && usesEditTheme(option), editTheme)
   const band = { background: BAND, color: INK, borderBottom: `1px solid ${INK}` }
   // Checkpoint 58: outside edit mode the band compares chrome treatments
@@ -244,9 +247,11 @@ export function EditOptionSwitcher() {
         className="relative z-[90] flex h-9 shrink-0 items-center justify-center gap-6 whitespace-nowrap px-3 font-mono"
         style={band}
       >
-        {/* Checkpoint 103: the frame is a real setting now (Settings > Frame). */}
-        {/* A page with its own side panel beside the sidebar, for judging A
-            with two side panels open (pages/prototypeSidePanelPage.tsx). */}
+        {/* Checkpoint 119 (Muna): the three frame looks first (lib/chromeLook.ts).
+            Settings > Display > Frame shows both framed looks as Framed. */}
+        <Segments label={i18nT('nav.layout_frame_label')} options={CHROME_LOOKS} value={chromeLook} onChange={setChromeLook} labelOf={l => i18nT(FRAME_KEY[l])} />
+        {/* A sample page with its own side panel, drawn inside the person's
+            own layout (pages/prototypeSidePanelPage.tsx). */}
         {inRouter && <TwoPanelsLink />}
         {/* Checkpoint 101: pick the motion before opening Edit layout.
             Checkpoint 113: hidden for now (SHOW_MOTION_SWITCH). */}

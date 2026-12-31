@@ -35,11 +35,12 @@
  * Keyboard help is a prototype-band switch (lib/editOption.ts KbdHelp).
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Check, ChevronDown, CircleHelp, GripVertical, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, CircleHelp, GripVertical, Keyboard, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { OverlayPortal } from '../../components/overlayRoot'
+import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu'
@@ -1013,17 +1014,29 @@ const iconBtn = 'h-8 w-8 justify-center border-transparent px-0 aria-disabled:cu
 /** Checkpoint 114 (Muna): where the toolbar's top edge sits, 2/3 of the way
  *  down the app window, so it starts the bottom third. The app window (not
  *  the browser window) is the box measured: no source, my choice. */
+const TOOLBAR_CHAT_GAP = 64
 function useToolbarTop(on: boolean): number {
   const [top, setTop] = useState(() => Math.round(window.innerHeight * 2 / 3))
   useLayoutEffect(() => {
     if (!on) return
     const read = () => {
       const r = document.querySelector('[data-testid="dashboard-shell"]')?.getBoundingClientRect()
-      setTop(Math.round(r && r.height > 0 ? r.top + r.height * 2 / 3 : window.innerHeight * 2 / 3))
+      let at = r && r.height > 0 ? r.top + r.height * 2 / 3 : window.innerHeight * 2 / 3
+      // Checkpoint 119 (Muna): at least 64px (the conductor's pick, no source)
+      // between the toolbar's bottom edge and the top of the page's chat box.
+      // Too short for that: just under the top bar, never over the chat box.
+      const h = document.querySelector('[data-testid="layout-toolbar"]')?.getBoundingClientRect().height || 46
+      const chat = document.querySelector('[data-muted-composer]')?.getBoundingClientRect()
+      if (chat && chat.height > 0) at = Math.min(at, chat.top - TOOLBAR_CHAT_GAP - h)
+      const bar = document.querySelector('header.topbar-glass')?.getBoundingClientRect()
+      const floor = (bar && bar.height > 0 ? bar.bottom : r?.top ?? 0) + 8
+      setTop(Math.round(Math.max(at, floor)))
     }
     read()
+    // The toolbar and the page draw after edit mode opens: read once more then.
+    const f = requestAnimationFrame(() => requestAnimationFrame(read))
     window.addEventListener('resize', read)
-    return () => window.removeEventListener('resize', read)
+    return () => { cancelAnimationFrame(f); window.removeEventListener('resize', read) }
   }, [on])
   return top
 }
@@ -1112,6 +1125,11 @@ function QuietToolbarBar() {
   const [saved, setSaved] = useState<SavedTemplate[]>(readSavedTemplates)
   const addOpenRef = useRef(false)
   addOpenRef.current = addOpen
+  // Checkpoint 119: the keyboard shortcuts button's popover.
+  const [keysOpen, setKeysOpen] = useState(false)
+  const keysOpenRef = useRef(false)
+  keysOpenRef.current = keysOpen
+  const keysRef = useRef<HTMLButtonElement>(null)
 
   const barRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
@@ -1166,7 +1184,7 @@ function QuietToolbarBar() {
         // Checkpoint 96: Escape closes Chat focused's open sidebar first.
         if (document.documentElement.hasAttribute('data-chat-focused-open')) return
         // An open window or menu closes on its own Escape; edit mode stays.
-        if (addOpenRef.current) return
+        if (addOpenRef.current || keysOpenRef.current) return
         if (t instanceof Element && t.closest('[role="menu"]')) return
         e.preventDefault(); e.stopPropagation(); cancel(); return
       }
@@ -1321,6 +1339,27 @@ function QuietToolbarBar() {
           <Btn data-tb="" aria-label={i18nT('nav.layout_tb_redo')} aria-keyshortcuts={`Shift+${IS_MAC ? 'Meta' : 'Control'}+Z`} aria-disabled={!hist.canRedo} {...tip.props(`${i18nT('nav.layout_tb_redo')} (${KEY_REDO})`)} onClick={() => { setRemoved(null); hist.redo() }} className={iconBtn} data-testid="layout-tb-redo">
             <Redo2 size={16} aria-hidden="true" />
           </Btn>
+          {sep}
+          {/* Checkpoint 119 (edit-mode-title-toolbar-research.md): the keyboard
+              steps in a button, its own group between dividers. */}
+          <Popover open={keysOpen} onOpenChange={setKeysOpen}>
+            <PopoverTrigger asChild>
+              <Btn
+                ref={keysRef}
+                data-tb=""
+                aria-label={i18nT('nav.layout_tb_show_keys')}
+                {...tip.props(i18nT('nav.layout_tb_show_keys'))}
+                onClick={() => tip.hide()}
+                className={iconBtn}
+                data-testid="layout-tb-keys"
+              >
+                <Keyboard size={16} aria-hidden="true" />
+              </Btn>
+            </PopoverTrigger>
+            <PopoverContent side="top" className="w-[300px] text-[13px]" data-testid="layout-tb-keys-popover">
+              {i18nT('nav.layout_tb_kbd_line')}
+            </PopoverContent>
+          </Popover>
           {sep}
           <Btn data-tb="" onClick={cancel} className="h-8 border-transparent px-3" data-testid="layout-tb-cancel">{i18nT('nav.layout_tb_cancel')}</Btn>
           <Btn data-tb="" primary onClick={save} className="h-8 px-3" data-testid="layout-tb-save">{i18nT('nav.layout_tb_save_layout')}</Btn>
