@@ -13,7 +13,7 @@ import instancesReducer from '../../store/instancesSlice'
 import { AccountAvatar } from '../../components/AccountAvatar'
 import { emailInitials } from '../../lib/emailInitials'
 import { i18nT } from '../../i18n/t'
-import { readEditOption, setEditOption } from '../../lib/editOption'
+import { readEditOption, readTemplateSet, setEditOption } from '../../lib/editOption'
 import { setLayoutEditing } from '../../lib/shellLayout'
 import { EditOptionSwitcher } from './editOptionSwitcher'
 import { RemoteCrewSwitcher, setSampleCrewEnabled } from './remoteCrews'
@@ -100,13 +100,15 @@ describe('the account badge', () => {
 describe('note 36: option 2 under Older explorations', () => {
   afterEach(() => { cleanup(); act(() => setLayoutEditing(false)); localStorage.clear() })
 
-  // Checkpoint 115 (Muna): the band shows 1c only; 1a, 1b, 2 and Edit in a list are in the menu.
-  it('the band shows 1c only, and the menu holds 1a, 1b, 2 and the list, opening each', async () => {
+  // Checkpoint 115 (Muna): 1a, 1b, 2 and Edit in a list are in the menu.
+  // Checkpoint 124: the band's main switch is Layout based | Persona based (both 1c).
+  it('the band shows Layout based and Persona based, and the menu holds 1a, 1b, 2 and the list', async () => {
     setEditOption('drag')
     act(() => setLayoutEditing(true))
     render(<MemoryRouter><EditOptionSwitcher /></MemoryRouter>)
     const radios = screen.getAllByRole('radio').map(r => r.getAttribute('aria-label'))
-    expect(radios).toContain(i18nT('nav.layout_option_quiet'))
+    expect(radios).toContain(i18nT('nav.layout_set_layout'))
+    expect(radios).toContain(i18nT('nav.layout_set_persona'))
     for (const o of ['drag', 'toolbar', 'preview', 'panel']) expect(radios).not.toContain(i18nT(`nav.layout_option_${o}`))
     const button = screen.getByTestId('older-explorations')
     expect(button.getAttribute('aria-haspopup')).toBe('menu')
@@ -122,9 +124,14 @@ describe('note 36: option 2 under Older explorations', () => {
     expect(screen.queryByTestId('older-explorations-menu')).toBeNull()
     // Checkpoint 116: the band names the open older option; 1c is not checked.
     expect(screen.getByTestId('older-explorations').textContent).toContain(i18nT('nav.layout_older_explorations_on', { name: i18nT('nav.layout_option_panel') }))
-    expect((screen.getByRole('radio', { name: i18nT('nav.layout_option_quiet') }) as HTMLInputElement).checked).toBe(false)
+    for (const s of ['layout', 'persona']) expect((screen.getByRole('radio', { name: i18nT(`nav.layout_set_${s}`) }) as HTMLInputElement).checked).toBe(false)
     act(() => { fireEvent.click(screen.getByTestId('older-explorations')) })
     expect(within(screen.getByTestId('older-explorations-menu')).getByRole('menuitemradio', { name: new RegExp(i18nT('nav.layout_option_panel')) }).getAttribute('aria-checked')).toBe('true')
+    act(() => { fireEvent.keyDown(screen.getByTestId('older-explorations-menu'), { key: 'Escape' }) })
+    // Persona based opens 1c with its set.
+    act(() => { fireEvent.click(screen.getByRole('radio', { name: i18nT('nav.layout_set_persona') })) })
+    expect(readEditOption()).toBe('quiet')
+    expect(readTemplateSet()).toBe('persona')
   })
 
   it('Escape closes the menu and gives focus back to its button', async () => {

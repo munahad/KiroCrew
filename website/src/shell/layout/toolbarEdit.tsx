@@ -47,14 +47,14 @@ import {
 import { i18nT } from '../../i18n/t'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { useEditOption, useKbdHelp } from '../../lib/editOption'
+import { useEditOption, useKbdHelp, useTemplateSet, type TemplateSet } from '../../lib/editOption'
 import { clearBarStyles, setBarStyle } from '../../lib/barGrid'
 import { clearSidebarRows } from '../../lib/sidebarGrid'
 import { placeInGroup } from '../../lib/barGroups'
-import { DEMO_APP_IDS } from '../../lib/railLayout'
+import { DEMO_APP_IDS, writeRailLayout } from '../../lib/railLayout'
 import {
   FOCUS_ITEM, HISTORY_ITEM, LOGO_ITEM, MENU_APPS, MENU_AUTOMATIONS, MENU_TOOLS, PROFILE_ITEM, REMOTE_ITEM, STATUS_ITEM, TERMINAL_ITEM,
-  FEEDBACK_ITEM, LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
+  CREW_BOARD_ITEM, FEEDBACK_ITEM, LAYOUT_RESET_EVENT, NOTIFY_ITEM, setFrameStyle, SEARCH_ITEM, SHELL_ITEM_MIME, announceLayout, canRemove, moveItem, readChromeDrag, resetShellLayout, setLayoutEditing,
   escapeOwnedByOverlay, useChromeDrag, useLayoutAnnouncement,
 } from '../../lib/shellLayout'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
@@ -171,6 +171,47 @@ const BUILTIN_TEMPLATES: readonly { key: string; nameKey: string; apply: () => v
 const ALL_TOP_LEFT = [LOGO_ITEM, REMOTE_ITEM, HISTORY_ITEM, 'chat', 'members', 'schedule', 'artifacts', 'apps', 'apps-library', ...DEMO_APP_IDS]
 const ALL_TOP_RIGHT = [TERMINAL_ITEM, FOCUS_ITEM, STATUS_ITEM, FEEDBACK_ITEM, NOTIFY_ITEM, PROFILE_ITEM]
 
+/* ── Checkpoint 124 (Muna): Persona based templates ──
+   From Molly's notes (docs/persona-templates-notes-2026-12-30.md, section 1).
+   Each keeps production's top bar and frame and changes the sidebar: which
+   pages lead, which apps are pinned, whether Terminal shows. Apps that do not
+   exist in the prototype yet (PR view, on-call, code reviewer, project
+   tracking) are left out (Muna's pick). Items each template leaves out are
+   hidden, so Add offers them. Placement sources are in the code comments
+   and the checkpoint report (M = Molly's notes, mine = no source). */
+const BUILTIN_PAGES = ['chat', 'members', 'schedule', 'artifacts'] as const
+const ALL_APPS = ['apps', 'apps-library', ...DEMO_APP_IDS, 'demo-app:design-critique', 'demo-app:dev-fleet', CREW_BOARD_ITEM]
+function persona(main: readonly string[], apps: readonly string[], terminal: boolean): void {
+  resetAll()
+  const shown = new Set([...main, ...apps])
+  writeRailLayout({
+    version: 1,
+    groups: [{ id: 'workspace', items: [...main] }, { id: 'apps', items: [...apps] }],
+    hidden: [...BUILTIN_PAGES, ...ALL_APPS].filter(id => !shown.has(id)),
+  })
+  if (!terminal) moveItem(TERMINAL_ITEM, null)
+}
+const PERSONA_TEMPLATES: readonly { key: string; nameKey: string; apply: () => void }[] = [
+  // Developer: sessions first (M "many tasks at once"); the agent-work view
+  // (M) is Crew Board here (mine: closest existing view); Dev Fleet (mine).
+  { key: 'p-dev', nameKey: 'nav.layout_tb_tpl_developer', apply: () => persona(['chat', CREW_BOARD_ITEM, 'members', 'artifacts', 'schedule'], ['apps', 'apps-library', 'demo-app:dev-fleet'], true) },
+  // Software manager: Schedule first (M "care more about schedules"), Crew
+  // Board as the team view (M dashboards; mine: Crew Board), files last (M
+  // "medium to low"); Standup Bot and Release Notes as report apps (mine);
+  // no Terminal (mine).
+  { key: 'p-mgr', nameKey: 'nav.layout_tb_tpl_manager', apply: () => persona(['schedule', CREW_BOARD_ITEM, 'chat', 'members', 'artifacts'], ['demo-app:standup-bot', 'demo-app:release-notes', 'apps', 'apps-library'], false) },
+  // Designer: files key (M; mine: Artifacts as files) right after Sessions;
+  // Design Critique pinned first (M); no Terminal (Molly's personas doc, Maya
+  // "would never open a terminal").
+  { key: 'p-design', nameKey: 'nav.layout_tb_tpl_designer', apply: () => persona(['chat', 'artifacts', 'members', 'schedule'], ['demo-app:design-critique', 'apps', 'apps-library'], false) },
+  // PM: files key (M; mine: Artifacts first), sessions and bots next, Schedule
+  // (mine); Release Notes for writing (mine); no Terminal (Molly's personas
+  // doc, Lee and Bea). Name "PM" for now (Muna).
+  { key: 'p-pm', nameKey: 'nav.layout_tb_tpl_pm', apply: () => persona(['artifacts', 'chat', 'members', 'schedule'], ['demo-app:release-notes', 'apps', 'apps-library'], false) },
+]
+/** The Layout menu's templates for a template set (1c's band switch). */
+export const templatesFor = (set: TemplateSet) => (set === 'persona' ? PERSONA_TEMPLATES : BUILTIN_TEMPLATES)
+
 interface SavedTemplate { name: string; layout: LayoutSnapshot }
 const TEMPLATES_KEY = 'mc-layout-templates'
 function readSavedTemplates(): SavedTemplate[] {
@@ -259,7 +300,7 @@ function TemplateButtonLabel({ prefixed = false }: { prefixed?: boolean }) {
  *  Checkpoint 114 (template-count-research.md): the five templates, then
  *  "Your templates" (only when one exists), then Save layout as template and
  *  Reset to default. */
-function TemplateMenuItems({ onApply, onReset, onSaveAs }: { onApply: (name: string, run: () => void) => void; onReset?: () => void; onSaveAs?: () => void }) {
+function TemplateMenuItems({ onApply, onReset, onSaveAs, templates = BUILTIN_TEMPLATES }: { onApply: (name: string, run: () => void) => void; onReset?: () => void; onSaveAs?: () => void; templates?: typeof BUILTIN_TEMPLATES }) {
   const { name } = usePickedTemplate()
   const saved = readSavedTemplates()
   const item = (key: string, label: string, run: () => void) => (
@@ -271,7 +312,7 @@ function TemplateMenuItems({ onApply, onReset, onSaveAs }: { onApply: (name: str
   return (
     <>
       <DropdownMenuRadioGroup value={name ?? ''}>
-        {BUILTIN_TEMPLATES.map(t => item(t.key, i18nT(t.nameKey), t.apply))}
+        {templates.map(t => item(t.key, i18nT(t.nameKey), t.apply))}
       </DropdownMenuRadioGroup>
       {saved.length > 0 && <>
         <DropdownMenuSeparator />
@@ -1064,6 +1105,7 @@ export function ToolbarEditBar() {
 function QuietToolbarBar() {
   const onWindow = useDragOnlyEditing()
   const option = useEditOption()
+  const templateSet = useTemplateSet()
   const on = onWindow && option === 'quiet'
   const railWidth = useRailWidth()
   const announcement = useLayoutAnnouncement()
@@ -1327,6 +1369,8 @@ function QuietToolbarBar() {
             </DropdownMenuTrigger>
             <DropdownMenuContent side="top" align="start" className={menuCls} onCloseAutoFocus={e => e.preventDefault()}>
               <TemplateMenuItems
+                // Checkpoint 124: Layout based or Persona based (the band's main switch).
+                templates={templatesFor(templateSet)}
                 onApply={applyTemplate}
                 onSaveAs={() => setNameOpen(true)}
                 onReset={() => { hist.step(resetAll); notePickedReset(); announceLayout(i18nT('nav.layout_reset_done')) }}
@@ -1385,7 +1429,7 @@ function QuietToolbarBar() {
       <TemplateNameDialog
         title={i18nT('nav.layout_tb_save_layout_template')}
         open={nameOpen}
-        taken={name => [i18nT(RESET_NAME_KEY), ...BUILTIN_TEMPLATES.map(t => i18nT(t.nameKey)), ...saved.map(t => t.name)].some(n => n.toLowerCase() === name.toLowerCase())}
+        taken={name => [i18nT(RESET_NAME_KEY), ...BUILTIN_TEMPLATES.map(t => i18nT(t.nameKey)), ...PERSONA_TEMPLATES.map(t => i18nT(t.nameKey)), ...saved.map(t => t.name)].some(n => n.toLowerCase() === name.toLowerCase())}
         onClose={() => setNameOpen(false)}
         onSave={name => {
           const next = [...saved, { name, layout: snapshotLayout() }]

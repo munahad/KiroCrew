@@ -52,6 +52,32 @@ if (!IN_TEST && typeof window !== 'undefined') dropOlderStoredOption()
 
 const isEditOption = (v: unknown): v is EditOption => (EDIT_OPTIONS as readonly unknown[]).includes(v)
 
+/* ── Checkpoint 124 (Muna): the band's main switch is "Layout based" or
+   "Persona based". Both are 1c's edit mode (option 'quiet'); only the Layout
+   menu's templates differ. ── */
+export type TemplateSet = 'layout' | 'persona'
+export const TEMPLATE_SETS: readonly TemplateSet[] = ['layout', 'persona']
+const SET_KEY = 'mc-layout-template-set'
+const SET_EVENT = 'mc:layout-template-set-changed'
+export function readTemplateSet(): TemplateSet {
+  return safeGetItem(SET_KEY) === 'persona' ? 'persona' : 'layout'
+}
+export function setTemplateSet(set: TemplateSet): void {
+  if (set === readTemplateSet()) return
+  safeSetItem(SET_KEY, set)
+  window.dispatchEvent(new Event(SET_EVENT))
+}
+export function useTemplateSet(): TemplateSet {
+  const [v, setV] = useState(readTemplateSet)
+  useEffect(() => {
+    const sync = () => setV(readTemplateSet())
+    window.addEventListener(SET_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(SET_EVENT, sync); window.removeEventListener('storage', sync) }
+  }, [])
+  return v
+}
+
 export function readEditOption(): EditOption {
   const v = safeGetItem(KEY)
   return isEditOption(v) ? v : DEFAULT

@@ -22,7 +22,7 @@ import { useLayoutEditing } from '../../lib/shellLayout'
 import { OPEN_RAIL_CUSTOMIZE_EVENT } from '../nav/railSettingsFlyout'
 import {
   DISCLOSURE_STYLES, GRID_STYLES, MAIN_EDIT_OPTIONS, OLDER_EDIT_OPTIONS, type EditOption, PANEL_COLUMNS, PANEL_STYLES, REVEAL_SWITCH, TILES_ENABLED, requestEditOption, setDisclosure, setGridStyle,
-  EDIT_THEMES, setEditTheme, useEditTheme, usesEditTheme, PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
+  EDIT_THEMES, TEMPLATE_SETS, type TemplateSet, setEditTheme, setTemplateSet, useEditTheme, useTemplateSet, usesEditTheme, PREVIEW_SIDES, setPanelColumns, setPanelStyle, setPreviewSide, useDisclosure, useEditOption, useGridChoice, usePanelColumns, usePanelStyle, usePreviewSide,
 } from '../../lib/editOption'
 
 // Prototype-tool palette, intentionally outside the theme (see above).
@@ -73,6 +73,8 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 }
 
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
+/** Checkpoint 124: the main switch's two template sets (Muna's words). */
+const SET_KEY = { layout: 'nav.layout_set_layout', persona: 'nav.layout_set_persona' } as const
 /** Checkpoint 119: the band's frame looks. The words are mine, no source. */
 const FRAME_KEY = { current: 'nav.layout_frame_blended', 'a-lighter': 'nav.layout_frame_light', 'a-darker': 'nav.layout_frame_dark' } as const
 const EDIT_THEME_KEY = { dark: 'nav.layout_edit_theme_dark', light: 'nav.layout_edit_theme_light' } as const
@@ -235,6 +237,7 @@ export function EditOptionSwitcher() {
   const editTheme = useEditTheme()
   const motion = useEditMotion()
   const chromeLook = useChromeLook()
+  const templateSet = useTemplateSet()
   useEditThemeApplied(editing && usesEditTheme(option), editTheme)
   const band = { background: BAND, color: INK, borderBottom: `1px solid ${INK}` }
   // Checkpoint 58: outside edit mode the band compares chrome treatments
@@ -281,7 +284,16 @@ export function EditOptionSwitcher() {
       {/* Note 36: options 1 and 3 here (numbers kept); option 2 is under
           Older explorations at the band's end. Checkpoint 86 adds option 4,
           which keeps option 1's grid choice (its Grid switch shows on 1). */}
-      <Segments label={i18nT('nav.layout_option_label')} options={MAIN_EDIT_OPTIONS} value={option} onChange={requestEditOption} labelOf={o => i18nT(OPTION_KEY[o])} />
+      {/* Checkpoint 124 (Muna): "Layout based" and "Persona based" in place of
+          1c. Both are 1c's edit mode; only the Layout menu's templates differ.
+          Neither is marked while an older option is open. */}
+      <Segments
+        label={i18nT('nav.layout_option_label')}
+        options={TEMPLATE_SETS}
+        value={(MAIN_EDIT_OPTIONS.includes(option) ? templateSet : '') as TemplateSet}
+        onChange={s => { setTemplateSet(s); requestEditOption('quiet') }}
+        labelOf={s => i18nT(SET_KEY[s])}
+      />
       {/* The second switch belongs to the option under review: the panel
           compares how it reveals its items, drag only compares grids, and
           the preview (its own drawing, no grid) has none. */}

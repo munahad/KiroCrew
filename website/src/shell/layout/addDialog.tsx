@@ -153,32 +153,39 @@ export function AddDialog({ zone: start, onAdd, onClose }: { zone?: ShellZone; o
             <X size={16} aria-hidden="true" />
           </button>
         </div>
-        <div className="mx-5 flex items-center gap-3" data-testid="layout-add-where">
-          <label htmlFor={selectId} className="shrink-0 text-[13px] text-muted">{i18nT('nav.layout_add_to')}</label>
-          <NativeSelect
-            id={selectId}
-            value={zone}
-            onChange={e => setZone(e.target.value as ShellZone)}
-            className="h-8 py-1 text-[13px]"
-            wrapperStyle={{ flex: 1 }}
-            data-testid="layout-add-to-select"
-          >
-            {ZONES.map(z => <NativeSelectOption key={z} value={z}>{zoneLabel(z)}</NativeSelectOption>)}
-          </NativeSelect>
+        {/* Checkpoint 124 (Muna, docs/add-window-picker-placement-research.md):
+            "Add to" and the search on one row, right above the list, the
+            picker first so the row reads "Add to Sidebar". Below a 420 px
+            window (my pick, no source) the picker drops under the search,
+            still above the list. Focus starts in the search. */}
+        <div className="mx-5 mb-2 mt-2 flex items-center gap-3 max-[420px]:flex-col-reverse max-[420px]:items-stretch max-[420px]:gap-2" data-testid="layout-add-where">
+          <div className="flex shrink-0 items-center gap-2">
+            <label htmlFor={selectId} className="shrink-0 text-[13px] text-muted">{i18nT('nav.layout_add_to')}</label>
+            <NativeSelect
+              id={selectId}
+              value={zone}
+              onChange={e => setZone(e.target.value as ShellZone)}
+              className="h-8 py-1 text-[13px]"
+              data-testid="layout-add-to-select"
+            >
+              {ZONES.map(z => <NativeSelectOption key={z} value={z}>{zoneLabel(z)}</NativeSelectOption>)}
+            </NativeSelect>
+          </div>
+          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-accent">
+            <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
+            <input
+              ref={input}
+              aria-label={i18nT('nav.layout_add_item_search')}
+              placeholder={i18nT('nav.layout_add_item_search')}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              className="min-w-0 flex-1 border-none bg-transparent text-[13px] text-text outline-none placeholder:text-muted"
+            />
+          </label>
         </div>
-        <label className="mx-5 mb-2 mt-3 flex items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-1.5 focus-within:border-accent">
-          <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
-          <input
-            ref={input}
-            aria-label={i18nT('nav.layout_add_item_search')}
-            placeholder={i18nT('nav.layout_add_item_search')}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            className="min-w-0 flex-1 border-none bg-transparent text-[13px] text-text outline-none placeholder:text-muted"
-          />
-        </label>
         <div role="listbox" aria-label={i18nT('nav.layout_add_dialog_title')} className="min-h-0 flex-1 overflow-y-auto border-y border-border px-3 pb-2">
-          {sections.length === 0 && <div className="px-2 py-6 text-center text-[13px] text-muted">{i18nT('nav.layout_area_add_none')}</div>}
+          {/* Checkpoint 124: the empty line names the bar (NN/g scoped search). */}
+          {sections.length === 0 && <div className="px-2 py-6 text-center text-[13px] text-muted" data-testid="layout-add-empty">{i18nT('nav.layout_add_none_in', { place: zoneLabel(zone).toLowerCase() })}</div>}
           {sections.map(sec => (
             <div key={sec.group} role="group" aria-label={sec.title} data-testid={`layout-add-group-${sec.group}`}>
               <div role="presentation" className="px-2 pb-0.5 pt-3 text-[12px] font-medium text-muted">{sec.title}</div>
