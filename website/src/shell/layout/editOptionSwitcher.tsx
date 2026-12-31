@@ -75,7 +75,8 @@ function Segments<T extends string>({ label, options, value, onChange, labelOf }
 const OPTION_KEY = { drag: 'nav.layout_option_drag', panel: 'nav.layout_option_panel', preview: 'nav.layout_option_preview', toolbar: 'nav.layout_option_toolbar', quiet: 'nav.layout_option_quiet' } as const
 /** Checkpoint 124: the main switch's two template sets (Muna's words). */
 const SET_KEY = { layout: 'nav.layout_set_layout', persona: 'nav.layout_set_persona' } as const
-/** Checkpoint 119: the band's frame looks. The words are mine, no source. */
+/** Checkpoint 125: the band's frame looks, Muna's picks from
+ *  docs/frame-label-names-research.md. Ids stay so saved choices load. */
 const FRAME_KEY = { current: 'nav.layout_frame_blended', 'a-lighter': 'nav.layout_frame_light', 'a-darker': 'nav.layout_frame_dark' } as const
 const EDIT_THEME_KEY = { dark: 'nav.layout_edit_theme_dark', light: 'nav.layout_edit_theme_light' } as const
 const EDIT_MOTION_KEY = { subtle: 'nav.layout_edit_motion_subtle', clear: 'nav.layout_edit_motion_clear' } as const
@@ -251,7 +252,7 @@ export function EditOptionSwitcher() {
         style={band}
       >
         {/* Checkpoint 119 (Muna): the three frame looks first (lib/chromeLook.ts).
-            Settings > Display > Frame shows both framed looks as Framed. */}
+            Settings > Display > Frame shows the same three (checkpoint 125). */}
         <Segments label={i18nT('nav.layout_frame_label')} options={CHROME_LOOKS} value={chromeLook} onChange={setChromeLook} labelOf={l => i18nT(FRAME_KEY[l])} />
         {/* A sample page with its own side panel, drawn inside the person's
             own layout (pages/prototypeSidePanelPage.tsx). */}

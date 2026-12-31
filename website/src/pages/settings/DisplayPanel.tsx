@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import type { FontFamily } from '../../hooks/useZoom'
 import { useTheme } from '../../hooks/useTheme'
-import { setChromeLook, useChromeLook } from '../../lib/chromeLook'
+import { setChromeLook, useChromeLook, type ChromeLook } from '../../lib/chromeLook'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
@@ -118,9 +118,12 @@ const MINIMIZE_TO_TRAY_LOCKED_NOTE_ID = 'minimize-to-tray-locked-note'
 /** A small picture of a frame choice (checkpoint 103): a window with its top
  *  bar, sidebar and page, in the theme's own colours. Decorative; the button
  *  text names it. */
-function FramePreview({ framed }: { framed: boolean }) {
-  const frame = framed ? 'color-mix(in srgb, var(--text) 7%, var(--bg))' : 'var(--bg)'
-  const page = framed ? 'var(--bg-elevated)' : 'var(--bg)'
+function FramePreview({ look }: { look: ChromeLook }) {
+  const framed = look !== 'current'
+  const shade = 'color-mix(in srgb, var(--text) 7%, var(--bg))'
+  // Checkpoint 125: "Page sits back" (a-lighter) swaps the two fills.
+  const frame = look === 'a-darker' ? shade : look === 'a-lighter' ? 'var(--bg-elevated)' : 'var(--bg)'
+  const page = look === 'a-darker' ? 'var(--bg-elevated)' : look === 'a-lighter' ? shade : 'var(--bg)'
   const line = 'color-mix(in srgb, var(--text) 28%, transparent)'
   return (
     <svg width="34" height="22" viewBox="0 0 34 22" aria-hidden="true" className="shrink-0">
@@ -1432,15 +1435,17 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             ]}
             onChange={v => setTheme(v as ModePreference)} />
           {/* Design exploration (checkpoint 103, Muna): the frame around the
-              page, next to the theme. Blended is today's look; Framed puts the
-              bars on one darker frame with the page as a rounded panel. Each
-              choice shows a small picture of it. */}
-          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.frame')} hint={i18nT('pages.settings.displayPanel.frame_hint')} value={chromeLook === 'current' ? 'blended' : 'framed'}
+              page, next to the theme. Flat is today's look; the other two put
+              the bars on one frame with the page as a rounded panel. Checkpoint
+              125: all three looks, the same as the band. Each choice shows a
+              small picture of it. */}
+          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.frame')} hint={i18nT('pages.settings.displayPanel.frame_hint')} value={chromeLook}
             options={[
-              { value: 'blended', label: i18nT('pages.settings.displayPanel.frame_blended'), icon: <FramePreview framed={false} /> },
-              { value: 'framed', label: i18nT('pages.settings.displayPanel.frame_framed'), icon: <FramePreview framed /> },
+              { value: 'current', label: i18nT('pages.settings.displayPanel.frame_blended'), icon: <FramePreview look="current" /> },
+              { value: 'a-lighter', label: i18nT('pages.settings.displayPanel.frame_light'), icon: <FramePreview look="a-lighter" /> },
+              { value: 'a-darker', label: i18nT('pages.settings.displayPanel.frame_dark'), icon: <FramePreview look="a-darker" /> },
             ]}
-            onChange={v => setChromeLook(v === 'framed' ? 'a-darker' : 'current')} />
+            onChange={v => setChromeLook(v as ChromeLook)} />
           {preference === 'schedule' && (
             <>
               <ThemeScheduleMethodSetting />
