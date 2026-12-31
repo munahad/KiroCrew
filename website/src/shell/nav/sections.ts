@@ -11,9 +11,9 @@
  * Rename section ask it by event; moves and deletes act on the stores here.
  */
 import { i18nT } from '../../i18n/t'
-import { APPS_GROUP_ID, addSection, commitRail, isUserSection, removeGroup, renameGroup, type RailGroup } from '../../lib/railLayout'
+import { APPS_GROUP_ID, addSection, commitRail, isEntityPin, isUserSection, removeGroup, renameGroup, type RailGroup } from '../../lib/railLayout'
 import { announceLayout, isLayoutEditing } from '../../lib/shellLayout'
-import { canMoveSection, moveSection, moveToSection, placeSectionTitle } from '../../lib/sidebarGrid'
+import { canMoveSection, moveSection, moveToSection, packToGroups, placeSectionTitle } from '../../lib/sidebarGrid'
 import { readSidebarGroups } from '../layout/keyboardMove'
 import { restoreLayout, snapshotLayout } from '../layout/dragOnlyEdit'
 import { showUndo } from '../layout/undoSnackbar'
@@ -61,7 +61,12 @@ export function deleteSection(groupId: string, quiet = false): void {
   if (!g || !isUserSection(groupId)) return
   const before = snapshotLayout()
   const name = groupTitle(g)
-  commitRail(removeGroup(groups, groupId))
+  // Checkpoint 122: its apps go back to Apps, its sessions and bots to the
+  // list above it; the rows are rewritten from the groups (packToGroups).
+  const apps = groups.find(x => x.id === APPS_GROUP_ID)
+  const keep = apps ? g.items.filter(id => !isEntityPin(id)) : []
+  const rest = removeGroup(groups.map(x => (x.id === groupId ? { ...x, items: x.items.filter(id => !keep.includes(id)) } : x)), groupId)
+  packToGroups(rest.map(x => (x.id === APPS_GROUP_ID ? { ...x, items: [...x.items, ...keep] } : x)))
   if (quiet) return
   const text = i18nT('nav.rail_section_deleted', { name })
   announceLayout(text)

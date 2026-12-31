@@ -369,24 +369,53 @@ export function canMoveSection(groups: readonly RailGroup[], groupId: string, de
   const i = b.findIndex(x => x.id === groupId)
   return i >= 0 && i + delta >= 0 && i + delta < b.length
 }
-/** Swap user section `groupId` with the titled block above (-1) or below (+1). */
+/**
+ * Checkpoint 122 (cp121 test findings 1-3): after a section change the
+ * column's rows are rewritten from the groups themselves, so what is drawn
+ * and what each group holds can never disagree. Before, the section moves
+ * shifted stored rows by arithmetic, the rows drifted from the drawn ones, and
+ * the next commit regrouped items into the wrong group (a section's items
+ * drawn near Terminal, Discover gone after Move to Apps).
+ *
+ * Groups go top to bottom in their drawn order (untitled main list first,
+ * then titled blocks by row); each title, then its rows in their drawn order,
+ * `last` at its group's end. The foot rows (status, the bell, You) and the
+ * tool rows (Terminal) keep following the column's end.
+ * shortcut: gaps the person left between rows close up on a section change;
+ * keep them if anyone misses them.
+ */
+export function packToGroups(groups: readonly RailGroup[], last?: string): RailGroup[] {
+  const order = columnOrder(columnIdsOf(groups))
+  const rank = new Map(order.map((id, i) => [id, i]))
+  const byRow = (a: string, b: string) => (a === last ? 1 : b === last ? -1 : (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
+  const out = groups.map(g => ({ ...g, items: [...g.items].sort(byRow) }))
+  const rows: Rows = {}
+  let r = 0
+  for (const g of out) {
+    if (hasHeader(g)) rows[headerId(g.id)] = r++
+    for (const id of g.items) if (!FOOT.has(id) && !isWindowToggle(id)) rows[id] = r++
+  }
+  writeSidebarRows(rows)
+  writeRailLayout(applyVisibleOrder(readRailLayout(), out))
+  return out
+}
+
+/** The groups in drawn order: the untitled ones first, then titled blocks by row. */
+function drawnGroupOrder(groups: readonly RailGroup[]): RailGroup[] {
+  const blocks = titledBlocks(groups).map(b => b.id)
+  return [...groups.filter(g => !hasHeader(g)), ...blocks.map(id => groups.find(g => g.id === id)!), ...groups.filter(g => hasHeader(g) && !blocks.includes(g.id))]
+}
+
+/** Swap section `groupId` with the titled block above (-1) or below (+1); its
+ *  items go with it. */
 export function moveSection(groups: readonly RailGroup[], groupId: string, delta: -1 | 1): boolean {
   if (!canMoveSection(groups, groupId, delta)) return false
-  const b = titledBlocks(groups)
-  const i = b.findIndex(x => x.id === groupId)
-  const [first, second] = delta < 0 ? [b[i - 1], b[i]] : [b[i], b[i + 1]]
-  const at = resolveColumn(columnIdsOf(groups), readSidebarRows(), rowCount)
-  const gap = second.start - first.end - 1
-  const out: Rows = { ...readSidebarRows() }
-  // `second` goes where `first` began, then the same gap, then `first`.
-  for (const x of second.ids) out[x] = first.start + (at[x] - second.start)
-  const firstAt = first.start + (second.end - second.start + 1) + gap
-  for (const x of first.ids) out[x] = firstAt + (at[x] - first.start)
-  writeSidebarRows(out)
-  const order = [...groups]
-  const a = order.findIndex(g => g.id === first.id), c = order.findIndex(g => g.id === second.id)
-  ;[order[a], order[c]] = [order[c], order[a]]
-  commitColumn(order, columnIdsOf(order), out)
+  const order = drawnGroupOrder(groups)
+  const i = order.findIndex(g => g.id === groupId)
+  const j = i + delta
+  if (j < 0 || j >= order.length || !hasHeader(order[j])) return false
+  ;[order[i], order[j]] = [order[j], order[i]]
+  packToGroups(order)
   return true
 }
 /** Edit mode's drop of a user section's title at `row`: it moves block by
@@ -416,27 +445,25 @@ function readGroupsLike(groups: readonly RailGroup[]): RailGroup[] {
  *  `sectionId`, or at the end of the main list for `null`, by its row: the
  *  column decides membership. */
 export function moveToSection(groups: readonly RailGroup[], id: string, sectionId: string | null): void {
-  const ids = columnIdsOf(groups)
-  const all = ids.includes(id) ? ids : [...ids, id]
-  const at = resolveColumn(all, readSidebarRows(), rowCount)
   const target = sectionId ?? FALLBACK_GROUP_ID
-  const g = groups.find(x => x.id === target)
-  if (!g) return
-  const mine = g.items.filter(x => x !== id && !isSidebarFoot(x) && !isWindowToggle(x))
-  const head = hasHeader(g) ? at[headerId(g.id)] : -1
-  const row = Math.max(head, ...mine.map(x => at[x] ?? -1)) + 1
-  commitColumn(groups, all, placeInSidebar(all, id, row))
+  if (!groups.some(x => x.id === target)) return
+  // Checkpoint 122: by the groups, not by a row (see packToGroups). The item
+  // joins its new group's end, before the foot rows.
+  const next = drawnGroupOrder(groups).map(g => ({ ...g, items: g.items.filter(x => x !== id) }))
+  next.find(g => g.id === target)!.items.push(id)
+  packToGroups(next, id)
 }
 
-/** Checkpoint 114: give a new section's title its row, where the Apps title
- *  is now (Apps moves down one), or after the last row without Apps. */
+/** Checkpoint 114: a new section's title goes just above Apps (or last);
+ *  `groups` already lists it there (railLayout.ts addSection). Checkpoint
+ *  122: rows rewritten from the groups. */
 export function placeSectionTitle(groups: readonly RailGroup[], sectionId: string): void {
-  const ids = columnIdsOf(groups)
-  const at = resolveColumn(ids, readSidebarRows(), rowCount)
-  const apps = groups.find(g => g.id === APPS_GROUP_ID)
-  const others = ids.filter(x => x !== headerId(sectionId) && !FOOT.has(x) && !isWindowToggle(x))
-  const row = apps && hasHeader(apps) ? at[headerId(apps.id)] : Math.max(-1, ...others.map(x => at[x] ?? -1)) + 1
-  commitColumn(groups, ids, placeInSidebar(ids, headerId(sectionId), row))
+  const drawn = drawnGroupOrder(groups.filter(g => g.id !== sectionId))
+  const section = groups.find(g => g.id === sectionId)
+  if (!section) return
+  const apps = drawn.findIndex(g => g.id === APPS_GROUP_ID)
+  drawn.splice(apps < 0 ? drawn.length : apps, 0, section)
+  packToGroups(drawn)
 }
 
 /** Move a column row one step up (-1) or down (+1), pushing a neighbour aside.

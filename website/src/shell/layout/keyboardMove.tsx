@@ -242,7 +242,9 @@ function setMenu(m: MenuAt | null): void {
 /** Open the item menu under (or, in the bottom bar, above) an element. */
 function openItemMenu(id: string, label: string, zone: ShellZone, el: HTMLElement): void {
   const r = el.getBoundingClientRect()
-  setMenu({ id, label, zone, x: r.left, y: zone === 'bottom' ? r.top : r.bottom, steps: false })
+  // Checkpoint 122 (cp121 test 7c): the ⋯ opens the same menu as Shift+F10,
+  // Move left / Move right (up / down) included.
+  setMenu({ id, label, zone, x: r.left, y: zone === 'bottom' ? r.top : r.bottom })
 }
 
 /** Whether a placed item can move one step in its area (never past an edge). */
@@ -326,6 +328,38 @@ function fillBehind(el: HTMLElement, cell: HTMLElement) {
   if (el.style.backgroundRepeat !== 'no-repeat') el.style.backgroundRepeat = 'no-repeat'
 }
 
+/** Checkpoint 122 (cp121 test finding 4): a top bar strip, centred under its
+ *  item, that would end past the window or its group's clip (overflow-x:
+ *  clip on the Left and Right groups) lines up with the item's right side,
+ *  or its left side at the other end. Written onto the strip's own style, as
+ *  useStripAbove does, so it causes no render. */
+function useStripInside(enabled: boolean) {
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const cell = el?.parentElement
+    if (!enabled || !el || !cell) return
+    const place = () => {
+      const r = cell.getBoundingClientRect()
+      const box = cell.closest('[data-bar-group]')?.getBoundingClientRect()
+      const w = el.offsetWidth
+      const maxRight = Math.min(window.innerWidth - 4, box && getComputedStyle(cell.closest('[data-bar-group]')!).overflowX === 'clip' ? box.right : Infinity)
+      const minLeft = Math.max(4, box && getComputedStyle(cell.closest('[data-bar-group]')!).overflowX === 'clip' ? box.left : -Infinity)
+      const mid = r.left + r.width / 2
+      const side = mid + w / 2 > maxRight ? 'right' : mid - w / 2 < minLeft ? 'left' : ''
+      el.style.left = side === 'right' ? 'auto' : side === 'left' ? '0px' : ''
+      el.style.right = side === 'right' ? '0px' : ''
+      el.style.translate = side ? 'none' : ''
+    }
+    place()
+    cell.addEventListener('pointerenter', place)
+    cell.addEventListener('focusin', place)
+    window.addEventListener('resize', place)
+    return () => { cell.removeEventListener('pointerenter', place); cell.removeEventListener('focusin', place); window.removeEventListener('resize', place) }
+  })
+  return { ref }
+}
+
 function useStripAbove(enabled: boolean) {
   const ref = useRef<HTMLSpanElement>(null)
   // Note 166: the place is written straight onto the strip's own style, never
@@ -389,6 +423,7 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
   const phone = useIsMobile()
   const heldId = useHeldItem()
   const above = useStripAbove(editing && editsOnWindow(option) && !phone && inline && !inRow && zone === 'bottom' && !isHeaderId(id))
+  const edge = useStripInside(editing && editsOnWindow(option) && !phone && inline && !inRow && zone === 'top')
   // Checkpoint 121: a section heading (the user's own, or Apps) gets the ⋯
   // too, with the section menu; other headings have no controls.
   const sectionHead = isHeaderId(id) && isSectionHead(id.slice(HEADER_PREFIX.length))
@@ -486,7 +521,10 @@ export function ItemMoreButton({ id, zone, label, narrow = false, inline = false
       // full top bar (All in top bar) the strips are wider than the icons and
       // overlap: a neighbour's invisible strip sat on top of Bots' ⋯ and took
       // the click. As the bottom bar's strip above.
-      <span className={`${fade} ${side} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
+      // Checkpoint 122 (cp121 test finding 4): at the bar's right end the
+      // centred strip ran past the window and its group's clip, so the bell's
+      // ⋯ could not be clicked; `edge` lines it up with the item's right side.
+      <span ref={edge.ref} className={`${fade} ${side} pointer-events-none group-hover/edit:pointer-events-auto group-focus-within/edit:pointer-events-auto [[data-bar-grid]:has([data-bar-item]:hover)_[data-bar-item]:not(:hover)>&]:!pointer-events-none left-1/2 -translate-x-1/2 z-[70] items-center gap-0.5`} data-testid="layout-item-controls">
         <GripVertical size={12} aria-hidden="true" className="shrink-0 text-muted" />
         {arrows}{more}
       </span>
